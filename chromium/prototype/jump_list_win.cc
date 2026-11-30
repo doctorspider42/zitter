@@ -25,6 +25,7 @@
 #include "base/task/thread_pool.h"
 #include "chromium/prototype/i18n.h"
 #include "chromium/prototype/workspace_frame_win.h"
+#include "chromium/prototype/workspace_urls.h"
 #include "url/gurl.h"
 
 namespace zitter::prototype {
@@ -170,9 +171,10 @@ bool ForwardCommandToRunningZitter(const base::CommandLine& command_line) {
   if (auto command = command_line.GetSwitchValueNative(kZitterCommandSwitch); !command.empty()) {
     commands.push_back(base::WideToUTF8(command));
   } else {
+    // Web links and, from Explorer, local pages (an absolute path).
     for (const auto& arg : command_line.GetArgs()) {
-      const GURL url(base::WideToUTF8(arg));
-      if (url.is_valid() && url.SchemeIsHTTPOrHTTPS()) commands.push_back("url:" + url.spec());
+      const GURL url = ExternalOpenArgument(base::FilePath(arg));
+      if (IsExternalOpenUrl(url)) commands.push_back("url:" + url.spec());
     }
   }
   if (commands.empty()) return false;

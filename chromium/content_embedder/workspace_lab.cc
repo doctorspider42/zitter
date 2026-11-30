@@ -13158,7 +13158,7 @@ bool WorkspaceLab::RunExternalCommand(std::string command) {
   if (command.starts_with(kWebAppCommandPrefix))
     return web_apps_ && web_apps_->RunExternalCommand(command);
   const GURL url(command.starts_with("url:") ? command.substr(4) : "");
-  const bool url_command = url.is_valid() && url.SchemeIsHTTPOrHTTPS();
+  const bool url_command = prototype::IsExternalOpenUrl(url);
   if (!url_command && !command.starts_with("space:") && command != "new_tab" &&
       command != "palette" && command != "focus") {
     return false;

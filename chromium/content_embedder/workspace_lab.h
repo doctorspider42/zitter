@@ -236,7 +236,7 @@ class WorkspaceLab final : private WorkspaceRuntime,
   void RequestClose();
   void OpenExternalUrl(GURL url);
   // A command from another zitter.exe or the taskbar jump list:
-  // "url:<http(s) URL>", "space:<id>", "new_tab", "palette" or "focus".
+  // "url:<http(s) URL or local page>", "space:<id>", "new_tab", "palette" or "focus".
   bool RunExternalCommand(std::string command);
   void SetApplicationVersion(std::string version);
   prototype::WorkspaceShell* shell() const override;
