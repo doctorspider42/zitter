@@ -94,6 +94,7 @@
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/overlay_window.h"
+#include "content/public/browser/page.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/service_worker_version_base_info.h"
@@ -1238,7 +1239,7 @@ bool LabBrowserClientBase::CanCreateWindow(
 bool LabBrowserClientBase::HandleExternalProtocol(
     const GURL& url,
     base::RepeatingCallback<content::WebContents*()> web_contents_getter,
-    content::FrameTreeNodeId,
+    content::FrameTreeNodeId frame_tree_node_id,
     content::NavigationUIData*,
     bool is_primary_main_frame,
     bool is_in_fenced_frame_tree,
@@ -1249,8 +1250,10 @@ bool LabBrowserClientBase::HandleExternalProtocol(
     content::RenderFrameHost* initiator_document,
     const net::IsolationInfo&,
     mojo::PendingRemote<network::mojom::URLLoaderFactory>*) {
-  // Restrict handoff to top-level web navigations. The confirmation is also
-  // required for sign-in redirects, which may have no remaining user gesture.
+  // Restrict handoff to web navigations of the visible page. The confirmation
+  // is also required for sign-in redirects, which may have no remaining user
+  // gesture. Meeting launchers such as Teams open the app from a hidden
+  // same-origin iframe, so subframes of the page may ask too.
   constexpr std::string_view kBlocked[] = {
       "about", "afp", "applescript", "blob", "chrome", "chrome-extension",
       "chrome-untrusted", "chromium", "data", "devtools", "disk", "disks",
@@ -1261,7 +1264,7 @@ bool LabBrowserClientBase::HandleExternalProtocol(
   if (!url.is_valid() || url.SchemeIsHTTPOrHTTPS() ||
       url.scheme().size() < 2 || url.scheme().size() > 64 ||
       url.spec().size() > 8192 || std::ranges::contains(kBlocked, url.scheme()) ||
-      !is_primary_main_frame || is_in_fenced_frame_tree ||
+      is_in_fenced_frame_tree ||
       (sandbox_flags & Sandbox::kTopNavigationToCustomProtocols) !=
           Sandbox::kNone ||
       !initiating_origin || !initiating_origin->GetURL().SchemeIsHTTPOrHTTPS()) {
@@ -1273,10 +1276,21 @@ bool LabBrowserClientBase::HandleExternalProtocol(
   if (page && IsProtocolHandled(*page->GetBrowserContext(), url.scheme()))
     return false;
   if (!page || page->GetVisibility() != content::Visibility::VISIBLE ||
-      (initiator_document &&
-                (!initiator_document->IsActive() ||
-                 !initiator_document->IsInPrimaryMainFrame()))) {
+      (initiator_document && (!initiator_document->IsActive() ||
+                              !initiator_document->GetPage().IsPrimary()))) {
     return false;
+  }
+  if (!is_primary_main_frame ||
+      (initiator_document && !initiator_document->IsInPrimaryMainFrame())) {
+    // Subframes may only hand off for the site shown in the address bar: the
+    // frame must belong to the primary page and the request must come from
+    // the main frame's origin, so an embedded ad or widget can't ask.
+    auto* frame = page->UnsafeFindFrameByFrameTreeNodeId(frame_tree_node_id);
+    if (!frame || !frame->GetPage().IsPrimary() ||
+        *initiating_origin !=
+            page->GetPrimaryMainFrame()->GetLastCommittedOrigin()) {
+      return false;
+    }
   }
   auto* dialogs = prototype::PageDialogs::FromWebContents(page);
   if (!dialogs)
