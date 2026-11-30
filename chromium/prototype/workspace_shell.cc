@@ -192,7 +192,14 @@
 #include <windows.h>
 
 #include "base/win/windows_version.h"
+#include "base/trace_event/trace_event.h"
+#include "chromium/prototype/dcomp_slide_win.h"
 #include "chromium/prototype/workspace_frame_win.h"
+#include "third_party/skia/include/core/SkBitmap.h"
+#include "third_party/skia/include/core/SkCanvas.h"
+#include "ui/compositor/paint_context.h"
+#include "ui/views/paint_info.h"
+#include "ui/views/win/hwnd_util.h"
 #include "ui/aura/window.h"
 #include "ui/snapshot/snapshot_aura.h"
 #endif
@@ -6155,6 +6162,12 @@ void WorkspaceShell::Attach(views::Widget* widget, ui::AcceleratorTarget* target
 
   CreatePanelWidget(std::move(sidebar), sidebar_delegate_, sidebar_widget_, T(u"Zitter — Karty"), false);
   sidebar_widget_->SetVisibilityAnimationTransition(views::Widget::ANIMATE_NONE);
+#if BUILDFLAG(IS_WIN)
+  // The D3D/DComp devices take ~250 ms to create; do it off the first switch.
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(FROM_HERE,
+      base::BindOnce(&WorkspaceShell::WarmDCompSlide, weak_factory_.GetWeakPtr()),
+      base::Seconds(3));
+#endif
   sidebar_root_->SetPaintToLayer();
   sidebar_root_->layer()->SetFillsBoundsOpaquely(false);
   sidebar_widget_->GetRootView()->SetPaintToLayer();
@@ -6369,6 +6382,10 @@ void WorkspaceShell::Detach() {
   workspace_menu_runner_.reset();
   workspace_menu_.reset();
   profile_menu_.reset();
+#if BUILDFLAG(IS_WIN)
+  dcomp_slide_timer_.Stop();
+  dcomp_slide_.reset();  // Its composition target belongs to the sidebar's HWND.
+#endif
   weak_factory_.InvalidateWeakPtrs();
   if (!widget_) return;
   accelerator_target_ = nullptr;
@@ -10776,6 +10793,12 @@ void WorkspaceShell::RebuildSuggestions() {
 
 void WorkspaceShell::StopWorkspaceAnimation() {
   ScheduleMetalSidebar();
+#if BUILDFLAG(IS_WIN)
+  dcomp_slide_timer_.Stop();
+  if (dcomp_slide_) dcomp_slide_->Hide();
+  if (dcomp_list_hidden_ && tab_list_ && tab_list_->layer()) tab_list_->layer()->SetOpacity(1.f);
+  dcomp_list_hidden_ = false;
+#endif
   ++workspace_animation_generation_;
   workspace_animation_pending_ = false;
   if(workspace_switch_overlay_){auto* overlay=workspace_switch_overlay_.get();workspace_switch_overlay_=nullptr;sidebar_root_->RemoveChildViewT(overlay);if(tab_list_)tab_list_->SchedulePaint();}
@@ -10799,37 +10822,11 @@ void WorkspaceShell::AnimateWorkspaceSwitch(std::string_view previous) {
   // Prepare the new viewport before starting the clock. Otherwise its first
   // layout/raster can consume much of a short animation and skip its opening.
   sidebar_widget_->LayoutRootViewIfNecessary();
-#if BUILDFLAG(IS_MAC)
-  // Only macOS presents the sidebar and the switch preview on a GPU surface.
-  // Elsewhere the surface never shows, so capturing a preview scene and
-  // repainting the whole list were wasted work on every switch.
-  if (metal_sidebar_) {
-    metal_sidebar_->Hide();HideMetalSidebarGrip();
-    tab_list_->SchedulePaint();  // Refresh cached native contents before animating.
-    url_pill_->SchedulePaint(); workspace_name_->SchedulePaint(); tab_scroll_->vertical_scroll_bar()->SchedulePaint(); sidebar_footer_->SchedulePaint();
-  }
-  if(metal_sidebar_) {
-    auto* viewport=tab_list_->parent();
-    const auto frame=views::View::ConvertRectToTarget(viewport,sidebar_root_,viewport->GetLocalBounds());
-    const auto tint=FrameTint(workspace_color(state_.workspace_id),root_);
-    auto preview=std::make_unique<WorkspaceSwitchPreview>(CaptureWorkspaceScene(state_.workspace_id,frame.size(),tab_scroll_->visible_rect().y(),true),pinned_?tint:Mix(tint,Tone(root_,kCard),70));
-    auto* canvas=preview.get();workspace_switch_overlay_=sidebar_root_->AddChildView(std::move(preview));canvas->SetBoundsRect(frame);
-    workspace_animation_pending_=true;const auto generation=workspace_animation_generation_;
-    auto presented=base::BindOnce([](base::WeakPtr<WorkspaceShell> shell,size_t generation,unsigned duration){
-      if(!shell||generation!=shell->workspace_animation_generation_||!shell->workspace_switch_overlay_)return;
-      shell->workspace_animation_pending_=false;
-      if(!shell->sidebar_visible()||!shell->workspace_animations_||gfx::Animation::PrefersReducedMotion()){shell->StopWorkspaceAnimation();return;}
-      static_cast<WorkspaceSwitchPreview*>(shell->workspace_switch_overlay_.get())->Animate(base::Milliseconds(duration),base::BindOnce([](base::WeakPtr<WorkspaceShell> shell,size_t generation){
-        if(shell&&generation==shell->workspace_animation_generation_)shell->StopWorkspaceAnimation();
-      },shell,generation));
-    },weak_factory_.GetWeakPtr(),generation,motion.duration_ms);
-    if(canvas->Prepare(motion.offset,std::move(presented))){tab_list_->SchedulePaint();return;}
-    // Missing GPU resources/drawable: discard the entire overlay and run the
-    // existing native animation below. Any late presentation is generation stale.
-    StopWorkspaceAnimation();
-  }
-#else
+  // The Metal preview is gone (CreateSidebarMetal() returns a surface that
+  // never shows), so every platform animates the list's compositor layer.
   RepaintCulledSidebarRows();
+#if BUILDFLAG(IS_WIN)
+  if (StartDCompWorkspaceSwitch(motion.offset, motion.duration_ms)) return;
 #endif
   auto* compositor=sidebar_widget_->GetCompositor();
   if(!compositor)return;
@@ -10874,6 +10871,142 @@ void WorkspaceShell::AnimateWorkspaceSwitch(std::string_view previous) {
       FROM_HERE, std::move(start), base::Milliseconds(100));
   compositor->ScheduleDraw();
 }
+#if BUILDFLAG(IS_WIN)
+namespace {
+// Records `view` and its non-layered children for the `region_px` part of its
+// layer (pixels) and rasterizes it into `canvas` with that region at 0,0.
+void PaintViewRegion(views::View* view, const gfx::Rect& region_px, float scale,
+                     bool pixel_canvas, SkCanvas* canvas) {
+  auto list = base::MakeRefCounted<cc::DisplayItemList>();
+  const gfx::Rect invalidation =
+      pixel_canvas ? region_px : gfx::ScaleToEnclosingRect(region_px, 1.f / scale);
+  ui::PaintContext context(list.get(), scale, invalidation, pixel_canvas);
+  view->Paint(views::PaintInfo::CreateRootPaintInfo(context, view->size()));
+  list->Finalize();
+  canvas->save();
+  canvas->translate(-region_px.x(), -region_px.y());
+  if (!pixel_canvas) canvas->scale(scale, scale);
+  list->Raster(canvas);
+  canvas->restore();
+}
+}  // namespace
+
+bool WorkspaceShell::StartDCompWorkspaceSwitch(double offset, int duration_ms) {
+  TRACE_EVENT0("ui", "WorkspaceShell::StartDCompWorkspaceSwitch");
+  if (!sidebar_widget_ || !sidebar_root_ || !tab_list_ || !tab_scroll_ ||
+      !sidebar_root_->layer() || !tab_list_->layer() || base::i18n::IsRTL() ||
+      dcomp_slide_unavailable_) {
+    TRACE_EVENT_INSTANT1("ui", "DCompWorkspaceSwitch.Skipped", TRACE_EVENT_SCOPE_THREAD,
+                         "unavailable", dcomp_slide_unavailable_);
+    return false;
+  }
+  auto* compositor = sidebar_widget_->GetCompositor();
+  if (!compositor) return false;
+  if (!dcomp_slide_) {
+    WarmDCompSlide();  // This switch uses the layer animation.
+    return false;
+  }
+  const float scale = compositor->device_scale_factor();
+  const bool pixel_canvas = compositor->is_pixel_canvas();
+  auto* viewport = tab_list_->parent();
+  const gfx::Rect local = viewport->GetLocalBounds();
+  const gfx::Rect in_root = views::View::ConvertRectToTarget(viewport, sidebar_root_, local);
+  const gfx::Rect in_window = gfx::ScaleToEnclosingRect(viewport->ConvertRectToWidget(local), scale);
+  const gfx::Size size_px = in_window.size();
+  if (size_px.IsEmpty()) return false;
+
+  // Backdrop: the sidebar behind the list (layered views are not included).
+  // Over an opaque one the overlay simply covers the list beneath. A
+  // translucent (acrylic) sidebar shows the desktop through it, so there the
+  // overlay carries only the rows and the list layer hides meanwhile.
+  SkBitmap backdrop;
+  if (!sidebar_translucent_) {
+    if (!backdrop.tryAllocN32Pixels(size_px.width(), size_px.height())) return false;
+    backdrop.eraseColor(SK_ColorTRANSPARENT);
+    SkCanvas canvas(backdrop);
+    PaintViewRegion(sidebar_root_, gfx::Rect(gfx::ScaleToRoundedPoint(in_root.origin(), scale), size_px),
+                    scale, pixel_canvas, &canvas);
+    if (auto* frame = tab_scroll_->view(); frame->layer() && frame != tab_list_.get()) {
+      const gfx::Rect in_frame = views::View::ConvertRectToTarget(viewport, frame, local);
+      PaintViewRegion(frame, gfx::Rect(gfx::ScaleToRoundedPoint(in_frame.origin(), scale), size_px),
+                      scale, pixel_canvas, &canvas);
+    }
+    for (int y : {0, size_px.height() / 2, size_px.height() - 1})
+      for (int x : {0, size_px.width() / 2, size_px.width() - 1})
+        if (!backdrop.drawsNothing() && SkColorGetA(backdrop.getColor(x, y)) != 0xFF)
+          backdrop.reset();
+  }
+
+  // Content: the new space's visible rows; slides in over the backdrop.
+  SkBitmap content;
+  if (!content.tryAllocN32Pixels(size_px.width(), size_px.height())) return false;
+  content.eraseColor(SK_ColorTRANSPARENT);
+  {
+    SkCanvas canvas(content);
+    const gfx::Point visible = tab_scroll_->visible_rect().origin();
+    PaintViewRegion(tab_list_, gfx::Rect(gfx::ScaleToRoundedPoint(visible, scale), size_px),
+                    scale, pixel_canvas, &canvas);
+  }
+  const auto duration = base::Milliseconds(duration_ms);
+  if (!dcomp_slide_->Show(in_window, backdrop, content, static_cast<float>(offset * scale), duration))
+    return false;
+  const bool hide_list = backdrop.drawsNothing();
+  if (hide_list) {
+    tab_list_->layer()->SetOpacity(0.f);
+    dcomp_list_hidden_ = true;
+  }
+  TRACE_EVENT_INSTANT2("ui", "DCompWorkspaceSwitch.Shown", TRACE_EVENT_SCOPE_THREAD,
+                       "frame", in_window.ToString(), "hide_list", hide_list);
+  // DWM applies the commit about a frame after this clock starts, so the
+  // overlay stays one frame past the animation's end.
+  dcomp_slide_timer_.Start(FROM_HERE, duration + base::Milliseconds(20),
+      base::BindOnce(&WorkspaceShell::FinishDCompWorkspaceSwitch, weak_factory_.GetWeakPtr(),
+                     workspace_animation_generation_));
+  return true;
+}
+
+void WorkspaceShell::WarmDCompSlide() {
+  if (dcomp_slide_ || dcomp_slide_unavailable_ || dcomp_slide_pending_ || !sidebar_widget_) return;
+  const HWND window = views::HWNDForWidget(sidebar_widget_.get());
+  if (!window) return;
+  dcomp_slide_pending_ = true;
+  base::ThreadPool::PostTaskAndReplyWithResult(FROM_HERE,
+      {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+      base::BindOnce(&DCompSlide::Create, window),
+      base::BindOnce([](base::WeakPtr<WorkspaceShell> shell, HWND window,
+                        std::unique_ptr<DCompSlide> slide) {
+        if (!shell) return;
+        shell->dcomp_slide_pending_ = false;
+        if (!shell->sidebar_widget_ || views::HWNDForWidget(shell->sidebar_widget_.get()) != window) return;
+        // A window that refuses a composition target keeps refusing it.
+        shell->dcomp_slide_unavailable_ = !slide;
+        shell->dcomp_slide_ = std::move(slide);
+      }, weak_factory_.GetWeakPtr(), window));
+}
+
+void WorkspaceShell::FinishDCompWorkspaceSwitch(size_t generation) {
+  if (generation != workspace_animation_generation_ || !dcomp_slide_) return;
+  auto* compositor = sidebar_widget_ ? sidebar_widget_->GetCompositor() : nullptr;
+  if (!dcomp_list_hidden_ || !compositor || !tab_list_) {
+    StopWorkspaceAnimation();
+    return;
+  }
+  // Show the list first and drop the overlay once that frame is on screen:
+  // for a frame both draw the same rows, never neither.
+  tab_list_->layer()->SetOpacity(1.f);
+  dcomp_list_hidden_ = false;
+  auto done = base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell, size_t generation) {
+    if (shell && generation == shell->workspace_animation_generation_) shell->StopWorkspaceAnimation();
+  }, weak_factory_.GetWeakPtr(), generation);
+  compositor->RequestSuccessfulPresentationTimeForNextFrame(base::BindOnce(
+      [](base::RepeatingClosure done, const viz::FrameTimingDetails&) { done.Run(); }, done));
+  // Occluded windows can drop presentation feedback.
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(FROM_HERE, done,
+                                                                     base::Milliseconds(100));
+  compositor->ScheduleDraw();
+}
+#endif
+
 bool WorkspaceShell::workspace_switch_metal_visible() const {
   return workspace_switch_overlay_&&static_cast<WorkspaceSwitchPreview*>(workspace_switch_overlay_.get())->visible();
 }
@@ -10881,6 +11014,9 @@ bool WorkspaceShell::workspace_switch_contains_scene_text(std::string_view text)
   return workspace_switch_overlay_&&static_cast<WorkspaceSwitchPreview*>(workspace_switch_overlay_.get())->contains_text(text);
 }
 bool WorkspaceShell::workspace_animation_running() const {
+#if BUILDFLAG(IS_WIN)
+  if (dcomp_slide_ && dcomp_slide_->visible()) return true;
+#endif
   return workspace_animation_pending_ || workspace_switch_overlay_ ||
       (tab_scroll_ && tab_scroll_->view()->layer() && tab_scroll_->view()->layer()->GetAnimator()->is_animating());
 }
