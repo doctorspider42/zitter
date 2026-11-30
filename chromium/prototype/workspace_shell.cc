@@ -3537,10 +3537,15 @@ class SceneModalDialog final : public views::BubbleDialogDelegate {
   // an anchor point (the site panel hangs under the address pill).
   gfx::Rect GetBubbleBounds() override{
     gfx::Rect bounds=views::BubbleDialogDelegate::GetBubbleBounds();
-    if(GetAnchorView()||anchor_rect()||!GetWidget()||!GetWidget()->parent())return bounds;
-    bounds.set_origin(GetWidget()->parent()->GetWindowBoundsInScreen().CenterPoint()-gfx::Vector2d(bounds.width()/2,bounds.height()/2));
+    if(Anchored()||!GetWidget()||!GetWidget()->parent())return bounds;
+    const gfx::Rect over=GetWidget()->parent()->GetTopLevelWidget()->GetWindowBoundsInScreen();
+    if(over.IsEmpty())return bounds;
+    bounds.set_origin(over.CenterPoint()-gfx::Vector2d(bounds.width()/2,bounds.height()/2));
     return bounds;
   }
+  // Dialog widgets get an empty anchor rect: only a real one (the site panel
+  // under the address pill) places the bubble.
+  bool Anchored() const{return GetAnchorView()||(anchor_rect()&&!anchor_rect()->IsEmpty());}
 #endif
   views::ClientView* CreateClientView(views::Widget* widget) override{
     auto* client=CreateSceneDialogClient(widget,TransferOwnershipOfContentsView());client->SetPaintToLayer(layer_type());client->layer()->SetRoundedCornerRadius(gfx::RoundedCornersF(GetCornerRadius()));client->layer()->SetIsFastRoundedCorner(true);return client;
