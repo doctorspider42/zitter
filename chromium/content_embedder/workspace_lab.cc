@@ -13011,70 +13011,116 @@ void WorkspaceLab::ReadCachedFavicons(prototype::ShellState& state,
       favicon_refresh_scope_ != std::pair(state.workspace_id, state.profile_id)) {
     FinishWorkspaceFaviconRefresh();
   }
-  // Keep the last viewed workspace's icons in the two most recent profiles
-  // so switching back is immediate and inactive icons have a bounded cost.
-  if (favicon_cache_profile_ != state.profile_id) {
+  // Every space's icons stay cached (~4 KB each), so a switch shows them at
+  // once; past the cap only the active profile's icons are kept.
+  constexpr size_t kMaxCachedFavicons = 4096;
+  size_t cached_count = 0;
+  for (const auto& [profile, icons] : cached_favicons_)
+    cached_count += icons.size();
+  const bool over_cap = cached_count > kMaxCachedFavicons;
+  if (over_cap) {
     std::erase_if(cached_favicons_, [&](const auto& profile) {
-      if (profile.first == state.profile_id ||
-          profile.first == favicon_cache_profile_) {
+      if (profile.first == state.profile_id)
         return false;
-      }
       for (const auto& [url, favicon] : profile.second) {
         if (favicon.task != base::CancelableTaskTracker::kBadTaskId)
           favicon_tasks_.TryCancel(favicon.task);
       }
       return true;
     });
-    favicon_cache_profile_ = state.profile_id;
   }
+  favicon_cache_profile_ = state.profile_id;
   auto& cache = cached_favicons_[state.profile_id];
   std::erase_if(cache, [&](const auto& entry) {
-    if (urls.contains(entry.first) && !state.favicons.contains(entry.first.spec()))
+    // A live tab's own favicon replaces a cached one.
+    if (!state.favicons.contains(entry.first.spec()) &&
+        (urls.contains(entry.first) || !over_cap))
       return false;
     if (entry.second.task != base::CancelableTaskTracker::kBadTaskId)
       favicon_tasks_.TryCancel(entry.second.task);
     return true;
   });
-  if (urls.empty())
-    return;
-  auto* service = WorkspaceProfile(active_index_)->GetFaviconService();
+  active_icon_urls_ = urls;
   for (const auto& url : urls) {
     if (state.favicons.contains(url.spec()))
       continue;
-    auto [cached, created] = cache.try_emplace(url);
-    if (!created) {
+    if (const auto cached = cache.find(url); cached != cache.end()) {
       if (!cached->second.pixels.empty())
         state.favicons[url.spec()] = cached->second.pixels;
       continue;
     }
-    if (!service)
-      continue;
-    cached->second.task = service->GetFaviconImageForPageURL(
-        url, base::BindOnce(
-            [](base::WeakPtr<WorkspaceLab> lab, const std::string& profile,
-               const GURL& url, const favicon_base::FaviconImageResult& result) {
-              if (!lab)
-                return;
-              auto cache = lab->cached_favicons_.find(profile);
-              if (cache == lab->cached_favicons_.end())
-                return;
-              auto cached = cache->second.find(url);
-              if (cached == cache->second.end())
-                return;
-              cached->second.task = base::CancelableTaskTracker::kBadTaskId;
-              cached->second.pixels = FaviconPixels(result.image);
-              // History can return a burst of icons for deferred tabs and
-              // closed pins. Publish them in one shell update per frame.
-              if (!cached->second.pixels.empty() && lab->model_.active() &&
-                  lab->model_.active()->profile_id == profile &&
-                  !lab->favicon_refresh_timer_.IsRunning()) {
-                lab->favicon_refresh_timer_.Start(
-                    FROM_HERE, base::Milliseconds(16), lab.get(),
-                    &WorkspaceLab::RefreshShell);
-              }
-            },
-            weak_factory_.GetWeakPtr(), state.profile_id, url),
-        &favicon_tasks_);
+    FetchCachedFavicon(state.profile_id, active_index_, url);
+  }
+  if (!favicons_prefetched_) {
+    favicons_prefetched_ = true;
+    // After the first frames; history answers on its own sequence.
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE,
+        base::BindOnce(&WorkspaceLab::PrefetchWorkspaceFavicons,
+                       weak_factory_.GetWeakPtr()),
+        base::Seconds(2));
+  }
+}
+
+void WorkspaceLab::FetchCachedFavicon(const std::string& profile, size_t workspace,
+                                      const GURL& url) {
+  auto& cache = cached_favicons_[profile];
+  auto [cached, created] = cache.try_emplace(url);
+  if (!created)
+    return;
+  auto* service = WorkspaceProfile(workspace)->GetFaviconService();
+  if (!service)
+    return;
+  cached->second.task = service->GetFaviconImageForPageURL(
+      url, base::BindOnce(
+          [](base::WeakPtr<WorkspaceLab> lab, const std::string& profile,
+             const GURL& url, const favicon_base::FaviconImageResult& result) {
+            if (!lab)
+              return;
+            auto cache = lab->cached_favicons_.find(profile);
+            if (cache == lab->cached_favicons_.end())
+              return;
+            auto cached = cache->second.find(url);
+            if (cached == cache->second.end())
+              return;
+            cached->second.task = base::CancelableTaskTracker::kBadTaskId;
+            cached->second.pixels = FaviconPixels(result.image);
+            // History can return a burst of icons for deferred tabs and
+            // closed pins. Publish them in one shell update per frame; other
+            // spaces' icons wait in the cache for their switch.
+            if (!cached->second.pixels.empty() && lab->model_.active() &&
+                lab->model_.active()->profile_id == profile &&
+                lab->active_icon_urls_.contains(url) &&
+                !lab->favicon_refresh_timer_.IsRunning()) {
+              lab->favicon_refresh_timer_.Start(
+                  FROM_HERE, base::Milliseconds(16), lab.get(),
+                  &WorkspaceLab::RefreshShell);
+            }
+          },
+          weak_factory_.GetWeakPtr(), profile, url),
+      &favicon_tasks_);
+}
+
+void WorkspaceLab::PrefetchWorkspaceFavicons() {
+  if (private_owner_)
+    return;
+  size_t requested = 0;
+  for (size_t workspace = 0; workspace < model_.workspaces().size(); ++workspace) {
+    const std::string profile = model_.workspaces()[workspace].profile_id;
+    std::set<GURL> urls;
+    for (const auto& pin : WorkspacePins(workspace)) {
+      if (!pin.folder && pin.url.SchemeIsHTTPOrHTTPS())
+        urls.insert(pin.url);
+    }
+    for (size_t index = 0; index < tabs_[workspace].size(); ++index) {
+      if (const GURL url = WorkspaceTabUrl(workspace, index); url.SchemeIsHTTPOrHTTPS())
+        urls.insert(url);
+    }
+    for (const auto& url : urls) {
+      if (++requested > 2048)
+        return;
+      FetchCachedFavicon(profile, workspace, url);
+    }
   }
 }
 

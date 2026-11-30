@@ -869,6 +869,11 @@ class WorkspaceLab final : private WorkspaceRuntime,
   void PopulateSidebarState(size_t workspace, prototype::ShellState& state,
                             bool refresh_icons);
   void ReadCachedFavicons(prototype::ShellState& state, const std::set<GURL>& urls);
+  // Looks up `url`'s icon in `profile`'s history into cached_favicons_.
+  void FetchCachedFavicon(const std::string& profile, size_t workspace, const GURL& url);
+  // Fills the cache for every space's tabs and pins once after startup, so a
+  // space opens with its icons instead of loading them row by row.
+  void PrefetchWorkspaceFavicons();
   bool RefreshWorkspaceFavicons();
   void PublishWorkspaceFavicon(const GURL& page, const GURL& icon,
                                const gfx::Image& image);
@@ -1307,6 +1312,9 @@ class WorkspaceLab final : private WorkspaceRuntime,
   void FinishImportedFaviconRefresh();
   std::string favicon_cache_profile_;
   std::map<std::string, std::map<GURL, CachedFavicon>> cached_favicons_;
+  // The active space's icon URLs: only their lookups refresh the shell.
+  std::set<GURL> active_icon_urls_;
+  bool favicons_prefetched_ = false;
   base::CancelableTaskTracker favicon_tasks_;
   base::OneShotTimer favicon_refresh_timer_;
   base::CancelableTaskTracker address_history_tasks_;

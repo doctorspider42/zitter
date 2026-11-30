@@ -10999,13 +10999,29 @@ void WorkspaceShell::RebuildSuggestions() {
   ScheduleMetalPalette();
 }
 
+#if BUILDFLAG(IS_WIN)
+namespace {
+// The UI compositor releases a hidden layer's tiles and, once it shows again,
+// partially rasters a pooled buffer: a change made meanwhile (a new favicon,
+// another space's rows) could stay stale for several frames. Repaint it all.
+void InvalidateLayerTree(ui::Layer* layer) {
+  if (!layer) return;
+  layer->SchedulePaint(gfx::Rect(layer->size()));
+  for (ui::Layer* child : layer->children()) InvalidateLayerTree(child);
+}
+}  // namespace
+#endif
+
 void WorkspaceShell::StopWorkspaceAnimation() {
   ScheduleMetalSidebar();
 #if BUILDFLAG(IS_WIN)
   dcomp_slide_timer_.Stop();
   dcomp_next_switch_.reset();
   if (dcomp_slide_) dcomp_slide_->Hide();
-  if (dcomp_list_hidden_ && tab_list_ && tab_list_->layer()) tab_list_->layer()->SetOpacity(1.f);
+  if (dcomp_list_hidden_ && tab_list_ && tab_list_->layer()) {
+    InvalidateLayerTree(tab_list_->layer());
+    tab_list_->layer()->SetOpacity(1.f);
+  }
   dcomp_list_hidden_ = false;
 #endif
   ++workspace_animation_generation_;
@@ -11235,6 +11251,7 @@ void WorkspaceShell::FinishDCompWorkspaceSwitch(size_t generation) {
   }
   // Show the list first and drop the overlay once that frame is on screen:
   // for a frame both draw the same rows, never neither.
+  InvalidateLayerTree(tab_list_->layer());
   tab_list_->layer()->SetOpacity(1.f);
   dcomp_list_hidden_ = false;
   auto done = base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell, size_t generation) {
@@ -14167,6 +14184,7 @@ void WorkspaceShell::UpdateSidebarHost() {
   sidebar_slide_show_ = true;
   sidebar_slide_value_ = 1;
   sidebar_widget_->ShowInactive();
+  InvalidateLayerTree(sidebar_widget_->GetRootView()->layer());
   StackSidebar();
   ScheduleMetalSidebar();
   if (!pinned_) {
@@ -17118,6 +17136,7 @@ void WorkspaceShell::ShowSidebar() {
   AnimateSidebar(true);
   sidebar_widget_->ShowInactive();
 #if BUILDFLAG(IS_WIN)
+  if (opening) InvalidateLayerTree(sidebar_widget_->GetRootView()->layer());
   StackSidebar();
 #else
   sidebar_widget_->StackAboveWidget(general_widget_ && general_widget_->IsVisible()
