@@ -20709,6 +20709,10 @@ void WorkspaceShell::OnWidgetBoundsChanged(views::Widget* widget, const gfx::Rec
   // Screen-space GPU clipping belongs to the captured viewport. Reflow restores
   // live content instead of leaving an overlay at old window/sidebar bounds.
   if(workspace_switch_overlay_&&(widget==widget_||widget==sidebar_widget_.get()))StopWorkspaceAnimation();
+#if BUILDFLAG(IS_WIN)
+  // The DirectComposition overlay was placed for the old sidebar frame.
+  if (widget == sidebar_widget_.get() && dcomp_slide_timer_.IsRunning()) StopWorkspaceAnimation();
+#endif
   if(widget==address_widget_.get())ScheduleMetalPalette();
   if (widget == widget_) {
     [[maybe_unused]] const auto previous = std::exchange(shell_bounds_, new_bounds);
