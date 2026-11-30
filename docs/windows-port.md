@@ -114,7 +114,8 @@ Notes from the first launch:
 - `zitter.exe` is one executable for every process, as content_shell; only
   `chrome_elf.dll` stays separate. On Windows the crash reporter client lives in
   `chrome_elf`, so the `zitter` target compiles it only on POSIX.
-- The sidebar, palette and panels are separate translucent windows. PrintWindow
+- The pinned sidebar, palette and panels are separate translucent windows
+  (the floating sidebar lives in the main window since 0.27). PrintWindow
   leaves them blank, so screenshots copy the screen with the window in front.
 - The window has no app icon yet (`.ico` from `assets/icon`, phase 3 or 6).
 
@@ -512,9 +513,55 @@ The sidebar address row also offers a link button to copy the current URL.
 The address palette accepts platform clipboard shortcuts; Tab fills the selected
 suggestion's URL without opening it, and Enter opens it.
 
-The auto-hidden sidebar slides over 180 ms. A 28-DIP margin beyond its right edge
+The auto-hidden sidebar slides over 130 ms. A 28-DIP margin beyond its right edge
 and a 250-ms leave delay keep its resize handle reachable. The sidebar remains
 open during resizing, dragging, and its menus or settings.
+
+### Floating sidebar material
+
+The floating (unpinned) sidebar is a frosted panel over the page. Its blur has
+to slide with it and follow whatever lies beneath: a resized window, a space
+switch or a page that scrolls. Earlier approaches didn't hold up:
+
+- A one-time CPU snapshot of the main window as the sidebar's blurred
+  background (0.16.6 to 0.27) went stale after a resize or a space switch.
+- DWM Acrylic on the sidebar's own HWND covers the whole window: the blurred
+  rectangle appears at once and the content slides in over it. Pausing Acrylic
+  during the slide looked worse.
+- A DirectComposition slide of a snapshot of the whole sidebar was a hack.
+
+The sidebar view now has two hosts (`workspace_shell.cc`,
+`UpdateSidebarHost`):
+
+- **Floating:** a `TYPE_CONTROL` child widget (`views::NativeWidgetAura`) of
+  the main window, titled like the sidebar's window. It is an aura window in
+  the main window's compositor, so the sidebar's layer takes a compositor
+  backdrop blur (`SetBackgroundBlur`, sigma 14, bounded by the 12-DIP rounded
+  rect) over the page's surfaces, as the floating assistant does. The slide
+  transforms that layer, so blur and content move together, and the blur reads
+  the live page every frame. The tint stays the snapshot era's (alpha 224).
+- **Pinned:** the sidebar's own translucent, non-activating window with the
+  system's Acrylic, as before.
+
+`sidebar_root_` moves between the two hosts' contents views when the pin state
+changes, and when a floating sidebar opens. A visible sidebar moves without a
+slide. `sidebar_widget_` always names the current host, so hit tests, menus,
+drag and drop, rename and stacking code use it unchanged. Details:
+
+- A child widget is placed in its parent's coordinates (`SetSidebarBounds`),
+  moves with the main window (`MovePanelsBy` skips it), shares the main
+  window's focus manager (no second accelerator registration), and stacks
+  above the page's windows (`StackAtTop` on every show).
+- `ShellClientView::NonClientHitTest` returns `HTCLIENT` over the floating
+  sidebar: the views tree doesn't see the child window, and the frame's
+  draggable areas would otherwise turn a click on the sidebar into a window
+  drag.
+- Top-level panels over the page can't sit below an in-window sidebar. With the
+  preferences tab open, a floating sidebar uses its own window again (with the
+  old snapshot backdrop). The split-view drop overlay cuts a hole where the
+  sidebar is (`SetShape`).
+- Acrylic is a window attribute, so `SetWorkspaceAcrylicBackdrop` always takes
+  the sidebar's own window, never the main window behind the child widget.
 
 ## Status
 
@@ -604,12 +651,17 @@ by name in the same directory: `sidebar_scene_unittests`,
   click or shortcut switch (Alt+1/2/3) therefore slides through
   DirectComposition instead (`dcomp_slide_win.cc`): the shell paints the
   sidebar behind the list and the new space's visible rows into two bitmaps,
-  puts them in a topmost composition target on the sidebar's HWND (above the
-  GPU process's child window), and hands DWM an ease-out cubic for the
-  rows' X offset. DWM evaluates it every composition frame; the list beneath
-  is already at rest, and the overlay goes away 20 ms after the animation
-  ends. A translucent (acrylic) sidebar, RTL, or a window that refuses a
-  composition target falls back to the layer animation. Automation
+  puts them in a topmost composition target on the HWND that hosts the
+  sidebar (above the GPU process's child window), and hands DWM an ease-out
+  cubic for the rows' X offset. DWM evaluates it every composition frame; the
+  list beneath is already at rest, and the overlay goes away 20 ms after the
+  animation ends. Over a translucent sidebar (Acrylic or the floating
+  sidebar's blur) the overlay carries only the rows, and the list layer hides
+  meanwhile. The floating sidebar lives in the main window, so there the target
+  belongs to the main HWND and the frame is offset by the child widget's
+  position; a host change recreates the slide for the new HWND. RTL, or a
+  window that refuses a composition target, falls back to the layer animation.
+  Automation
   screenshots read the window's compositor and never show the overlay;
   check it on the real desktop.
 - **Migration from the Chrome-based build.** When `Zitter Content` is still

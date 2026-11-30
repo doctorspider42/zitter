@@ -961,6 +961,8 @@ class WorkspaceShell final : public ui::EventHandler,
   uint64_t sidebar_node_id_for_testing(views::View* row) const;
   // Rust split pair node: {id, parent id, visible}; zeros without a Rust graph.
   std::array<uint64_t, 3> sidebar_pair_for_testing() const;
+  // The widget that hosts the sidebar now: its own panel window, or on
+  // Windows the floating sidebar's child widget inside the main window.
   views::Widget* sidebar_widget() const { return sidebar_widget_.get(); }
   EditorControl* workspace_input() const { return workspace_input_; }
   EditorControl* new_profile_input() const { return new_profile_input_; }
@@ -1432,6 +1434,17 @@ class WorkspaceShell final : public ui::EventHandler,
   void SetWorkspaceSidebarBackground(SkColor color);
 #if BUILDFLAG(IS_WIN)
   void UpdateWindowsSidebarMaterial();
+  // The unpinned sidebar lives in a child widget of the main window, so the
+  // compositor blurs the page behind it and the blur slides with it. The
+  // pinned one keeps its own window and the system's Acrylic.
+  void CreateFloatingSidebarWidget();
+  views::Widget* PreferredSidebarHost() const;
+  // Moves the sidebar to PreferredSidebarHost(); a visible sidebar stays
+  // visible, without a slide.
+  void UpdateSidebarHost();
+  bool sidebar_in_window() const;
+  void SetSidebarBounds(const gfx::Rect& screen_bounds);
+  void StackSidebar();
 #endif
 #if BUILDFLAG(IS_WIN)
   bool sidebar_translucent_ = false;
@@ -1886,7 +1899,16 @@ class WorkspaceShell final : public ui::EventHandler,
   std::unique_ptr<views::WidgetDelegate> sidebar_delegate_;
   std::unique_ptr<views::WidgetDelegate> address_delegate_;
   std::unique_ptr<views::WidgetDelegate> settings_delegate_;
-  std::unique_ptr<views::Widget> sidebar_widget_;
+  // Owns the sidebar's own window; `sidebar_widget_` is the current host.
+  std::unique_ptr<views::Widget> sidebar_panel_widget_;
+  raw_ptr<views::Widget> sidebar_widget_ = nullptr;
+#if BUILDFLAG(IS_WIN)
+  std::unique_ptr<views::WidgetDelegate> sidebar_float_delegate_;
+  std::unique_ptr<views::Widget> sidebar_float_widget_;
+  // The hosts' contents views; the sidebar moves between them.
+  raw_ptr<views::View> sidebar_panel_host_ = nullptr;
+  raw_ptr<views::View> sidebar_float_host_ = nullptr;
+#endif
   std::unique_ptr<views::Widget> address_widget_;
   std::unique_ptr<views::Widget> settings_widget_;
   ShellState state_;

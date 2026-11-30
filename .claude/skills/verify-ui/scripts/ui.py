@@ -110,13 +110,18 @@ def window_ref(name):
             if w["visible"] and not w["title"] and w["width"] > 1:
                 return w["id"]
         sys.exit("No open menu.")
+    def ref(w):
+        # A child widget inside a window (Windows' floating sidebar) shares
+        # that window's id; its title picks it.
+        shared = sum(1 for other in listed if other["id"] == w["id"]) > 1
+        return w["title"] if shared else w["id"]
     titles = WINDOW_TITLES.get(name, {name})
     for w in listed:
         if w["title"] in titles and w["visible"]:
-            return w["id"]
+            return ref(w)
     for w in listed:
         if w["visible"] and name.lower() in w["title"].lower():
-            return w["id"]
+            return ref(w)
     sys.exit(f"No visible {name} window; list them with `ui.py windows`.")
 
 
@@ -290,6 +295,9 @@ def then_command(a):
     if a.then_click:
         return {"cmd": "click", "x": a.then_click[0], "y": a.then_click[1],
                 **({"window": window_ref(a.window)} if a.window else {})}
+    if a.then_move:
+        return {"cmd": "move", "x": a.then_move[0], "y": a.then_move[1],
+                **({"window": window_ref(a.window)} if a.window else {})}
     if a.then_name:
         return {"cmd": "click", "name": a.then_name}
     if a.then_key:
@@ -440,6 +448,8 @@ f.add_argument("--columns", type=int); f.add_argument("--crop", help="x,y,width,
 f.add_argument("--alone", action="store_true", help="without child windows")
 f.add_argument("--separate", action="store_true", help="one file per frame instead of a sheet")
 f.add_argument("--then-click", type=float, nargs=2, metavar=("X", "Y"), help="click first (window points with --window)")
+f.add_argument("--then-move", type=float, nargs=2, metavar=("X", "Y"),
+               help="hover first, as over the window's edge for the sidebar (window points with --window)")
 f.add_argument("--then-name", help="click this named view first"); f.add_argument("--then-key")
 f.add_argument("--mod", action="append", choices=["cmd", "shift", "alt", "ctrl"])
 f.set_defaults(run=frames)
