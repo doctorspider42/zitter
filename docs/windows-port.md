@@ -558,7 +558,7 @@ drag and drop, rename and stacking code use it unchanged. Details:
   drag.
 - Top-level panels over the page can't sit below an in-window sidebar. With the
   preferences tab open, a floating sidebar uses its own window again (with the
-  old snapshot backdrop). The split-view drop overlay cuts a hole where the
+  old snapshot backdrop), and returns to the main window when the tab closes. The split-view drop overlay cuts a hole where the
   sidebar is (`SetShape`).
 - Acrylic is a window attribute, so `SetWorkspaceAcrylicBackdrop` always takes
   the sidebar's own window, never the main window behind the child widget.

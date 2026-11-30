@@ -21013,6 +21013,12 @@ void WorkspaceShell::OnWidgetVisibilityChanged(views::Widget* widget, bool visib
     sidebar_hover_armed_ = false;
     sidebar_root_->SetTransform(gfx::Transform());
   }
+#if BUILDFLAG(IS_WIN)
+  // The preferences tab closed: a floating sidebar goes back into the main
+  // window and its live blur.
+  if (widget == general_widget_.get() && !visible && widget_ && widget_->IsVisible())
+    UpdateSidebarHost();
+#endif
   if (widget == find_widget_.get() && !visible && find_closed_) find_closed_.Run();
   if (widget == widget_ && !visible) { HideFind(); HidePrint(); }
   if(widget==address_widget_.get())ScheduleMetalPalette();
