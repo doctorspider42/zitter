@@ -6270,6 +6270,10 @@ void WorkspaceShell::Attach(views::Widget* widget, ui::AcceleratorTarget* target
         for (const auto& [id, color] : appearance.colors)
           if (!shell->color_dirty_.contains(id)) shell->colors_[id] = color;
         if (!shell->pin_dirty_) shell->pinned_ = appearance.pinned;
+#if BUILDFLAG(IS_WIN)
+        // Move a hidden sidebar to its host now rather than on its first reveal.
+        if (!shell->sidebar_visible()) shell->UpdateSidebarHost();
+#endif
         if (!shell->general_dirty_.contains("theme")) shell->theme_mode_ = appearance.theme;
         if (!shell->general_dirty_.contains("search")) shell->search_engine_ = appearance.search;
         if (!shell->general_dirty_.contains("online_search_suggestions"))
@@ -10866,6 +10870,7 @@ void WorkspaceShell::StopWorkspaceAnimation() {
   ScheduleMetalSidebar();
 #if BUILDFLAG(IS_WIN)
   dcomp_slide_timer_.Stop();
+  dcomp_next_switch_.reset();
   if (dcomp_slide_) dcomp_slide_->Hide();
   if (dcomp_list_hidden_ && tab_list_ && tab_list_->layer()) tab_list_->layer()->SetOpacity(1.f);
   dcomp_list_hidden_ = false;
@@ -11022,22 +11027,50 @@ bool WorkspaceShell::StartDCompWorkspaceSwitch(double offset, int duration_ms) {
     PaintViewRegion(tab_list_, gfx::Rect(gfx::ScaleToRoundedPoint(visible, scale), size_px),
                     scale, pixel_canvas, &canvas);
   }
-  const auto duration = base::Milliseconds(duration_ms);
-  if (!dcomp_slide_->Show(in_window, backdrop, content, static_cast<float>(offset * scale), duration))
-    return false;
   const bool hide_list = backdrop.drawsNothing();
-  if (hide_list) {
-    tab_list_->layer()->SetOpacity(0.f);
-    dcomp_list_hidden_ = true;
+  dcomp_next_switch_ = DCompSwitch{in_window, std::move(backdrop), std::move(content),
+                                   static_cast<float>(offset * scale),
+                                   base::Milliseconds(duration_ms)};
+  const size_t generation = workspace_animation_generation_;
+  if (!hide_list) {
+    // The overlay's backdrop covers the list beneath it.
+    ShowDCompWorkspaceSwitch(generation);
+    return true;
+  }
+  // DWM shows the overlay on its next frame, but hiding the list takes a
+  // Chromium frame, which lags several frames behind on a cold start. Commit
+  // the overlay only once the list is gone, or both draw the new rows.
+  tab_list_->layer()->SetOpacity(0.f);
+  dcomp_list_hidden_ = true;
+  workspace_animation_pending_ = true;
+  auto show = base::BindRepeating(&WorkspaceShell::ShowDCompWorkspaceSwitch,
+                                  weak_factory_.GetWeakPtr(), generation);
+  compositor->RequestSuccessfulPresentationTimeForNextFrame(base::BindOnce(
+      [](base::RepeatingClosure show, const viz::FrameTimingDetails&) { show.Run(); }, show));
+  // Occluded windows can drop presentation feedback.
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(FROM_HERE, show,
+                                                                     base::Milliseconds(100));
+  compositor->ScheduleDraw();
+  return true;
+}
+
+void WorkspaceShell::ShowDCompWorkspaceSwitch(size_t generation) {
+  if (generation != workspace_animation_generation_ || !dcomp_next_switch_ || !dcomp_slide_)
+    return;
+  workspace_animation_pending_ = false;
+  const DCompSwitch next = std::move(*dcomp_next_switch_);
+  dcomp_next_switch_.reset();
+  if (!dcomp_slide_->Show(next.frame, next.backdrop, next.content, next.from_x, next.duration)) {
+    StopWorkspaceAnimation();  // Shows the list again, without a slide.
+    return;
   }
   TRACE_EVENT_INSTANT2("ui", "DCompWorkspaceSwitch.Shown", TRACE_EVENT_SCOPE_THREAD,
-                       "frame", in_window.ToString(), "hide_list", hide_list);
+                       "frame", next.frame.ToString(), "hide_list", dcomp_list_hidden_);
   // DWM applies the commit about a frame after this clock starts, so the
   // overlay stays one frame past the animation's end.
-  dcomp_slide_timer_.Start(FROM_HERE, duration + base::Milliseconds(20),
+  dcomp_slide_timer_.Start(FROM_HERE, next.duration + base::Milliseconds(20),
       base::BindOnce(&WorkspaceShell::FinishDCompWorkspaceSwitch, weak_factory_.GetWeakPtr(),
-                     workspace_animation_generation_));
-  return true;
+                     generation));
 }
 
 void WorkspaceShell::WarmDCompSlide() {
@@ -11056,6 +11089,7 @@ void WorkspaceShell::WarmDCompSlide() {
         // A window that refuses a composition target keeps refusing it.
         shell->dcomp_slide_unavailable_ = !slide;
         shell->dcomp_slide_ = std::move(slide);
+        shell->dcomp_slide_window_ = shell->dcomp_slide_ ? reinterpret_cast<uintptr_t>(window) : 0;
       }, weak_factory_.GetWeakPtr(), window));
 }
 
@@ -13984,9 +14018,15 @@ void WorkspaceShell::UpdateSidebarHost() {
   sidebar_widget_ = host;
   // One composition target per window: the space switch's overlay follows.
   StopWorkspaceAnimation();
-  dcomp_slide_.reset();
-  dcomp_slide_unavailable_ = false;
-  WarmDCompSlide();
+  if (reinterpret_cast<uintptr_t>(views::HWNDForWidget(sidebar_widget_.get())) !=
+      dcomp_slide_window_) {
+    // At startup the delayed warm-up creates the first one.
+    const bool had_slide = dcomp_slide_ != nullptr;
+    dcomp_slide_.reset();
+    dcomp_slide_window_ = 0;
+    dcomp_slide_unavailable_ = false;
+    if (had_slide) WarmDCompSlide();
+  }
   PositionPanels();
   sidebar_widget_->LayoutRootViewIfNecessary();
   UpdateWindowsSidebarMaterial();

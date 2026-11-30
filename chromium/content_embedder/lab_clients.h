@@ -50,6 +50,12 @@ class LabBrowserClientBase : public content::ContentBrowserClient {
   std::string GetProduct() override;
   std::string GetUserAgent() override;
   blink::UserAgentMetadata GetUserAgentMetadata() override;
+  // Compiled GPU shaders persist in the workspace root, so a new start doesn't
+  // compile them again on the first frame that needs each one.
+  base::FilePath GetShaderDiskCacheDirectory() override;
+  base::FilePath GetGrShaderDiskCacheDirectory() override;
+  base::FilePath GetGraphiteDawnDiskCacheDirectory() override;
+  base::FilePath GetGPUPersistentCacheDirectory() override;
 
   void StartNavigationReputation(const base::FilePath& root,
                                  const std::string& api_key);

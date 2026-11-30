@@ -800,6 +800,31 @@ std::string LabBrowserClientBase::GetProduct() {
   return version_info::GetProductNameAndVersionForUserAgent();
 }
 
+namespace {
+// Empty without a durable workspace root: temporary roots keep no cache.
+base::FilePath GpuCacheDirectory(const char* name) {
+  const auto root =
+      base::CommandLine::ForCurrentProcess()->GetSwitchValuePath(kWorkspaceRoot);
+  return root.empty() ? base::FilePath() : root.AppendASCII(name);
+}
+}  // namespace
+
+base::FilePath LabBrowserClientBase::GetShaderDiskCacheDirectory() {
+  return GpuCacheDirectory("ShaderCache");
+}
+
+base::FilePath LabBrowserClientBase::GetGrShaderDiskCacheDirectory() {
+  return GpuCacheDirectory("GrShaderCache");
+}
+
+base::FilePath LabBrowserClientBase::GetGraphiteDawnDiskCacheDirectory() {
+  return GpuCacheDirectory("GraphiteDawnCache");
+}
+
+base::FilePath LabBrowserClientBase::GetGPUPersistentCacheDirectory() {
+  return GpuCacheDirectory("GPUPersistentCache");
+}
+
 std::string LabBrowserClientBase::GetUserAgent() {
   return DefaultUserAgent();
 }

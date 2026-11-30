@@ -1451,11 +1451,23 @@ class WorkspaceShell final : public ui::EventHandler,
   // Click/shortcut space switches slide through DirectComposition, so DWM
   // keeps the display's frame rate however busy the UI thread is.
   bool StartDCompWorkspaceSwitch(double offset, int duration_ms);
+  // Commits the overlay prepared by StartDCompWorkspaceSwitch().
+  void ShowDCompWorkspaceSwitch(size_t generation);
   void FinishDCompWorkspaceSwitch(size_t generation);
   void WarmDCompSlide();
   bool dcomp_slide_pending_ = false;
   bool dcomp_list_hidden_ = false;
   std::unique_ptr<DCompSlide> dcomp_slide_;
+  uintptr_t dcomp_slide_window_ = 0;  // The overlay's HWND.
+  // The next overlay, waiting for the frame that hides the list.
+  struct DCompSwitch {
+    gfx::Rect frame;
+    SkBitmap backdrop;
+    SkBitmap content;
+    float from_x = 0;
+    base::TimeDelta duration;
+  };
+  std::optional<DCompSwitch> dcomp_next_switch_;
   bool dcomp_slide_unavailable_ = false;
   base::OneShotTimer dcomp_slide_timer_;
 #endif

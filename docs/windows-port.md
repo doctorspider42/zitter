@@ -657,13 +657,24 @@ by name in the same directory: `sidebar_scene_unittests`,
   list beneath is already at rest, and the overlay goes away 20 ms after the
   animation ends. Over a translucent sidebar (Acrylic or the floating
   sidebar's blur) the overlay carries only the rows, and the list layer hides
-  meanwhile. The floating sidebar lives in the main window, so there the target
+  meanwhile. DWM shows a commit on its next frame while hiding the list takes a
+  Chromium frame (18–38 ms on a fresh start), so the overlay is committed only
+  after that frame was presented; committed at once, both drew the new rows.
+  The floating sidebar lives in the main window, so there the target
   belongs to the main HWND and the frame is offset by the child widget's
-  position; a host change recreates the slide for the new HWND. RTL, or a
+  position; a host change to another HWND recreates the slide. The sidebar
+  moves to its host once the settings load, not on its first reveal. RTL, or a
   window that refuses a composition target, falls back to the layer animation.
   Automation
   screenshots read the window's compositor and never show the overlay;
   check it on the real desktop.
+- **GPU shader cache.** The browser client returns `ShaderCache`,
+  `GrShaderCache`, `GraphiteDawnCache` and `GPUPersistentCache` under the
+  workspace root (`lab_clients.cc`), as Chrome does under its user data
+  directory. Without them every start compiled its shaders again: the first
+  sidebar reveal, blur and space switch each waited 50–60 ms for the GPU
+  process, and startup had several 200–320 ms GPU tasks. A temporary root
+  (no `--zitter-content-workspace-root`) keeps no cache.
 - **Migration from the Chrome-based build.** When `Zitter Content` is still
   empty, the first plain launch imports the Chrome-based profile
   (`legacy_import_win.cc`, the C++ port of `tools/profile_migration_trial.py`):
