@@ -118,7 +118,7 @@ void WindowsContentUpdates::Check(bool download, UpdateCheckDone done,
             }
             break;
           case updates::CheckStatus::kNoUpdate:
-            message = prototype::T(u"Masz najnowszą dostępną wersję Zitter dla Windows.");
+            message = prototype::T(u"Masz najnowszą wersję Zitter.");
             if (requested)
               shell.ShowUpdateOffer({}, {}, {}, {});
             break;

@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numbers>
 #include <optional>
 #include <utility>
 
@@ -620,7 +621,11 @@ class PreferenceSurface final : public views::View {
   METADATA_HEADER(PreferenceSurface, views::View)
  public:
   explicit PreferenceSurface(bool navigation=false,base::RepeatingClosure changed={},base::RepeatingCallback<bool()> visible={}):navigation_(navigation),changed_(std::move(changed)),visible_(std::move(visible)){}
-  sidebar::Item Scene(gfx::RectF bounds,gfx::RectF clip) const{sidebar::Item item{};item.kind=24;item.x=bounds.x();item.y=bounds.y();item.width=bounds.width();item.height=bounds.height();item.fill=Tone(this,navigation_?kFrameBase:kCard);item.ink=Hairline(this);item.active=navigation_;item.clip={clip.x(),clip.y(),clip.width(),clip.height()};return item;}
+  // 0..1: how far the card leans to `accent-soft` with an `accent` outline.
+  void SetEmphasis(double emphasis){emphasis=std::clamp(emphasis,0.0,1.0);if(emphasis==emphasis_)return;emphasis_=emphasis;SchedulePaint();Notify();}
+  sidebar::Item Scene(gfx::RectF bounds,gfx::RectF clip) const{sidebar::Item item{};item.kind=24;item.x=bounds.x();item.y=bounds.y();item.width=bounds.width();item.height=bounds.height();item.fill=Tone(this,navigation_?kFrameBase:kCard);item.ink=Hairline(this);
+    if(emphasis_>0){const auto p=Palette(this);item.fill=color_utils::AlphaBlend(p.accent_soft,item.fill,static_cast<float>(emphasis_));item.ink=color_utils::AlphaBlend(p.accent,item.ink,static_cast<float>(emphasis_));}
+    item.active=navigation_;item.clip={clip.x(),clip.y(),clip.width(),clip.height()};return item;}
   bool GetNeedsNotificationWhenVisibleBoundsChange() const override{return true;}
   void OnVisibleBoundsChanged() override{Notify();}
   void OnBoundsChanged(const gfx::Rect& previous) override{views::View::OnBoundsChanged(previous);Notify();}
@@ -635,7 +640,7 @@ class PreferenceSurface final : public views::View {
   }
  private:
   void Notify(){if(changed_)changed_.Run();}
-  bool navigation_;base::RepeatingClosure changed_;base::RepeatingCallback<bool()> visible_;
+  bool navigation_;double emphasis_=0;base::RepeatingClosure changed_;base::RepeatingCallback<bool()> visible_;
 };
 BEGIN_METADATA(PreferenceSurface)
 END_METADATA
@@ -3905,6 +3910,16 @@ class SidebarUpdateCard final : public views::View {
     action_->SetText(std::move(action));
   }
 
+  // Two soft accent beats that draw the eye to the card, then it settles.
+  void Pulse() {
+    if (gfx::Animation::PrefersReducedMotion()) return;
+    pulse_started_ = base::TimeTicks::Now();
+    pulse_timer_.Start(FROM_HERE, base::Milliseconds(16),
+                       base::BindRepeating(&SidebarUpdateCard::StepPulse,
+                                           base::Unretained(this)));
+    StepPulse();
+  }
+
   void Append(std::vector<sidebar::Item>& items, gfx::Point scene_origin) const {
     auto rect = [scene_origin](const views::View* view) {
       auto bounds = view->GetBoundsInScreen();
@@ -3926,6 +3941,20 @@ class SidebarUpdateCard final : public views::View {
   }
 
  private:
+  void StepPulse() {
+    constexpr double kBeat = 0.7;  // seconds
+    const double t = (base::TimeTicks::Now() - pulse_started_).InSecondsF();
+    if (t >= 2 * kBeat) {
+      pulse_timer_.Stop();
+      surface_->SetEmphasis(0);
+      return;
+    }
+    // The first beat is full, the second softer.
+    const double beat = std::sin(std::numbers::pi * std::fmod(t, kBeat) / kBeat);
+    surface_->SetEmphasis(beat * beat * (t < kBeat ? 1.0 : 0.6));
+  }
+  base::RepeatingTimer pulse_timer_;
+  base::TimeTicks pulse_started_;
   raw_ptr<PreferenceSurface> surface_ = nullptr;
   raw_ptr<PreferenceCopy> status_ = nullptr;
   raw_ptr<SceneProgress> progress_ = nullptr;
@@ -4234,11 +4263,48 @@ class EdgeView final : public views::View, public views::WidgetObserver {
   void OnPaint(gfx::Canvas* canvas) override {
     // Amber and taller while a background task waits for consent.
     if (attention) FillRound(canvas, gfx::Rect(1, std::max(0, height() / 2 - 28), 5, 56), 3, SkColorSetRGB(0xff, 0xbe, 0x55));
+    else if (progress_) PaintProgress(canvas);
     else FillRound(canvas, gfx::Rect(2, std::max(0, height() / 2 - 18), 3, 36), 2, color);
   }
+  // A download in the background: the handle grows into a gauge that fills
+  // bottom-up (`progress` 0..1) or runs a segment upward while the size is
+  // unknown (negative). nullopt brings the plain handle back.
+  void SetProgress(std::optional<double> progress) {
+    if (progress == progress_) return;
+    const bool moving = progress && *progress < 0;
+    if (moving && !(progress_ && *progress_ < 0)) moving_started_ = base::TimeTicks::Now();
+    progress_ = progress;
+    if (moving && !gfx::Animation::PrefersReducedMotion()) {
+      if (!moving_timer_.IsRunning())
+        moving_timer_.Start(FROM_HERE, base::Milliseconds(33),
+                            base::BindRepeating(&EdgeView::SchedulePaint, base::Unretained(this)));
+    } else {
+      moving_timer_.Stop();
+    }
+    SchedulePaint();
+  }
+  std::optional<double> progress() const { return progress_; }
   SkColor color = kDefaultWorkspaceColor;
   bool attention = false;
  private:
+  void PaintProgress(gfx::Canvas* canvas) {
+    const gfx::Rect track(1, std::max(0, height() / 2 - 28), 5, 56);
+    FillRound(canvas, track, 3, SkColorSetA(color, 0x47));
+    gfx::ScopedCanvas scoped(canvas);
+    canvas->ClipPath(SkPath::RRect(gfx::RectToSkRect(track), 3, 3), true);
+    if (*progress_ >= 0) {
+      const int filled = std::max(5, static_cast<int>(std::lround(track.height() * *progress_)));
+      FillRound(canvas, gfx::Rect(track.x(), track.bottom() - filled, track.width(), filled), 3, color);
+      return;
+    }
+    constexpr int kSegment = 18;
+    const double phase = std::fmod((base::TimeTicks::Now() - moving_started_).InSecondsF(), 1.2) / 1.2;
+    const int y = track.bottom() - static_cast<int>(phase * (track.height() + kSegment));
+    FillRound(canvas, gfx::Rect(track.x(), y, track.width(), kSegment), 3, color);
+  }
+  std::optional<double> progress_;
+  base::TimeTicks moving_started_;
+  base::RepeatingTimer moving_timer_;
   bool CanWatchPointer() const {
     const auto* widget = GetWidget();
     return watch_pointer_ && IsDrawn() && widget && widget->IsVisible() && widget->IsActive();
@@ -4972,10 +5038,41 @@ class AppMenuButton final : public views::Button {
     polyline({{3.5f, 3}, {3.5f, 13}}, SkColorSetA(ink, SkColorGetA(ink) * 6 / 10));
     polyline({{6.5f, 5.5f}, {10, 5.5f}, {6.5f, 10.5f}, {10, 10.5f}}, ink);
     polyline({{12, 3}, {14.5f, 8}, {12, 13}}, p.accent_ink);
-    if (update_available_) {
+    const gfx::PointF dot(width() - 5.f, 5.f);
+    if (download_) {
+      // The dot's place holds a small ring that fills as the update downloads.
+      stroke.setStrokeWidth(1.5f);
+      stroke.setColor(SkColorSetA(p.accent_ink, 0x47));
+      canvas->DrawCircle(dot, 3.25f, stroke);
+      const SkRect oval = SkRect::MakeLTRB(dot.x() - 3.25f, dot.y() - 3.25f,
+                                           dot.x() + 3.25f, dot.y() + 3.25f);
+      float start = -90, sweep = 360 * std::max(0.08, *download_);
+      if (*download_ < 0) {
+        start += 360 * std::fmod((base::TimeTicks::Now() - moving_started_).InSecondsF(), 1.0);
+        sweep = 100;
+      }
+      SkPathBuilder arc;
+      arc.arcTo(oval, start, sweep, true);
+      stroke.setColor(p.accent_ink);
+      canvas->DrawPath(arc.detach(), stroke);
+    } else if (update_available_) {
       fill.setColor(p.accent_ink);
-      canvas->DrawCircle(gfx::PointF(width() - 5.f, 5.f), 3.f, fill);
+      canvas->DrawCircle(dot, 3.f, fill);
     }
+  }
+  void SetDownloadProgress(std::optional<double> progress) {
+    if (progress == download_) return;
+    const bool moving = progress && *progress < 0;
+    if (moving && !(download_ && *download_ < 0)) moving_started_ = base::TimeTicks::Now();
+    download_ = progress;
+    if (moving && !gfx::Animation::PrefersReducedMotion()) {
+      if (!moving_timer_.IsRunning())
+        moving_timer_.Start(FROM_HERE, base::Milliseconds(33),
+                            base::BindRepeating(&AppMenuButton::SchedulePaint, base::Unretained(this)));
+    } else {
+      moving_timer_.Stop();
+    }
+    SchedulePaint();
   }
   void SetUpdateAvailable(bool available) {
     update_available_ = available;
@@ -4990,6 +5087,9 @@ class AppMenuButton final : public views::Button {
  private:
   bool open_ = false;
   bool update_available_ = false;
+  std::optional<double> download_;
+  base::TimeTicks moving_started_;
+  base::RepeatingTimer moving_timer_;
 };BEGIN_METADATA(AppMenuButton)
 END_METADATA
 
@@ -6222,7 +6322,7 @@ void WorkspaceShell::Attach(views::Widget* widget, ui::AcceleratorTarget* target
   CreatePanelWidget(std::move(import_scroll), import_delegate_, import_widget_, T(u"Zitter — Import danych"));
   CreatePanelWidget(std::move(peek), peek_delegate_, peek_widget_, u"Zitter — Peek");
   {auto toast=std::make_unique<ToastView>(base::BindRepeating(&WorkspaceShell::UndoToast,weak),base::BindRepeating(&WorkspaceShell::HideToast,weak),
-      base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell,bool hovered){if(!shell)return;if(hovered)shell->toast_timer_.Stop();else if(shell->toast_widget_->IsVisible())shell->toast_timer_.Start(FROM_HERE,base::Seconds(6),base::BindOnce(&WorkspaceShell::HideToast,shell));},weak));
+      base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell,bool hovered){if(!shell)return;if(hovered)shell->toast_timer_.Stop();else if(shell->toast_widget_->IsVisible())shell->toast_timer_.Start(FROM_HERE,shell->toast_duration_,base::BindOnce(&WorkspaceShell::HideToast,shell));},weak));
    toast_=toast.get();CreatePanelWidget(std::move(toast), toast_delegate_, toast_widget_, T(u"Zitter — Komunikat"), false);}
   {auto cue=std::make_unique<DownloadCueView>(base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell){if(!shell)return;if(shell->callbacks_.downloads)shell->callbacks_.downloads.Run();shell->HideDownloadCue();},weak));
    download_cue_=cue.get();CreatePanelWidget(std::move(cue), download_cue_delegate_, download_cue_widget_, T(u"Zitter — Pobieranie"), false);
@@ -6379,6 +6479,39 @@ void WorkspaceShell::Attach(views::Widget* widget, ui::AcceleratorTarget* target
                     }));
                     shell->ShowAbout();
                   }
+                }
+                // A manual check that finds 99.0.0 and downloads it over ~8 s, the
+                // way the Windows updater reports it (or finds nothing: update-none).
+                else if (panel == "update-check" || panel == "update-none") {
+                  const bool none = panel == "update-none";
+                  shell->SetUpdateCheckCallback(base::BindRepeating([](bool none, base::WeakPtr<WorkspaceShell> shell, UpdateCheckDone done) {
+                    if (none) {
+                      base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(FROM_HERE,
+                          base::BindOnce(std::move(done), T(u"Masz najnowszą wersję Zitter."), GURL()),
+                          base::Milliseconds(1200));
+                      return;
+                    }
+                    struct FakeDownload {
+                      static void Step(base::WeakPtr<WorkspaceShell> shell, UpdateCheckDone done, int step) {
+                        if (!shell) return;
+                        if (step > 40) {
+                          shell->SetUpdateDownloadPending(false);
+                          shell->ShowUpdateReady("99.0.0", base::DoNothing(), false);
+                          std::move(done).Run({}, GURL());
+                          return;
+                        }
+                        shell->SetUpdateDownloadPending(true, "99.0.0");
+                        shell->SetUpdateDownloadProgress(step < 4 ? -1 : (step - 4) / 36.0);
+                        base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(FROM_HERE,
+                            base::BindOnce(&FakeDownload::Step, shell, std::move(done), step + 1),
+                            base::Milliseconds(200));
+                      }
+                    };
+                    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(FROM_HERE,
+                        base::BindOnce(&FakeDownload::Step, shell, std::move(done), 0),
+                        base::Milliseconds(1200));
+                  }, none, shell->weak_factory_.GetWeakPtr()));
+                  shell->CheckForUpdates();
                 }
               }, shell->weak_factory_.GetWeakPtr(), panel),
               base::Seconds(1));
@@ -14903,15 +15036,16 @@ void WorkspaceShell::ShowPageZoomLevel(int percent, gfx::Rect page_bounds) {
       }, weak_factory_.GetWeakPtr()));
 }
 
-void WorkspaceShell::ShowToast(std::u16string lead,std::u16string noun,base::OnceClosure undo,std::u16string action){
+void WorkspaceShell::ShowToast(std::u16string lead,std::u16string noun,base::OnceClosure undo,std::u16string action,base::TimeDelta duration){
   if(!toast_widget_)return;
+  update_toast_=false;toast_duration_=duration;
   auto* toast = static_cast<ToastView*>(toast_.get());
   toast->SetMessage(std::move(lead), std::move(noun));
   toast->SetAction(undo && action.empty() ? T(u"Cofnij") : std::move(action));
   toast_undo_ = std::move(undo);
   PositionToast();toast_widget_->ShowInactive();
   if(time_machine_widget_&&time_machine_widget_->IsVisible())toast_widget_->StackAboveWidget(time_machine_widget_.get());
-  toast_timer_.Start(FROM_HERE,base::Seconds(6),base::BindOnce(&WorkspaceShell::HideToast,weak_factory_.GetWeakPtr()));
+  toast_timer_.Start(FROM_HERE,toast_duration_,base::BindOnce(&WorkspaceShell::HideToast,weak_factory_.GetWeakPtr()));
   // It lands with one tremor (`zt-tremor`: 1 px shakes in four steps over 180 ms).
   toast_tremor_step_=0;if(!gfx::Animation::PrefersReducedMotion())toast_tremor_timer_.Start(FROM_HERE,base::Milliseconds(45),base::BindRepeating(&WorkspaceShell::TremorToast,base::Unretained(this)));
 }
@@ -14920,7 +15054,7 @@ void WorkspaceShell::TremorToast(){
   PositionToast();if(!toast_widget_||toast_tremor_step_>=static_cast<int>(kOffsets.size())){toast_tremor_timer_.Stop();return;}
   auto bounds=toast_widget_->GetWindowBoundsInScreen();bounds.Offset(kOffsets[toast_tremor_step_++],0);toast_widget_->SetBounds(bounds);
 }
-void WorkspaceShell::HideToast(){toast_timer_.Stop();toast_tremor_timer_.Stop();toast_undo_.Reset();if(toast_widget_)toast_widget_->Hide();}
+void WorkspaceShell::HideToast(){update_toast_=false;toast_timer_.Stop();toast_tremor_timer_.Stop();toast_undo_.Reset();if(toast_widget_)toast_widget_->Hide();}
 void WorkspaceShell::UndoToast(){auto undo=std::move(toast_undo_);HideToast();if(undo)std::move(undo).Run();}
 std::u16string WorkspaceShell::toast_text_for_testing() const{return toast_widget_&&toast_widget_->IsVisible()?static_cast<ToastView*>(toast_.get())->text():std::u16string();}
 views::View* WorkspaceShell::toast_undo_for_testing() const {
@@ -18896,7 +19030,7 @@ void WorkspaceShell::DownloadUpdate(base::OnceCallback<void(UpdateCheckDone)> do
   update_check_pending_ = true;
   update_check_message_ = T(u"Sprawdzanie aktualizacji…");
   RefreshUpdateControls();
-  if (!about_dialog_ && !UpdatePreferencesVisible()) ShowToast(update_check_message_, {}, {});
+  if (!about_dialog_ && !UpdatePreferencesVisible()) ShowUpdateToast(update_check_message_);
   std::move(download).Run(base::BindOnce(&WorkspaceShell::FinishUpdateCheck,
                                   weak_factory_.GetWeakPtr()));
 }
@@ -18906,9 +19040,44 @@ void WorkspaceShell::FinishUpdateCheck(std::u16string message, GURL release_url)
   update_check_message_ = std::move(message);
   update_release_url_ = std::move(release_url);
   RefreshUpdateControls();
-  if (!update_download_pending_ && !about_dialog_ && !UpdatePreferencesVisible() &&
-      !update_check_message_.empty())
-    ShowToast(update_check_message_, {}, {});
+  if (update_download_pending_ || about_dialog_ || UpdatePreferencesVisible() ||
+      update_check_message_.empty())
+    return;
+  // "Up to date" says all it has to in a glance; a failure stays longer.
+  const bool up_to_date = update_check_message_ == T(u"Masz najnowszą wersję Zitter.");
+  ShowUpdateToast(update_check_message_, {}, {},
+                  up_to_date ? base::Seconds(3) : base::Seconds(6));
+}
+
+void WorkspaceShell::ShowUpdateToast(std::u16string message, base::OnceClosure action,
+                                     std::u16string label, base::TimeDelta duration) {
+  ShowToast(std::move(message), {}, std::move(action), std::move(label), duration);
+  update_toast_ = true;
+}
+
+void WorkspaceShell::ShowUpdateCard() {
+  ShowSidebar();
+  if (sidebar_update_)
+    static_cast<SidebarUpdateCard*>(sidebar_update_.get())->Pulse();
+}
+
+void WorkspaceShell::PeekUpdate() {
+  if (update_toast_ && toast_widget_ && toast_widget_->IsVisible()) HideToast();
+  if (!widget_ || !widget_->IsVisible() || content_fullscreen_) {
+    ShowUpdateToast(T(u"Pobieranie aktualizacji…"));
+    return;
+  }
+  const bool was_visible = sidebar_visible();
+  ShowUpdateCard();
+  if (pinned_ || was_visible) return;
+  // Slides back out unless the pointer went to it (then hover rules apply).
+  update_peek_timer_.Start(FROM_HERE, base::Milliseconds(2600), base::BindOnce(
+      [](base::WeakPtr<WorkspaceShell> shell) {
+        if (!shell || !shell->sidebar_visible() || shell->pinned_ ||
+            shell->sidebar_hover_armed_ || shell->settings_visible() || shell->web_drawer_)
+          return;
+        shell->HideSidebar();
+      }, weak_factory_.GetWeakPtr()));
 }
 
 void WorkspaceShell::ShowUpdateReady(std::string version, base::RepeatingClosure install,
@@ -18940,9 +19109,21 @@ void WorkspaceShell::ShowUpdateOffer(std::string version, std::u16string message
 #endif
   if ((changed || notify_again) && install_update_ &&
       !about_dialog_ && !UpdatePreferencesVisible()) {
-    ShowToast(update_offer_message_, {},
-              base::BindOnce(&WorkspaceShell::ShowSidebar, weak_factory_.GetWeakPtr()),
-              T(u"Pokaż"));
+    // A downloaded update installs straight from the toast; anything else
+    // points at the sidebar card.
+    const bool ready = update_offer_label_ == T(u"Zainstaluj aktualizację") ||
+                       update_offer_label_ == T(u"Zainstaluj i uruchom ponownie") ||
+                       update_offer_label_ == T(u"Pokaż instalator");
+    if (ready) {
+      ShowUpdateToast(update_offer_message_,
+                      base::BindOnce(&WorkspaceShell::RunUpdateAction, weak_factory_.GetWeakPtr()),
+                      update_offer_label_ == T(u"Pokaż instalator") ? update_offer_label_
+                                                                     : T(u"Zainstaluj"));
+    } else {
+      ShowUpdateToast(update_offer_message_,
+                      base::BindOnce(&WorkspaceShell::ShowUpdateCard, weak_factory_.GetWeakPtr()),
+                      T(u"Pokaż"));
+    }
   }
 }
 
@@ -18955,13 +19136,16 @@ void WorkspaceShell::SetUpdateDownloadPending(bool pending, std::string version)
     update_offer_label_.clear();
     install_update_.Reset();
   }
+  const bool started = pending && !update_download_pending_;
   update_download_pending_ = pending;
   update_download_progress_ = -1;
-  if (pending && update_check_pending_ && about_dialog_) {
-    about_dialog_->Close();
-    ShowSidebar();
-  }
   RefreshUpdateControls();
+  // A download the person asked for hands over from the toast or About to the
+  // sidebar card; background downloads only show on the edge handle.
+  if (started && update_check_pending_ && !UpdatePreferencesVisible()) {
+    if (about_dialog_) about_dialog_->Close();
+    PeekUpdate();
+  }
 }
 
 void WorkspaceShell::SetUpdateDownloadProgress(double fraction) {
@@ -18998,7 +19182,7 @@ void WorkspaceShell::RunUpdateAction() {
                               shell->update_offer_label_ == T(u"Ponów pobieranie");
         if (shell->about_dialog_)
           shell->about_dialog_->Close();
-        if (download) shell->ShowSidebar();
+        if (download) shell->PeekUpdate();
         if (shell->install_update_) {
           auto action = shell->install_update_;
           action.Run();
@@ -19030,6 +19214,15 @@ void WorkspaceShell::RefreshSidebarUpdate() {
 
 void WorkspaceShell::RefreshUpdateControls() {
   RefreshSidebarUpdate();
+  const auto download = update_download_pending_
+                            ? std::optional<double>(update_download_progress_)
+                            : std::nullopt;
+  if (edge_) static_cast<EdgeView*>(edge_.get())->SetProgress(download);
+#if !BUILDFLAG(IS_MAC)
+  if (root_)
+    if (auto* button = views::AsViewClass<AppMenuButton>(static_cast<ShellRoot*>(root_.get())->app_menu))
+      button->SetDownloadProgress(download);
+#endif
   const auto status = UpdateStatus();
   const auto label = UpdateActionLabel();
   const bool busy = update_check_pending_ || update_download_pending_;

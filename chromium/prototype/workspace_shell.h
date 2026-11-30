@@ -855,7 +855,8 @@ class WorkspaceShell final : public ui::EventHandler,
   views::View* profile_panel_for_testing() const{return profiles_root_;}
   // An undoable event: "lead" + bold "noun", with its button running `undo`.
   // `action` names the button („Cofnij” when empty).
-  void ShowToast(std::u16string lead, std::u16string noun, base::OnceClosure undo, std::u16string action = {});
+  void ShowToast(std::u16string lead, std::u16string noun, base::OnceClosure undo, std::u16string action = {},
+                 base::TimeDelta duration = base::Seconds(6));
   void HideToast();
   void ShowWebNotification(std::string profile, std::string id, std::u16string origin,
                            std::u16string title, std::u16string body,
@@ -1164,6 +1165,9 @@ class WorkspaceShell final : public ui::EventHandler,
   raw_ptr<views::View> toast_ = nullptr;  // ToastView
   base::OnceClosure toast_undo_;
   base::OneShotTimer toast_timer_;
+  base::TimeDelta toast_duration_ = base::Seconds(6);
+  // The toast on screen speaks for the updater (it gives way to the sidebar card).
+  bool update_toast_ = false;
   base::RepeatingTimer toast_tremor_timer_;
   int toast_tremor_step_ = 0;
   std::unique_ptr<views::Widget> tools_widget_;
@@ -1809,6 +1813,14 @@ class WorkspaceShell final : public ui::EventHandler,
   void CheckForUpdates();
   void FinishUpdateCheck(std::u16string message, GURL release_url);
   void RunUpdateAction();
+  // Slides the sidebar in, pulses its update card and, when nobody reaches for
+  // it, slides it back out.
+  void PeekUpdate();
+  void ShowUpdateCard();
+  void ShowUpdateToast(std::u16string message, base::OnceClosure action = {},
+                       std::u16string label = {},
+                       base::TimeDelta duration = base::Seconds(6));
+  base::OneShotTimer update_peek_timer_;
   void RefreshUpdateControls();
   void RefreshSidebarUpdate();
   void SetAutomaticUpdates();

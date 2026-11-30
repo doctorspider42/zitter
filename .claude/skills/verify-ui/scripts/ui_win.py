@@ -123,7 +123,7 @@ def main():
     l = sub.add_parser("launch")
     l.add_argument("--open-panel", choices=["assistant", "assistant-activity", "space", "sidebar", "palette", "address", "settings", "assistant-settings", "privacy", "profiles", "downloads",
                                             "history", "time-machine", "extensions", "extension-popup", "fingerprint", "shield", "night-shift", "ad-blocking", "user-agent", "user-agent-settings",
-                                            "menu", "app-menu", "dialog", "toast",
+                                            "menu", "app-menu", "dialog", "toast", "update", "update-about", "update-check", "update-none",
                                             "add", "space-end", "space-new", "remove", "drop"],
                    help="open this panel once the window is up (no mouse needed)")
     l.add_argument("--scale", type=float, help="force a device scale factor, as 1.25 or 1.5 (HiDPI)")

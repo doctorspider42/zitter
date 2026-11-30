@@ -173,7 +173,6 @@ pub static EN: &[(&str, &str)] = &[
     ("Postęp pobierania aktualizacji", "Update download progress"),
     ("Sprawdź aktualizacje", "Check for updates"),
     ("Masz najnowszą wersję Zitter.", "You’re running the latest version of Zitter."),
-    ("Masz najnowszą dostępną wersję Zitter dla Windows.", "You’re running the latest available version of Zitter for Windows."),
     ("Nie udało się sprawdzić aktualizacji.", "Couldn’t check for updates."),
     ("Dostępna jest wersja {}.", "Version {} is available."),
     ("Otwórz stronę wydania", "Open release page"),
