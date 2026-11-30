@@ -198,6 +198,7 @@
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkCanvas.h"
 #include "ui/compositor/paint_context.h"
+#include "ui/views/widget/native_widget_aura.h"
 #include "ui/views/paint_info.h"
 #include "ui/views/win/hwnd_util.h"
 #include "ui/aura/window.h"
@@ -334,6 +335,12 @@ constexpr SkColor kOk = 0xFF0F766E;
 constexpr int kSidebarWidth = 248;
 constexpr int kMinSidebarWidth = 200;
 constexpr int kMaxSidebarWidth = 480;
+#if BUILDFLAG(IS_WIN)
+// The floating sidebar's compositor blur: the sigma of the snapshot blur it
+// replaces, and the panel's corner radius (radius-md).
+constexpr float kSidebarBackdropBlur = 14.f;
+constexpr float kSidebarBackdropRadius = 12.f;
+#endif
 constexpr auto kSidebarInsets = gfx::Insets::TLBR(2, 4, 8, 4);
 // The sidebar never takes more than half of the window.
 int SidebarColumn(int preferred, int window_width) {
@@ -4400,6 +4407,12 @@ class SidebarView final : public views::View {
     if (grip) {
       const auto r=sidebar::sidebar_grip_layout(width(),height());grip->SetBounds(r.x,r.y,r.width,r.height);
     }
+#if BUILDFLAG(IS_WIN)
+    // The floating sidebar's compositor blur follows its size.
+    if (layer() && layer()->background_blur() > 0.f)
+      layer()->SetBackdropFilterBounds(
+          gfx::RRectF(gfx::RectF(GetLocalBounds()), kSidebarBackdropRadius));
+#endif
   }
   void OnPaint(gfx::Canvas* canvas) override {
     views::View::OnPaint(canvas);
@@ -5282,6 +5295,9 @@ class ShellRoot final : public views::View {
   bool pinned = true;
   bool content_fullscreen = false;
   int sidebar_width = kSidebarWidth;
+#if BUILDFLAG(IS_WIN)
+  raw_ptr<views::Widget> floating_sidebar = nullptr;
+#endif
 
  private:
 #if BUILDFLAG(IS_MAC)
@@ -5310,6 +5326,14 @@ class ShellClientView final : public views::ClientView {
       if (local.x() < band) return HTTOPLEFT;
       if (local.x() >= root->width() - band) return HTTOPRIGHT;
       return HTTOP;
+    }
+#endif
+#if BUILDFLAG(IS_WIN)
+    // The floating sidebar is a child window the views tree doesn't see.
+    if (auto* sidebar = root->floating_sidebar.get(); sidebar && sidebar->IsVisible()) {
+      gfx::Point in_widget = local;
+      views::View::ConvertPointToWidget(root, &in_widget);
+      if (sidebar->GetNativeView()->bounds().Contains(in_widget)) return HTCLIENT;
     }
 #endif
     return root->IsDraggable(local) ? HTCAPTION : result;
@@ -6160,9 +6184,23 @@ void WorkspaceShell::Attach(views::Widget* widget, ui::AcceleratorTarget* target
   peek_host_=peek->AddChildView(std::make_unique<views::View>());peek_host_->SetLayoutManager(std::make_unique<views::FillLayout>());
   SetSidebarPanelLayout(peek.get(),true,gfx::Insets(8),8,peek_host_);
 
-  CreatePanelWidget(std::move(sidebar), sidebar_delegate_, sidebar_widget_, T(u"Zitter — Karty"), false);
+#if BUILDFLAG(IS_WIN)
+  // The sidebar moves between its own window (pinned) and a child widget of
+  // the main window (floating); each host's contents view only holds it.
+  {
+    auto host = std::make_unique<views::View>();
+    host->SetLayoutManager(std::make_unique<views::FillLayout>());
+    host->AddChildView(std::move(sidebar));
+    sidebar_panel_host_ = host.get();
+    CreatePanelWidget(std::move(host), sidebar_delegate_, sidebar_panel_widget_, T(u"Zitter — Karty"), false);
+  }
+#else
+  CreatePanelWidget(std::move(sidebar), sidebar_delegate_, sidebar_panel_widget_, T(u"Zitter — Karty"), false);
+#endif
+  sidebar_widget_ = sidebar_panel_widget_.get();
   sidebar_widget_->SetVisibilityAnimationTransition(views::Widget::ANIMATE_NONE);
 #if BUILDFLAG(IS_WIN)
+  CreateFloatingSidebarWidget();
   // The D3D/DComp devices take ~250 ms to create; do it off the first switch.
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(FROM_HERE,
       base::BindOnce(&WorkspaceShell::WarmDCompSlide, weak_factory_.GetWeakPtr()),
@@ -6391,8 +6429,11 @@ void WorkspaceShell::Detach() {
   accelerator_target_ = nullptr;
   ResetToolsForm();
   widget_->RemoveObserver(this);
-  for (auto* panel : {sidebar_widget_.get(), address_widget_.get(), settings_widget_.get(), profiles_widget_.get(), import_widget_.get(), peek_widget_.get(), general_widget_.get(), tools_widget_.get(), time_machine_widget_.get(), tab_switcher_widget_.get()})
+  for (auto* panel : {sidebar_panel_widget_.get(), address_widget_.get(), settings_widget_.get(), profiles_widget_.get(), import_widget_.get(), peek_widget_.get(), general_widget_.get(), tools_widget_.get(), time_machine_widget_.get(), tab_switcher_widget_.get()})
     if (panel) panel->RemoveObserver(this);
+#if BUILDFLAG(IS_WIN)
+  if (sidebar_float_widget_) sidebar_float_widget_->RemoveObserver(this);
+#endif
   search_timer_.Stop();
   ResetOnlineSuggestions();
   for(auto* field:{shortcut_chord_.get(),shortcut_search_.get(),provider_name_.get(),provider_keyword_.get(),provider_url_.get()})
@@ -6555,7 +6596,15 @@ void WorkspaceShell::Detach() {
   profiles_delegate_.reset();
   settings_widget_.reset();
   address_widget_.reset();
-  sidebar_widget_.reset();
+  sidebar_widget_ = nullptr;
+#if BUILDFLAG(IS_WIN)
+  if (root_) static_cast<ShellRoot*>(root_.get())->floating_sidebar = nullptr;
+  sidebar_panel_host_ = nullptr;
+  sidebar_float_host_ = nullptr;
+  sidebar_float_widget_.reset();
+  sidebar_float_delegate_.reset();
+#endif
+  sidebar_panel_widget_.reset();
   settings_delegate_.reset();
   address_delegate_.reset();
   sidebar_delegate_.reset();
@@ -9935,6 +9984,28 @@ void WorkspaceShell::ShowSplitDrop(std::optional<size_t> slot,std::u16string tit
   static_cast<SplitDropView*>(drop_view_.get())->Set(panes,*slot,panes>1&&state_.split_vertical,std::move(title));
   if(drop_widget_->GetWindowBoundsInScreen()!=content_host_->GetBoundsInScreen())drop_widget_->SetBounds(content_host_->GetBoundsInScreen());
   if (!drop_widget_->IsVisible()) {
+#if BUILDFLAG(IS_WIN)
+    // The floating sidebar in the main window can't rise above this window,
+    // so the overlay leaves a hole where the sidebar is.
+    std::unique_ptr<views::Widget::ShapeRects> shape;
+    if (sidebar_in_window() && sidebar_visible()) {
+      const auto area = drop_widget_->GetWindowBoundsInScreen();
+      auto cut = sidebar_widget_->GetWindowBoundsInScreen();
+      cut.Intersect(area);
+      if (!cut.IsEmpty()) {
+        cut.Offset(-area.OffsetFromOrigin());
+        const gfx::Rect local(area.size());
+        shape = std::make_unique<views::Widget::ShapeRects>();
+        for (const gfx::Rect& part :
+             {gfx::Rect(0, 0, cut.x(), local.height()),
+              gfx::Rect(cut.right(), 0, local.width() - cut.right(), local.height()),
+              gfx::Rect(cut.x(), 0, cut.width(), cut.y()),
+              gfx::Rect(cut.x(), cut.bottom(), cut.width(), local.height() - cut.bottom())})
+          if (!part.IsEmpty()) shape->push_back(part);
+      }
+    }
+    drop_widget_->SetShape(std::move(shape));
+#endif
     drop_widget_->ShowInactive();
     if (sidebar_visible())
       sidebar_widget_->StackAboveWidget(drop_widget_.get());
@@ -10911,7 +10982,11 @@ bool WorkspaceShell::StartDCompWorkspaceSwitch(double offset, int duration_ms) {
   auto* viewport = tab_list_->parent();
   const gfx::Rect local = viewport->GetLocalBounds();
   const gfx::Rect in_root = views::View::ConvertRectToTarget(viewport, sidebar_root_, local);
-  const gfx::Rect in_window = gfx::ScaleToEnclosingRect(viewport->ConvertRectToWidget(local), scale);
+  // The composition target belongs to the top-level window; the floating
+  // sidebar's child widget sits inside it.
+  gfx::Rect in_widget = viewport->ConvertRectToWidget(local);
+  in_widget.Offset(sidebar_widget_->GetNativeView()->GetBoundsInRootWindow().OffsetFromOrigin());
+  const gfx::Rect in_window = gfx::ScaleToEnclosingRect(in_widget, scale);
   const gfx::Size size_px = in_window.size();
   if (size_px.IsEmpty()) return false;
 
@@ -11027,7 +11102,11 @@ void WorkspaceShell::ApplyTheme(bool refresh_controls) {
   std::optional<ui::ColorProviderKey::ColorMode> mode;
   if (theme_mode_ != ThemeMode::kSystem) mode = theme_mode_ == ThemeMode::kDark
       ? ui::ColorProviderKey::ColorMode::kDark : ui::ColorProviderKey::ColorMode::kLight;
-  for (auto* panel : {widget_.get(), sidebar_widget_.get(), address_widget_.get(), settings_widget_.get(),
+  views::Widget* floating_sidebar = nullptr;
+#if BUILDFLAG(IS_WIN)
+  floating_sidebar = sidebar_float_widget_.get();
+#endif
+  for (auto* panel : {widget_.get(), sidebar_panel_widget_.get(), floating_sidebar, address_widget_.get(), settings_widget_.get(),
        profiles_widget_.get(), import_widget_.get(), peek_widget_.get(), general_widget_.get(), tools_widget_.get(), time_machine_widget_.get(), tab_switcher_widget_.get(), pin_url_dialog_.get(), about_dialog_.get()}) {
     if (!panel) continue;
     if (panel->color_mode_override() != mode) {
@@ -13700,6 +13779,10 @@ void WorkspaceShell::SyncPreferencesTab() {
   if (!general_widget_->IsVisible()) {
     PositionPreferencesTab();
     general_widget_->ShowInactive();
+#if BUILDFLAG(IS_WIN)
+    // A window covers the page: the sidebar has to be a window to stay above it.
+    UpdateSidebarHost();
+#endif
     if (sidebar_visible())
       sidebar_widget_->StackAboveWidget(general_widget_.get());
   }
@@ -13820,13 +13903,127 @@ void WorkspaceShell::SetWorkspaceSidebarBackground(SkColor color) {
 #if BUILDFLAG(IS_WIN)
 void WorkspaceShell::UpdateWindowsSidebarMaterial() {
   const auto palette = Palette(root_, workspace_color(state_.workspace_id));
-  if (pinned_ || !WorkspaceAllowsTransparency())
+  const bool in_window = sidebar_in_window();
+  if (pinned_ || !WorkspaceAllowsTransparency() || in_window)
     sidebar_backdrop_ = {};
-  const bool native_acrylic = SetWorkspaceAcrylicBackdrop(sidebar_widget_.get(),
+  // Acrylic belongs to a window: only the sidebar's own window can have it.
+  const bool native_acrylic = SetWorkspaceAcrylicBackdrop(sidebar_panel_widget_.get(),
       pinned_, IsDark(root_), SkColorSetA(palette.bg_base, 0x40));
-  sidebar_translucent_ = native_acrylic || (!pinned_ && !sidebar_backdrop_.isNull());
+  // In the main window the compositor blurs what lies behind the sidebar's
+  // layer, so the blur moves with the slide and follows every change below.
+  const bool live_blur = in_window && !pinned_ && WorkspaceAllowsTransparency();
+  if (auto* layer = sidebar_root_ ? sidebar_root_->layer() : nullptr) {
+    layer->SetBackgroundBlur(live_blur ? kSidebarBackdropBlur : 0.f);
+    if (live_blur) {
+      layer->SetBackdropFilterBounds(gfx::RRectF(
+          gfx::RectF(sidebar_root_->GetLocalBounds()), kSidebarBackdropRadius));
+    }
+  }
+  sidebar_translucent_ =
+      native_acrylic || live_blur || (!pinned_ && !sidebar_backdrop_.isNull());
   SetWorkspaceSidebarBackground(
       WorkspaceSidebarBackground(palette.bg_base, palette.bg_raised, palette.accent));
+}
+
+bool WorkspaceShell::sidebar_in_window() const {
+  return sidebar_widget_ && sidebar_widget_ == sidebar_float_widget_.get();
+}
+
+void WorkspaceShell::CreateFloatingSidebarWidget() {
+  sidebar_float_widget_ = std::make_unique<views::Widget>();
+  // The same title as the sidebar's own window, for UI automation.
+  sidebar_float_delegate_ = std::make_unique<views::WidgetDelegate>();
+  sidebar_float_delegate_->SetTitle(T(u"Zitter — Karty"));
+  views::Widget::InitParams params(views::Widget::InitParams::CLIENT_OWNS_WIDGET,
+                                   views::Widget::InitParams::TYPE_CONTROL);
+  params.delegate = sidebar_float_delegate_.get();
+  params.name = "ZitterFloatingSidebar";
+  params.parent = widget_->GetNativeView();
+  params.opacity = views::Widget::InitParams::WindowOpacity::kTranslucent;
+  // An aura window inside the main window: one compositor with the page.
+  params.native_widget = new views::NativeWidgetAura(sidebar_float_widget_.get());
+  sidebar_float_widget_->Init(std::move(params));
+  sidebar_float_widget_->Hide();  // Controls start visible.
+  auto host = std::make_unique<views::View>();
+  host->SetLayoutManager(std::make_unique<views::FillLayout>());
+  sidebar_float_host_ = sidebar_float_widget_->SetContentsView(std::move(host));
+  auto* root = sidebar_float_widget_->GetRootView();
+  root->SetPaintToLayer();
+  root->layer()->SetFillsBoundsOpaquely(false);
+  // Clips the sidebar where it slides past the window's edge.
+  root->layer()->SetMasksToBounds(true);
+  PreparePanelText(root);
+  sidebar_float_widget_->AddObserver(this);
+  if (root_) static_cast<ShellRoot*>(root_.get())->floating_sidebar = sidebar_float_widget_.get();
+}
+
+views::Widget* WorkspaceShell::PreferredSidebarHost() const {
+  // The preferences tab is a window over the page; the sidebar has to be one
+  // too to stay above it.
+  if (!pinned_ && sidebar_float_widget_ &&
+      !(general_widget_ && general_widget_->IsVisible()))
+    return sidebar_float_widget_.get();
+  return sidebar_panel_widget_.get();
+}
+
+void WorkspaceShell::UpdateSidebarHost() {
+  auto* host = PreferredSidebarHost();
+  if (!host || host == sidebar_widget_ || !sidebar_root_ || !sidebar_panel_host_ ||
+      !sidebar_float_host_)
+    return;
+  TRACE_EVENT1("ui", "WorkspaceShell::UpdateSidebarHost", "in_window",
+               host == sidebar_float_widget_.get());
+  const bool visible = sidebar_visible();
+  // Hiding resets the slide, the rename editor and a running space switch.
+  if (visible) sidebar_widget_->Hide();
+  auto* from = host == sidebar_float_widget_.get() ? sidebar_panel_host_.get()
+                                                   : sidebar_float_host_.get();
+  auto* to = host == sidebar_float_widget_.get() ? sidebar_float_host_.get()
+                                                 : sidebar_panel_host_.get();
+  to->AddChildView(from->RemoveChildViewT(sidebar_root_.get()));
+  sidebar_widget_ = host;
+  // One composition target per window: the space switch's overlay follows.
+  StopWorkspaceAnimation();
+  dcomp_slide_.reset();
+  dcomp_slide_unavailable_ = false;
+  WarmDCompSlide();
+  PositionPanels();
+  sidebar_widget_->LayoutRootViewIfNecessary();
+  UpdateWindowsSidebarMaterial();
+  if (!visible) return;
+  sidebar_slide_show_ = true;
+  sidebar_slide_value_ = 1;
+  sidebar_widget_->ShowInactive();
+  StackSidebar();
+  ScheduleMetalSidebar();
+  if (!pinned_) {
+    sidebar_hover_armed_ = true;
+    sidebar_hover_timer_.Start(FROM_HERE, base::Milliseconds(40), this,
+                               &WorkspaceShell::PollSidebar);
+  }
+}
+
+void WorkspaceShell::SetSidebarBounds(const gfx::Rect& screen_bounds) {
+  if (!sidebar_in_window()) {
+    if (sidebar_widget_->GetWindowBoundsInScreen() != screen_bounds)
+      sidebar_widget_->SetBounds(screen_bounds);
+    return;
+  }
+  // A child widget is placed in its parent's coordinates.
+  auto bounds = screen_bounds;
+  bounds.Offset(-widget_->GetNativeView()->GetBoundsInScreen().OffsetFromOrigin());
+  if (sidebar_widget_->GetNativeView()->bounds() != bounds)
+    sidebar_widget_->SetBounds(bounds);
+}
+
+void WorkspaceShell::StackSidebar() {
+  if (sidebar_in_window()) {
+    // Above the page's windows, which a new tab can add later.
+    sidebar_widget_->StackAtTop();
+    return;
+  }
+  sidebar_widget_->StackAboveWidget(general_widget_ && general_widget_->IsVisible()
+                                        ? general_widget_.get() : widget_.get());
 }
 #endif
 
@@ -15262,7 +15459,8 @@ void WorkspaceShell::PositionWebNotifications() {
 
 void WorkspaceShell::MovePanelsBy(const gfx::Vector2d& delta) {
   if (delta.IsZero()) return;
-  for (auto* panel : {tools_widget_.get(), sidebar_widget_.get(), scrim_widget_.get(),
+  // The floating sidebar's child widget moves with the main window.
+  for (auto* panel : {tools_widget_.get(), sidebar_panel_widget_.get(), scrim_widget_.get(),
                       time_machine_widget_.get(), tab_switcher_widget_.get(), toast_widget_.get(),
                       web_notification_widget_.get(), download_cue_widget_.get(), find_widget_.get(),
                       print_widget_.get(), general_widget_.get(), settings_widget_.get(),
@@ -15286,7 +15484,11 @@ void WorkspaceShell::PositionPanels() {
   const int width = SidebarColumn(sidebar_width_, bounds.width());
   auto sidebar_bounds=gfx::Rect(bounds.x()+kGap,bounds.y()+kShellHeaderHeight,width,std::max(200,bounds.height()-kShellHeaderHeight-kGap));
   if(metal_sidebar_){const auto g=sidebar::shell_layout(bounds.width(),bounds.height(),sidebar_width_,pinned_);sidebar_bounds=gfx::Rect(bounds.x()+g.sidebar.x,bounds.y()+g.sidebar.y,g.sidebar.width,g.sidebar.height);}
+#if BUILDFLAG(IS_WIN)
+  SetSidebarBounds(sidebar_bounds);
+#else
   SetWidgetBounds(sidebar_widget_.get(),sidebar_bounds);
+#endif
   if(scrim_widget_)SetWidgetBounds(scrim_widget_.get(),bounds);
   if(time_machine_widget_)SetWidgetBounds(time_machine_widget_.get(),bounds);
   if(tab_switcher_widget_)SetWidgetBounds(tab_switcher_widget_.get(),bounds);
@@ -15367,7 +15569,8 @@ void WorkspaceShell::RefreshKeyRegistrations() {
 #if BUILDFLAG(IS_MAC)
   UpdateWorkspaceMenuShortcuts(tools_.shortcuts);
 #endif
-  for (auto* panel : {widget_.get(), sidebar_widget_.get(), address_widget_.get(), settings_widget_.get(), profiles_widget_.get(), import_widget_.get(), peek_widget_.get(), general_widget_.get(), tools_widget_.get(), time_machine_widget_.get(), tab_switcher_widget_.get()}) {
+  // The floating sidebar's child widget shares the main window's focus manager.
+  for (auto* panel : {widget_.get(), sidebar_panel_widget_.get(), address_widget_.get(), settings_widget_.get(), profiles_widget_.get(), import_widget_.get(), peek_widget_.get(), general_widget_.get(), tools_widget_.get(), time_machine_widget_.get(), tab_switcher_widget_.get()}) {
     if (!panel) continue;
     panel->GetFocusManager()->UnregisterAccelerators(accelerator_target_);
     RegisterKeys(panel, accelerator_target_, tools_, panel != widget_, false);
@@ -16720,13 +16923,17 @@ void WorkspaceShell::ShowSidebar() {
   address_widget_->Hide();
   if (sidebar_visible() && sidebar_slide_show_) return;
   const bool opening = !sidebar_visible();
+#if BUILDFLAG(IS_WIN)
+  if (opening) UpdateSidebarHost();
+#endif
   PositionPanels();
   if (opening) {
     auto safe = sidebar_widget_->GetWindowBoundsInScreen();
     safe.Inset(gfx::Insets::TLBR(-8, -8, -8, -28));
     sidebar_hover_armed_ = safe.Contains(display::Screen::Get()->GetCursorScreenPoint());
 #if BUILDFLAG(IS_WIN)
-    if (!pinned_ && WorkspaceAllowsTransparency() &&
+    // Only a floating sidebar in its own window needs a snapshot behind it.
+    if (!pinned_ && !sidebar_in_window() && WorkspaceAllowsTransparency() &&
         (!workspace_animations_ || gfx::Animation::PrefersReducedMotion())) {
       sidebar_backdrop_ = CaptureWorkspaceBackdrop(
           widget_, sidebar_widget_->GetClientAreaBoundsInScreen());
@@ -16736,8 +16943,12 @@ void WorkspaceShell::ShowSidebar() {
   }
   AnimateSidebar(true);
   sidebar_widget_->ShowInactive();
+#if BUILDFLAG(IS_WIN)
+  StackSidebar();
+#else
   sidebar_widget_->StackAboveWidget(general_widget_ && general_widget_->IsVisible()
                                        ? general_widget_.get() : widget_.get());
+#endif
   ScheduleMetalSidebar();
   if (!pinned_) sidebar_hover_timer_.Start(FROM_HERE, base::Milliseconds(40), this, &WorkspaceShell::PollSidebar);
 }
@@ -16821,7 +17032,8 @@ void WorkspaceShell::AnimateSidebarOnCompositor(bool show) {
 #if BUILDFLAG(IS_WIN)
   const auto window_bounds = widget_->GetNativeWindow()->GetBoundsInScreen();
   auto backdrop_bounds = sidebar_widget_->GetClientAreaBoundsInScreen();
-  if (WorkspaceAllowsTransparency() && !backdrop_bounds.IsEmpty() &&
+  // In the main window the compositor blurs the page behind the sidebar live.
+  if (!sidebar_in_window() && WorkspaceAllowsTransparency() && !backdrop_bounds.IsEmpty() &&
       window_bounds.Contains(backdrop_bounds)) {
     backdrop_bounds.Offset(-window_bounds.x(), -window_bounds.y());
     auto start = base::BindRepeating(
@@ -17115,6 +17327,9 @@ void WorkspaceShell::RestorePageFocus(std::optional<size_t> pane) {
 void WorkspaceShell::SetPinned(bool pinned) {
   pinned_ = pinned;
   pin_dirty_ = true;
+#if BUILDFLAG(IS_WIN)
+  UpdateSidebarHost();
+#endif
   RefreshGeneralControls();
   ApplyAppearance();
   if (pinned_) ShowSidebar();

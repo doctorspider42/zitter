@@ -149,6 +149,19 @@ std::vector<views::Widget*> OrderedWidgets(bool visible_only) {
         return TRUE;
       },
       reinterpret_cast<LPARAM>(&widgets));
+  // Titled child widgets inside a window (the floating sidebar) draw above
+  // it, so they come first.
+  std::vector<views::Widget*> ordered;
+  for (views::Widget* widget : widgets) {
+    for (views::Widget* child : views::Widget::GetAllChildWidgets(widget->GetNativeView())) {
+      const auto* delegate = child->widget_delegate();
+      if (child != widget && !child->is_top_level() && delegate &&
+          !delegate->GetWindowTitle().empty())
+        ordered.push_back(child);
+    }
+    ordered.push_back(widget);
+  }
+  widgets = std::move(ordered);
   if (visible_only) {
     std::erase_if(widgets, [](views::Widget* widget) { return !widget->IsVisible(); });
   }
@@ -233,8 +246,9 @@ float ScaleOf(views::Widget* widget) {
 views::Widget* FindWidget(const base::DictValue& args, std::string* error) {
   const auto visible = OrderedWidgets(true);
   if (const auto number = args.FindInt("window")) {
+    // A child widget has its window's id; the window itself is meant.
     for (views::Widget* widget : OrderedWidgets(false))
-      if (WindowId(widget) == *number)
+      if (WindowId(widget) == *number && widget->is_top_level())
         return widget;
     *error = base::StringPrintf("no window %d", *number);
     return nullptr;
@@ -473,6 +487,9 @@ void CopyFrame(views::Widget* widget, base::OnceCallback<void(SkBitmap)> done) {
 // with their own children after them.
 void AddChildWidgets(views::Widget* widget, std::vector<views::Widget*>* out) {
 #if BUILDFLAG(IS_WIN)
+  // A child widget shares its window's HWND; its parent's frame includes it.
+  if (!widget->is_top_level())
+    return;
   const auto children = OrderedWidgets(true);
   for (auto iter = children.rbegin(); iter != children.rend(); ++iter) {
     if (::GetWindow(WindowFor(*iter), GW_OWNER) == WindowFor(widget)) {
@@ -536,6 +553,33 @@ FrameStack::~FrameStack() = default;
 // with its visible child windows drawn on top unless `alone`.
 void CaptureWidget(views::Widget* widget, float scale, bool alone,
                    base::OnceCallback<void(SkBitmap)> done) {
+  if (!widget->is_top_level()) {
+    // A child widget's own frame lacks what its backdrop filter blurs (the
+    // floating sidebar); take its part of its window's frame instead.
+    views::Widget* window = widget->GetTopLevelWidget();
+    gfx::Rect area = widget->GetClientAreaBoundsInScreen();
+    area.Offset(-window->GetClientAreaBoundsInScreen().OffsetFromOrigin());
+    CaptureWidget(window, scale, /*alone=*/true,
+        base::BindOnce(
+            [](gfx::Rect area, float scale, base::OnceCallback<void(SkBitmap)> done,
+               SkBitmap bitmap) {
+              const auto at = [&](int value) {
+                return static_cast<int>(std::lround(value * scale));
+              };
+              SkIRect part = SkIRect::MakeXYWH(at(area.x()), at(area.y()),
+                                               at(area.width()), at(area.height()));
+              SkBitmap subset, copy;
+              if (bitmap.drawsNothing() ||
+                  !part.intersect(SkIRect::MakeWH(bitmap.width(), bitmap.height())) ||
+                  !bitmap.extractSubset(&subset, part) ||
+                  !copy.tryAllocPixels(subset.info()) || !subset.readPixels(copy.pixmap())) {
+                copy.reset();
+              }
+              std::move(done).Run(std::move(copy));
+            },
+            area, scale, std::move(done)));
+    return;
+  }
   std::vector<views::Widget*> widgets{widget};
   if (!alone)
     AddChildWidgets(widget, &widgets);
