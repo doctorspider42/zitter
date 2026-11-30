@@ -7400,6 +7400,27 @@ two different IDs in one profile. Both trials checked Work and Personal.
 The changed browser modules compiled to Windows x64 COFF. The macOS
 graph still contains zero `//chrome` dependencies.
 
+### Extension and sandboxed-frame downloads
+
+The download delegate accepts extension origins as initiators, and
+`downloads.download` accepts `blob:` URLs. From an extension page, the
+request carries that page's frame, so the download manager resolves the
+blob in the extension's storage partition, as Chrome does. A sandboxed
+frame's opaque origin is judged by the origin that created it, and its
+`blob:null/...` file is accepted only from an opaque initiator. Gemini
+saves generated videos this way from an `allow-scripts allow-downloads`
+frame, and Zitter used to drop those files.
+
+```sh
+python3 tools/verify_content_extension_downloads.py build/ZitterContentLab.app
+python3 tools/verify_content_downloads.py --user-save build/ZitterContentLab.app
+```
+
+The first verifier restores a signed CRX on ordinary startup. The
+extension saves an HTTP URL, a `data:` URL and its own `blob:` URL through
+`downloads.download`, and its page saves a blob through `<a download>`.
+The `--user-save` set includes `/user-sandboxed-blob`.
+
 ### Restore in an additional profile
 
 Extension lookup uses the profile directory from the catalogue, including

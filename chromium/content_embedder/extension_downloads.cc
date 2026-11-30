@@ -24,6 +24,7 @@
 #include "components/download/public/common/download_url_parameters.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/download_manager.h"
+#include "content/public/browser/render_frame_host.h"
 #include "extensions/browser/event_router.h"
 #include "extensions/browser/extension_function.h"
 #include "extensions/browser/extension_function_registry.h"
@@ -208,7 +209,10 @@ class DownloadsDownloadFunction final : public DownloadsFunction {
     const GURL url(address ? *address : std::string());
     if (!manager)
       return RespondNow(Error("Downloads are not available here."));
-    if (!url.is_valid() || !(url.SchemeIsHTTPOrHTTPS() || url.SchemeIs("data")) ||
+    // A blob: URL is the usual way an extension saves a file it built; the
+    // download manager resolves it against the extension's own blob registry.
+    if (!url.is_valid() ||
+        !(url.SchemeIsHTTPOrHTTPS() || url.SchemeIs("data") || url.SchemeIsBlob()) ||
         url.has_username() || url.has_password()) {
       return RespondNow(Error("Invalid URL."));
     }
@@ -234,7 +238,16 @@ class DownloadsDownloadFunction final : public DownloadsFunction {
         setting: "Remove the extension in Settings to stop its downloads."
         policy_exception_justification: "The user installed and approved the extension."
       })");
-    auto params = std::make_unique<download::DownloadUrlParameters>(url, annotation);
+    // From an extension page, the page's frame selects the extension's storage
+    // partition, where its blob: URLs live, as in Chrome. A service worker
+    // has no frame and cannot create blob: URLs.
+    std::unique_ptr<download::DownloadUrlParameters> params;
+    if (auto* frame = render_frame_host()) {
+      params = frame->CreateDownloadUrlParameters(url, annotation);
+    } else {
+      params = std::make_unique<download::DownloadUrlParameters>(url, annotation);
+      params->set_render_process_host_id(source_process_id());
+    }
     params->set_download_source(download::DownloadSource::EXTENSION_API);
     params->set_content_initiated(false);
     params->set_initiator(extension()->origin());

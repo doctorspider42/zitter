@@ -97,6 +97,16 @@ GENERATED_PAGES = {
         "a.href = URL.createObjectURL(new Blob(['Zitter blob download\\n'], {type: 'text/plain'}));"
         "a.download = 'download-probe.txt'; document.body.append(a); a.click();"
     ),
+    # Gemini saves videos from a sandboxed frame without allow-same-origin:
+    # an opaque initiator and a blob:null/... URL.
+    "/user-sandboxed-blob": (
+        "const f = document.createElement('iframe');"
+        "f.sandbox = 'allow-scripts allow-downloads';"
+        "f.srcdoc = '<body><script>const a = document.createElement(\"a\");"
+        "a.href = URL.createObjectURL(new Blob([\"Zitter blob download\\\\n\"], {type: \"video/mp4\"}));"
+        "a.download = \"download-probe.txt\"; document.body.append(a); a.click();</' + 'script>';"
+        "document.body.append(f);"
+    ),
     "/user-data": (
         "const a = document.createElement('a');"
         "a.href = 'data:text/plain,Zitter%20data%20download%0A';"
@@ -108,7 +118,10 @@ GENERATED_PAGES = {
     ),
 }
 # Bodies other than PAYLOAD that a user case saves, by the URL path it loads.
-USER_SAVED_BODIES = {"/user-empty": b"", "/user-blob": BLOB_PAYLOAD, "/user-data": DATA_PAYLOAD}
+USER_SAVED_BODIES = {
+    "/user-empty": b"", "/user-blob": BLOB_PAYLOAD,
+    "/user-sandboxed-blob": BLOB_PAYLOAD, "/user-data": DATA_PAYLOAD,
+}
 
 
 def make_media_fixtures(ffmpeg, directory):
@@ -1059,6 +1072,8 @@ def verify_transport(executable, http_server, root, options, windows):
                      [], ["/navigate", "/text"]),
                     ("user-generated", https + "/user-blob", https + "/user-blob", None,
                      [], ["/user-blob"]),
+                    ("user-generated", https + "/user-sandboxed-blob",
+                     https + "/user-sandboxed-blob", None, [], ["/user-sandboxed-blob"]),
                     ("user-generated", https + "/user-data", https + "/user-data", None,
                      [], ["/user-data"]),
                     ("user-accept", https + "/user-post", https + "/text", None,

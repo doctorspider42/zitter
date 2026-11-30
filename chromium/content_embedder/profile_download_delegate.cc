@@ -40,6 +40,7 @@
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
 #include "crypto/hash.h"
+#include "extensions/common/constants.h"
 #include "net/base/filename_util.h"
 #include "net/http/http_response_headers.h"
 #include "net/http/http_status_code.h"
@@ -336,26 +337,39 @@ bool ProfileDownloadDelegate::AllowsDownloadTransport(
   if (chain.empty())
     return false;
   const bool insecure_allowed = AllowsInsecureDownloads();
+  // A sandboxed frame has an opaque origin and is judged by the page that
+  // made it, as in Chrome. Blink has already enforced its allow-downloads
+  // flag. Gemini saves its videos and images from such a frame.
+  // An installed extension may download too, through downloads.download or
+  // from its own pages, and its blob: files belong to its origin.
   const auto acceptable_origin = [&](const url::Origin& origin) {
-    return !origin.opaque() &&
-           (origin.scheme() == url::kHttpsScheme ||
-            (insecure_allowed && origin.scheme() == url::kHttpScheme));
+    const auto& tuple = origin.GetTupleOrPrecursorTupleIfOpaque();
+    return tuple.IsValid() &&
+           (tuple.scheme() == url::kHttpsScheme ||
+            tuple.scheme() == extensions::kExtensionScheme ||
+            (insecure_allowed && tuple.scheme() == url::kHttpScheme));
   };
   if (initiator && !acceptable_origin(*initiator))
     return false;
   if (IsPageGeneratedDownloadUrl(chain.back())) {
     // The page that built the file vouches for it: it needs one, and a blob
-    // belongs to the origin that created it.
-    return chain.size() == 1 && initiator &&
-           (!chain.back().SchemeIsBlob() ||
-            acceptable_origin(url::Origin::Create(chain.back())));
+    // belongs to the origin that created it. A sandboxed frame's blob is
+    // blob:null/..., which only that opaque frame can resolve.
+    if (chain.size() != 1 || !initiator)
+      return false;
+    if (!chain.back().SchemeIsBlob())
+      return true;
+    const auto blob_origin = url::Origin::Create(chain.back());
+    return blob_origin.opaque() ? initiator->opaque()
+                                : acceptable_origin(blob_origin);
   }
   bool secure_hop = false;
   for (const auto& url : chain) {
     if (IsHttpsDownloadUrl(url)) {
       secure_hop = true;
     } else if (!IsHttpDownloadUrl(url) || !insecure_allowed || secure_hop ||
-               (initiator && initiator->scheme() == url::kHttpsScheme)) {
+               (initiator && initiator->GetTupleOrPrecursorTupleIfOpaque().scheme() ==
+                                 url::kHttpsScheme)) {
       return false;
     }
   }
