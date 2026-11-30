@@ -72,6 +72,7 @@ class View;
 class Widget;
 }
 
+namespace zitter::prototype { class DCompSlide; }
 namespace zitter::prototype {
 
 inline constexpr std::array kWorkspaceZoomPercentages = {75, 90, 100, 110, 125, 150, 175, 200};
@@ -1434,6 +1435,16 @@ class WorkspaceShell final : public ui::EventHandler,
 #endif
 #if BUILDFLAG(IS_WIN)
   bool sidebar_translucent_ = false;
+  // Click/shortcut space switches slide through DirectComposition, so DWM
+  // keeps the display's frame rate however busy the UI thread is.
+  bool StartDCompWorkspaceSwitch(double offset, int duration_ms);
+  void FinishDCompWorkspaceSwitch(size_t generation);
+  void WarmDCompSlide();
+  bool dcomp_slide_pending_ = false;
+  bool dcomp_list_hidden_ = false;
+  std::unique_ptr<DCompSlide> dcomp_slide_;
+  bool dcomp_slide_unavailable_ = false;
+  base::OneShotTimer dcomp_slide_timer_;
 #endif
   bool HandleAppearanceEditorKey(bool emoji,const ui::KeyEvent& event);
   void RefreshWorkspaceHeading();

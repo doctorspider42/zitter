@@ -586,10 +586,9 @@ by name in the same directory: `sidebar_scene_unittests`,
     to the front and waits 400 ms, past the switch animation. Before, startup
     created the pages of every space in one task, and a switch created its
     space's pages before the animation.
-  - The sidebar's GPU surface exists only on macOS (`sidebar_raster.cc` is a
-    stub elsewhere). On Windows a switch no longer captures a preview scene
-    or repaints the whole list, and `UpdateMetalSidebar()` no longer builds
-    a scene nobody draws after every row paint.
+  - The Metal sidebar surface was removed on 2026-11-20 (`26a41ec`);
+    `sidebar_raster.cc` is a stub on every platform, so a switch captures no
+    preview scene and `UpdateMetalSidebar()` builds no scene.
   - Sidebar rows more than half a viewport from the visible list skip their
     paint until they scroll near (`RepaintCulledSidebarRows()`).
     `DrawSceneText()` keeps the shaped text of recent paints; shaping
@@ -599,6 +598,20 @@ by name in the same directory: `sidebar_scene_unittests`,
     once for every open page in one task: about 0.9 s with 30 pages. The
     thread pool now extracts them once with the engine build, and each page
     updates in its own task (under 1 ms each).
+- **Space switch animation.** Chromium's UI compositor (`ui::Compositor`) is
+  single-threaded: every animation tick of a `ui::Layer` runs on the browser
+  UI thread, and on a 240 Hz display any task over ~4 ms drops a frame. A
+  click or shortcut switch (Alt+1/2/3) therefore slides through
+  DirectComposition instead (`dcomp_slide_win.cc`): the shell paints the
+  sidebar behind the list and the new space's visible rows into two bitmaps,
+  puts them in a topmost composition target on the sidebar's HWND (above the
+  GPU process's child window), and hands DWM an ease-out cubic for the
+  rows' X offset. DWM evaluates it every composition frame; the list beneath
+  is already at rest, and the overlay goes away 20 ms after the animation
+  ends. A translucent (acrylic) sidebar, RTL, or a window that refuses a
+  composition target falls back to the layer animation. Automation
+  screenshots read the window's compositor and never show the overlay;
+  check it on the real desktop.
 - **Migration from the Chrome-based build.** When `Zitter Content` is still
   empty, the first plain launch imports the Chrome-based profile
   (`legacy_import_win.cc`, the C++ port of `tools/profile_migration_trial.py`):

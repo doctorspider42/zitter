@@ -421,6 +421,8 @@ template("zitter_workspace_presentation") {
       } else {
         sources += [
           "chromium/app/windows_channel.h",
+          "chromium/prototype/dcomp_slide_win.cc",
+          "chromium/prototype/dcomp_slide_win.h",
           "chromium/prototype/i18n_pref_service.cc",
           "chromium/prototype/jump_list_win.cc",
           "chromium/prototype/jump_list_win.h",
@@ -436,6 +438,8 @@ template("zitter_workspace_presentation") {
           "//ui/snapshot",
         ]
         libs = [
+          "d3d11.lib",
+          "dcomp.lib",
           "dwmapi.lib",
           "propsys.lib",
           "shell32.lib",
