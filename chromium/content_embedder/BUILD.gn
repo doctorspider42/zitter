@@ -604,6 +604,8 @@ if (is_mac) {
                 "download_file_actions_mac.mm",
                 "embedder_mac.mm",
                 "extension_notifications_mac.mm",
+                "history_swipe_mac.h",
+                "history_swipe_mac.mm",
                 "password_authenticator_mac.h",
                 "password_authenticator_mac.mm",
                 "ui_automation_mac.mm",
@@ -620,6 +622,7 @@ if (is_mac) {
       "AppKit.framework",
       "AVFoundation.framework",
       "LocalAuthentication.framework",
+      "QuartzCore.framework",
       "Security.framework",
       "UserNotifications.framework",
     ]
@@ -636,6 +639,8 @@ if (is_mac) {
              "//services/network/public/mojom",
              "//sql",
              "//ui/accessibility",
+             "//ui/base/mojom",
+             "//ui/events/blink",
              "//ui/gfx/codec",
              "//zitter:devtools_console",
            ]

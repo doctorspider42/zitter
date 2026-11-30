@@ -92,6 +92,7 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_delegate.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "content/public/browser/web_contents_view_delegate.h"
 #include "content/public/common/content_paths.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/common/isolated_world_ids.h"
@@ -114,6 +115,7 @@
 #include "printing/buildflags/buildflags.h"
 #include "page_file_chooser.h"
 #include "cookie_encryption_mac.h"
+#include "history_swipe_mac.h"
 #include "download_probe.h"
 #include "extension_archive_service.h"
 #include "extension_manifest.h"
@@ -2389,6 +2391,10 @@ class LabBrowserClient final : public LabBrowserClientBase {
     return base::i18n::GetKnownLanguageTag("en-US");
   }
   bool ShouldEnableStrictSiteIsolation() override { return true; }
+  std::unique_ptr<content::WebContentsViewDelegate> GetWebContentsViewDelegate(
+      content::WebContents* web_contents) override {
+    return CreateHistorySwipeViewDelegate(web_contents);
+  }
 
   void ConfigureNetworkContextParams(
       content::BrowserContext* context,
