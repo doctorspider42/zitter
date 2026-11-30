@@ -1193,7 +1193,7 @@ class WorkspaceWebView final : public LabWebView {
   }
 
   void UpdatePageHolderVisibility() {
-    bool show_page = !rss_ &&
+    bool show_page = !rss_ && !downloads_mounted_ &&
         !prototype::IsSettingsTabUrl(web_contents()->GetVisibleURL());
 #if BUILDFLAG(IS_WIN)
     // NativeViewHost::SetVisible also toggles the Aura window directly.
@@ -1230,6 +1230,40 @@ class WorkspaceWebView final : public LabWebView {
   // Picture-in-picture's back-to-tab control selects the page's tab.
   void SetActivatePageCallback(base::RepeatingCallback<void(content::WebContents*)> callback) {
     activate_page_ = std::move(callback);
+  }
+
+  void SetDownloadsPanel(base::RepeatingCallback<prototype::DownloadPanel*()> panel) {
+    downloads_panel_ = std::move(panel);
+  }
+
+  // Design: Pobrane jako karta — the one downloads page, moved into this tab.
+  views::View* MountDownloads() {
+    auto* panel = downloads_panel_ ? downloads_panel_.Run() : nullptr;
+    if (!panel || !GetWidget())
+      return nullptr;
+    CloseExtensionSidePanel();
+    auto* page = panel->ShowIn(this);
+    if (!page)
+      return nullptr;
+    downloads_mounted_ = true;
+    holder()->SetVisible(false);
+    set_lock_child_ax_tree_id_override(true);
+    GetViewAccessibility().RemoveChildTreeID();
+    GetViewAccessibility().SetIsIgnored(false);
+    GetViewAccessibility().SetRole(ax::mojom::Role::kGenericContainer);
+    InvalidateLayout();
+    return page;
+  }
+
+  void UnmountDownloads() {
+    if (!downloads_mounted_)
+      return;
+    downloads_mounted_ = false;
+    if (auto* panel = downloads_panel_ ? downloads_panel_.Run() : nullptr)
+      panel->Unmount(this);
+    set_lock_child_ax_tree_id_override(false);
+    GetViewAccessibility().SetRole(ax::mojom::Role::kWebView);
+    AXTreeIDForMainFrameHasChanged();
   }
 
   prototype::RssPanel* MountReader() {
@@ -1289,7 +1323,7 @@ class WorkspaceWebView final : public LabWebView {
         CloseExtensionSidePanel();
       return true;
     }
-    if (rss_ || (devtools_ && devtools_->web_contents()))
+    if (rss_ || downloads_mounted_ || (devtools_ && devtools_->web_contents()))
       return false;
     if (side_panel_ && side_panel_id_ == id && side_panel_url_ == url) {
       if (toggle)
@@ -1447,6 +1481,10 @@ class WorkspaceWebView final : public LabWebView {
   void DidFinishNavigation(content::NavigationHandle* navigation) override {
     if (!navigation->IsInPrimaryMainFrame() || !navigation->HasCommitted())
       return;
+    if (prototype::IsDownloadsTabUrl(web_contents()->GetVisibleURL()))
+      MountDownloads();
+    else
+      UnmountDownloads();
     if (prototype::IsRssTabUrl(web_contents()->GetVisibleURL())) {
       if (GetWidget())
         MountReader();
@@ -1471,12 +1509,12 @@ class WorkspaceWebView final : public LabWebView {
   }
 
   gfx::NativeViewAccessible GetNativeViewAccessible() override {
-    return rss_ ? views::View::GetNativeViewAccessible()
+    return rss_ || downloads_mounted_ ? views::View::GetNativeViewAccessible()
                 : LabWebView::GetNativeViewAccessible();
   }
 
   bool SkipDefaultKeyEventProcessing(const ui::KeyEvent& event) override {
-    return rss_ ? views::View::SkipDefaultKeyEventProcessing(event)
+    return rss_ || downloads_mounted_ ? views::View::SkipDefaultKeyEventProcessing(event)
                 : LabWebView::SkipDefaultKeyEventProcessing(event);
   }
 
@@ -1501,6 +1539,13 @@ class WorkspaceWebView final : public LabWebView {
     if (rss_) {
       if (rss_->view() && rss_->view()->bounds() != bounds)
         rss_->view()->SetBoundsRect(bounds);
+      return;
+    }
+    if (downloads_mounted_) {
+      auto* panel = downloads_panel_ ? downloads_panel_.Run() : nullptr;
+      auto* page = panel ? panel->page() : nullptr;
+      if (page && page->parent() == this && page->bounds() != bounds)
+        page->SetBoundsRect(bounds);
       return;
     }
     if (devtools_ && devtools_->web_contents()) {
@@ -1708,6 +1753,8 @@ class WorkspaceWebView final : public LabWebView {
   base::RepeatingCallback<void(content::WebContents*, bool)> fullscreen_;
   bool is_fullscreen_ = false;
   std::unique_ptr<prototype::RssPanel> rss_;
+  base::RepeatingCallback<prototype::DownloadPanel*()> downloads_panel_;
+  bool downloads_mounted_ = false;
   base::RepeatingCallback<void(content::WebContents*)> navigation_changed_;
   base::RepeatingClosure presentation_changed_;
   base::RepeatingCallback<void(content::WebContents*)> activate_page_;
@@ -2446,6 +2493,25 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
       [](base::WeakPtr<WorkspaceLab> lab) { if (lab) lab->OpenPasswords(); }, weak);
   callbacks.downloads = base::BindRepeating(
       [](base::WeakPtr<WorkspaceLab> lab) { if (lab) lab->OpenDownloads(); }, weak);
+  callbacks.download_action = base::BindRepeating(
+      [](base::WeakPtr<WorkspaceLab> lab, std::string guid,
+         prototype::InboxDownloadAction action) {
+        if (!lab || !lab->downloads_)
+          return;
+        using A = prototype::DownloadPanel::Action;
+        switch (action) {
+          case prototype::InboxDownloadAction::kPauseResume:
+            lab->downloads_->Act(std::move(guid), A::kPauseResume); break;
+          case prototype::InboxDownloadAction::kCancel:
+            lab->downloads_->Act(std::move(guid), A::kCancel); break;
+          case prototype::InboxDownloadAction::kReveal:
+            lab->downloads_->Act(std::move(guid), A::kReveal); break;
+          case prototype::InboxDownloadAction::kOpen:
+            lab->downloads_->Act(std::move(guid), A::kOpen); break;
+          case prototype::InboxDownloadAction::kRetry:
+            lab->downloads_->Act(std::move(guid), A::kRetry); break;
+        }
+      }, weak);
   callbacks.read_preferences = base::BindRepeating(
       [](base::WeakPtr<WorkspaceLab> lab) {
         return lab ? lab->ReadPreferences() : BrowserPreferences();
@@ -2974,6 +3040,32 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
          std::u16string newest) {
         if (lab)
           lab->shell_->SetDownloadProgress(active, fraction, std::move(newest));
+      }, weak));
+  downloads_->SetInboxCallback(base::BindRepeating(
+      [](base::WeakPtr<WorkspaceLab> lab,
+         std::vector<prototype::DownloadPanel::InboxItem> items) {
+        if (!lab)
+          return;
+        std::vector<prototype::InboxDownload> rows;
+        rows.reserve(items.size());
+        for (auto& item : items) {
+          rows.push_back({.guid = std::move(item.guid),
+                          .name = std::move(item.name),
+                          .extension = std::move(item.extension),
+                          .state = std::move(item.state),
+                          .meta = std::move(item.meta),
+                          .tone = item.tone,
+                          .fraction = item.fraction,
+                          .active = item.active,
+                          .paused = item.paused,
+                          .can_pause = item.can_pause,
+                          .can_resume = item.can_resume,
+                          .can_cancel = item.can_cancel,
+                          .can_open = item.can_open,
+                          .can_reveal = item.can_reveal,
+                          .can_retry = item.can_retry});
+        }
+        lab->shell_->SetInboxDownloads(std::move(rows));
       }, weak));
   downloads_->SetCompletedCallback(
       base::BindRepeating(&WorkspaceLab::DownloadCompleted, weak));
@@ -3720,6 +3812,7 @@ void WorkspaceLab::ReplaceWorkspaceProfile(size_t index, const std::string& epoc
     downloads_->SetSource(
         profile->GetDownloadManager(), base::UTF8ToUTF16(WorkspaceProfileName(index)),
         {}, {}, {}, prototype::DownloadPanel::FileActions::kOpenRevealAndDelete);
+    MountSelectedDownloads();
     tabs_[index][selected_[index]].view->RequestFocus();
   }
 }
@@ -4976,6 +5069,7 @@ bool WorkspaceLab::Activate(std::string_view workspace_id,
       downloads_->SetSource(
           WorkspaceProfile(index)->GetDownloadManager(), base::UTF8ToUTF16(WorkspaceProfileName(index)),
           {}, {}, {}, prototype::DownloadPanel::FileActions::kOpenRevealAndDelete);
+      MountSelectedDownloads();
     }
     return true;
   }
@@ -5373,7 +5467,7 @@ bool WorkspaceLab::RunShortcut(std::string id, bool show_tab_switcher) {
   } else if (id == "devtools" || id == "devtools_panel" ||
              id == "devtools_console" || id == "devtools_inspect") {
     auto* page = web_contents();
-    if (!page || prototype::IsRssTabUrl(page->GetVisibleURL()))
+    if (!page || prototype::IsNativePageTabUrl(page->GetVisibleURL()))
       return false;
     if (devtools_ && devtools_->IsOpenFor(page)) {
       if (id == "devtools") {
@@ -5523,12 +5617,36 @@ bool WorkspaceLab::OpenPasswords() {
 }
 
 bool WorkspaceLab::OpenDownloads() {
-  if (!model_.active() || saving_session_ || before_unload_batch_.pending())
+  if (!model_.active() || saving_session_ || before_unload_batch_.pending() ||
+      !web_contents())
     return false;
-  const auto anchor = shell_->downloads_anchor_in_screen();
+  auto& tabs = tabs_[active_index_];
+  size_t index = 0;
+  for (; index < tabs.size(); ++index) {
+    if (prototype::IsDownloadsTabUrl(TabUrl(index, {})))
+      break;
+  }
   shell_->CloseOverlays(true);
-  downloads_->Show(widget_.get(), anchor);
-  return downloads_->widget() && downloads_->widget()->IsVisible();
+  if (index == tabs.size()) {
+    if (!CanEditWorkspace() || tabs.size() >= prototype::kMaxWorkspaceSessionTabs)
+      return false;
+    AddTab(active_index_, GURL(prototype::kDownloadsTabUrl));
+  }
+  SelectTab(index);
+  MountSelectedDownloads();
+  PersistWorkspaceChanges();
+  return downloads_->ui_visible_for_testing();
+}
+
+void WorkspaceLab::MountSelectedDownloads() {
+  if (!model_.active() || tabs_.size() <= active_index_)
+    return;
+  auto& tabs = tabs_[active_index_];
+  const size_t index = selected_[active_index_];
+  if (index >= tabs.size() || !prototype::IsDownloadsTabUrl(TabUrl(index, {})))
+    return;
+  if (auto* page = static_cast<WorkspaceWebView*>(tabs[index].view.get())->MountDownloads())
+    page->RequestFocus();
 }
 
 void WorkspaceLab::DownloadCompleted(std::string guid, std::u16string name) {
@@ -7300,7 +7418,7 @@ void WorkspaceLab::CheckDownloadCloseProbe(base::TimeTicks deadline) {
 
 void WorkspaceLab::AdvanceDownloadProbe(std::string guid) {
   using Panel = prototype::DownloadPanel;
-  if (!downloads_->widget() || !downloads_->widget()->IsVisible() ||
+  if (!downloads_->ui_visible_for_testing() ||
       downloads_->visible_guids() != std::vector<std::string>{guid} ||
       downloads_->count_for_testing(Panel::StateFilter::kDone) != 1) {
     LOG(ERROR) << "The active download panel did not show exactly one completed item";
@@ -7341,7 +7459,7 @@ void WorkspaceLab::AdvanceDownloadProbe(std::string guid) {
     download_probe_work_guid_ = std::move(guid);
     downloads_->SetQuery(u"download-probe.txt");
     SelectWorkspace(std::string(kWorkspaceIds[1]));
-    if (active_index_ != 1 || downloads_->widget() ||
+    if (active_index_ != 1 || downloads_->ui_visible_for_testing() ||
         !shell_->toast_text_for_testing().empty() ||
         shell_->download_cue_widget_for_testing()->IsVisible() ||
         !OpenDownloads() || !downloads_->search_for_testing()->GetText().empty() ||
@@ -7357,7 +7475,7 @@ void WorkspaceLab::AdvanceDownloadProbe(std::string guid) {
   }
 
   SelectWorkspace(std::string(kWorkspaceIds[0]));
-  if (active_index_ != 0 || downloads_->widget() || !OpenDownloads() ||
+  if (active_index_ != 0 || downloads_->ui_visible_for_testing() || !OpenDownloads() ||
       downloads_->visible_guids() !=
           std::vector<std::string>{download_probe_work_guid_} ||
       downloads_->Act(guid, Panel::Action::kRemove)) {
@@ -8623,7 +8741,7 @@ bool WorkspaceLab::Navigate(const GURL& url, bool new_tab) {
   if (smoke_ || saving_session_ || before_unload_batch_.pending() ||
       !web_contents() ||
       !url.is_valid() ||
-      (!url.SchemeIsHTTPOrHTTPS() && !prototype::IsRssTabUrl(url) &&
+      (!url.SchemeIsHTTPOrHTTPS() && !prototype::IsNativePageTabUrl(url) &&
        !prototype::IsLocalHtmlUrl(url)) ||
       url.has_username() || url.has_password()) {
     return false;
@@ -8712,7 +8830,7 @@ content::WebContents& WorkspaceLab::EnsureHiddenTabPage(
   if (!tab.view->web_contents()) {
     content::WebContents::CreateParams params(WorkspaceProfile(workspace));
     params.initially_hidden = true;
-    if (!url.is_empty() && !prototype::IsRssTabUrl(url)) {
+    if (!url.is_empty() && !prototype::IsNativePageTabUrl(url)) {
       params.site_instance =
           content::SiteInstance::CreateForURL(WorkspaceProfile(workspace), url);
     }
@@ -8720,7 +8838,7 @@ content::WebContents& WorkspaceLab::EnsureHiddenTabPage(
   }
 #endif
   auto* page = tab.view->GetWebContents(
-      url.is_empty() || prototype::IsRssTabUrl(url) ? GURL("about:blank") : url);
+      url.is_empty() || prototype::IsNativePageTabUrl(url) ? GURL("about:blank") : url);
   SetWorkspaceExtensionTabPage(tab.extension_tab.get(), page);
   if (!tab.extension_tab && tab.native_muted)
     page->SetAudioMuted(true);
@@ -8796,9 +8914,10 @@ bool WorkspaceLab::ReloadExtensionTab(WorkspaceExtensionTab& target,
 
   const GURL url = tab.deferred_url;
   auto& page = EnsureHiddenTabPage(workspace, tab, url);
-  if (prototype::IsRssTabUrl(url)) {
+  if (prototype::IsNativePageTabUrl(url)) {
     prototype::LoadWorkspaceTab(&page, url, ui::PAGE_TRANSITION_RELOAD);
-    WorkspaceProfile(workspace)->GetRssReader().Refresh();
+    if (prototype::IsRssTabUrl(url))
+      WorkspaceProfile(workspace)->GetRssReader().Refresh();
   } else if (!url.is_empty()) {
     content::NavigationController::LoadURLParams params(url);
     params.transition_type = ui::PAGE_TRANSITION_RELOAD;
@@ -9444,7 +9563,8 @@ void WorkspaceLab::RunPageCommandOn(content::WebContents& page,
 
 void WorkspaceLab::ReloadWorkspacePage(content::WebContents& page,
                                        bool bypass_cache) {
-  if (prototype::IsSettingsTabUrl(page.GetVisibleURL()))
+  if (prototype::IsSettingsTabUrl(page.GetVisibleURL()) ||
+      prototype::IsDownloadsTabUrl(page.GetVisibleURL()))
     return;
   if (prototype::IsRssTabUrl(page.GetVisibleURL())) {
     static_cast<ProfileContext*>(page.GetBrowserContext())->GetRssReader().Refresh();
@@ -10470,7 +10590,7 @@ void WorkspaceLab::CheckCommandCenterProbe(bool reopening,
     SelectTab(kProbeSelection[0]);
     if (!shell_->SetShortcut("downloads", kChord) ||
         !RunProbePaletteCommand(u">downloads", "downloads", {}) ||
-        !downloads_->widget() || !downloads_->widget()->IsVisible()) {
+        !downloads_->ui_visible_for_testing()) {
       fail();
       return;
     }
@@ -10628,6 +10748,10 @@ WorkspaceLab::Tab WorkspaceLab::MakeTab(size_t workspace, views::View* host) {
               }, weak_factory_.GetWeakPtr()),
           base::BindRepeating(&WorkspaceLab::SetPageFullscreen, weak_factory_.GetWeakPtr()));
   auto* view = owned.get();
+  owned->SetDownloadsPanel(base::BindRepeating(
+      [](base::WeakPtr<WorkspaceLab> lab) -> prototype::DownloadPanel* {
+        return lab ? lab->downloads_.get() : nullptr;
+      }, weak_factory_.GetWeakPtr()));
   view->SetImagePreviews(base::BindRepeating(
       [](base::WeakPtr<WorkspaceLab> lab) { return lab && lab->image_link_previews_; },
       weak_factory_.GetWeakPtr()));
@@ -11725,7 +11849,7 @@ void WorkspaceLab::ShowTab() {
     if (restoring)
       view->SetOwnedWebContents(std::move(tab.discarded_page));
     auto* page = view->GetWebContents(
-        tab.deferred_url.is_empty() || prototype::IsRssTabUrl(tab.deferred_url) ||
+        tab.deferred_url.is_empty() || prototype::IsNativePageTabUrl(tab.deferred_url) ||
                 prototype::IsSettingsTabUrl(tab.deferred_url)
             ? GURL("about:blank") : tab.deferred_url);
     if (needs_contents) {
@@ -11772,7 +11896,7 @@ void WorkspaceLab::ShowTab() {
     restored->GetController().LoadIfNecessary();
   for (size_t index : pending_navigation) {
     auto& tab = tabs[index];
-    if (prototype::IsRssTabUrl(tab.deferred_url) ||
+    if (prototype::IsNativePageTabUrl(tab.deferred_url) ||
         prototype::IsSettingsTabUrl(tab.deferred_url)) {
       prototype::LoadWorkspaceTab(tab.view->web_contents(), tab.deferred_url,
                                   ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
@@ -12087,6 +12211,7 @@ void WorkspaceLab::SelectTab(size_t index) {
     selected_[active_index_] = index;
     ShowTab();
   }
+  MountSelectedDownloads();
   RefreshShell();
   if (!shell_->FocusPreferencesTab()) tabs[index].view->RequestFocus();
 }
@@ -12167,6 +12292,7 @@ void WorkspaceLab::SwitchRecentTab(bool backwards, bool show_switcher) {
     card.title = !tab.custom_title.empty() ? tab.custom_title
         : prototype::IsSettingsTabUrl(card.url) ? prototype::T(u"Preferencje")
         : prototype::IsRssTabUrl(card.url) ? prototype::T(u"Czytnik RSS")
+        : prototype::IsDownloadsTabUrl(card.url) ? prototype::T(u"Pobrane")
         : page && !page->GetTitle().empty() ? page->GetTitle()
                                           : tab.deferred_title;
     if (card.title.empty() && card.url.host().empty())
@@ -13393,6 +13519,7 @@ void WorkspaceLab::PopulateSidebarState(size_t workspace,
       state.departed_pins.insert(tabs[index].pin);
     auto title = prototype::IsSettingsTabUrl(url) ? prototype::T(u"Preferencje")
         : prototype::IsRssTabUrl(url) ? prototype::T(u"Czytnik RSS")
+        : prototype::IsDownloadsTabUrl(url) ? prototype::T(u"Pobrane")
         : page && !page->GetTitle().empty() ? page->GetTitle()
                                           : tabs[index].deferred_title;
     if (smoke_)

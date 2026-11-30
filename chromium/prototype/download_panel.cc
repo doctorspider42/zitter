@@ -33,6 +33,10 @@
 #include "ui/display/display.h"
 #include "ui/events/event.h"
 #include "ui/views/border.h"
+#include "ui/views/background.h"
+#include "ui/color/color_provider_key.h"
+#include "cc/paint/paint_flags.h"
+#include "ui/gfx/canvas.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/controls/scroll_view.h"
@@ -51,24 +55,77 @@ class DownloadListView final : public views::View {
 BEGIN_METADATA(DownloadListView)
 END_METADATA
 
+// Design: Pobrane jako karta — a file's row lights up in `bg-hover` under the
+// pointer and in `accent-soft` once chosen. A click on the name opens the file
+// (the name reads as a link on hover); a double click anywhere does too.
 class DownloadRowView final : public views::View {
   METADATA_HEADER(DownloadRowView, views::View)
  public:
-  explicit DownloadRowView(base::RepeatingCallback<bool(bool)> pressed)
-      : pressed_(std::move(pressed)) {}
+  DownloadRowView(base::RepeatingCallback<bool(bool)> pressed,
+                  base::RepeatingCallback<void(bool)> hovered)
+      : pressed_(std::move(pressed)), hovered_(std::move(hovered)) {
+    SetNotifyEnterExitOnChild(true);
+  }
+  void SetTitle(views::View* title) { title_ = title; }
+  // 0 at rest, 1 under the pointer, 2 chosen.
+  void SetLook(int look) {
+    if (look_ == look) return;
+    look_ = look;
+    SchedulePaint();
+  }
 
   bool OnMousePressed(const ui::MouseEvent& event) override {
     if (!event.IsOnlyLeftMouseButton())
       return false;
+    bool on_title = false;
+    if (title_ && title_->GetVisible()) {
+      gfx::Point point = event.location();
+      views::View::ConvertPointToTarget(this, title_, &point);
+      on_title = title_->HitTestPoint(point);
+    }
     // Views only forwards the double-click flag to the first press's handler.
     auto pressed = pressed_;
-    return pressed.Run(event.GetClickCount() == 2);
+    return pressed.Run(on_title || event.GetClickCount() == 2);
+  }
+  void OnMouseEntered(const ui::MouseEvent&) override { hovered_.Run(true); }
+  void OnMouseExited(const ui::MouseEvent&) override { hovered_.Run(false); }
+  void OnPaint(gfx::Canvas* canvas) override {
+    views::View::OnPaint(canvas);
+    if (!look_ || !GetWidget()) return;
+    const bool dark = GetWidget()->GetColorMode() == ui::ColorProviderKey::ColorMode::kDark;
+    const auto palette = sidebar::design_palette(dark, WorkspaceColorForView(this));
+    cc::PaintFlags flags;
+    flags.setAntiAlias(true);
+    flags.setColor(look_ == 2 ? palette.accent_soft : palette.bg_hover);
+    canvas->DrawRoundRect(GetLocalBounds(), 8, flags);
   }
 
  private:
   base::RepeatingCallback<bool(bool)> pressed_;
+  base::RepeatingCallback<void(bool)> hovered_;
+  raw_ptr<views::View> title_ = nullptr;
+  int look_ = 0;
 };
 BEGIN_METADATA(DownloadRowView)
+END_METADATA
+// The page in a tab: `bg-raised` like every internal page, the list in one
+// centred column at most 760 px wide plus its gutters.
+class DownloadPageRoot final : public views::View {
+  METADATA_HEADER(DownloadPageRoot, views::View)
+ public:
+  void OnThemeChanged() override {
+    views::View::OnThemeChanged();
+    if (!GetWidget()) return;
+    SetBackground(views::CreateRoundedRectBackground(sidebar::design_palette(
+        GetWidget()->GetColorMode() == ui::ColorProviderKey::ColorMode::kDark, 0).bg_raised, 10));
+  }
+  void Layout(PassKey) override {
+    if (children().empty()) return;
+    const int width = std::min(this->width(), 824);
+    children().front()->SetBounds((this->width() - width) / 2, 0, width, height());
+  }
+};
+BEGIN_METADATA(DownloadPageRoot)
 END_METADATA
 
 std::u16string Bytes(int64_t value) { return ui::FormatBytes(base::ByteSize(static_cast<uint64_t>(std::max<int64_t>(0, value)))); }
@@ -144,6 +201,7 @@ struct DownloadPanel::Row {
   raw_ptr<views::View> tile, title, state, meta;
   raw_ptr<views::View> progress;
   raw_ptr<views::View> pause, cancel, reveal, retry, more;
+  raw_ptr<views::View> box;
 };
 DownloadPanel::DownloadPanel() = default;
 DownloadPanel::~DownloadPanel() { Disconnect(); }
@@ -168,7 +226,26 @@ void DownloadPanel::CloseUI(){
   scene_.reset();rows_.clear();layout_.clear();list_=nullptr;count_=nullptr;scroll_=nullptr;choose_=nullptr;folder_=nullptr;choosing_actions_=nullptr;choose_all_=nullptr;
   search_=nullptr;chips_={};type_=nullptr;footer_=nullptr;clear_=nullptr;path_=nullptr;bulk_=nullptr;bulk_size_=nullptr;bulk_delete_=nullptr;
   widget_.reset();delegate_.reset();
+  hover_.clear();
+  auto* page=content_.get();content_=nullptr;
+  if(page&&page->parent())page->parent()->RemoveChildViewT(page);
 }
+bool DownloadPanel::ui_open() const{return (widget_&&!widget_->IsClosed())||content_;}
+views::Widget* DownloadPanel::HostWidget() const{return widget_?widget_.get():content_?content_->GetWidget():nullptr;}
+bool DownloadPanel::ui_visible_for_testing() const{return (widget_&&widget_->IsVisible())||(content_&&content_->IsDrawn());}
+views::View* DownloadPanel::ShowIn(views::View* parent){
+  if(!manager_||!parent)return nullptr;
+  if(content_&&content_->parent()==parent){Refresh();return content_;}
+  CloseUI();
+  auto root=std::make_unique<DownloadPageRoot>();
+  root->AddChildView(BuildContent(true));
+  content_=parent->AddChildView(std::move(root));
+  content_->SetBoundsRect(parent->GetLocalBounds());
+  Refresh();scene_->Schedule();
+  timer_.Start(FROM_HERE, base::Seconds(1), base::BindRepeating(&DownloadPanel::Refresh, weak_factory_.GetWeakPtr()));
+  return content_;
+}
+void DownloadPanel::Unmount(views::View* parent){if(content_&&content_->parent()==parent)CloseUI();}
 views::View* DownloadPanel::MakeLabel(views::View* parent,std::u16string text){return parent->AddChildView(scene_->MakeText(std::move(text),true,false,0));}
 views::View* DownloadPanel::MakeLine(views::View* parent,uint32_t style,int tone){auto* line=parent->AddChildView(scene_->MakeText(u"",false,false,0));scene_->SetTextStyle(line,style,static_cast<PanelScene::Tone>(tone));return line;}
 void DownloadPanel::SetText(views::View* view,std::u16string text){scene_->SetText(view,std::move(text));}
@@ -203,26 +280,7 @@ void DownloadPanel::SetSource(
   initialized_ = manager_->IsManagerInitialized();
   ReportProgress();
 }
-void DownloadPanel::Show(views::Widget* parent, gfx::Rect anchor) {
-  if (!manager_ || !parent) return;
-  if(widget_&&widget_->IsClosed())CloseUI();
-  // Above the ring: its left edge 16 px before the ring, 8 px over it.
-  auto place = [&](views::Widget* widget) {
-    const auto area = display::Screen::Get()->GetDisplayNearestWindow(parent->GetNativeWindow()).work_area();
-    gfx::Rect bounds(0, 0, std::min(460, area.width()), std::min(660, area.height()));
-    if (anchor.IsEmpty()) bounds.set_origin(gfx::Point(parent->GetWindowBoundsInScreen().CenterPoint().x() - bounds.width()/2,
-                                                      parent->GetWindowBoundsInScreen().CenterPoint().y() - bounds.height()/2));
-    else bounds.set_origin(gfx::Point(anchor.x() - 16, anchor.y() - 8 - bounds.height()));
-    bounds.AdjustToFit(area); widget->SetBounds(bounds);
-  };
-  if (widget_) { place(widget_.get()); widget_->Show(); widget_->Activate(); Refresh(); return; }
-  auto delegate = std::make_unique<views::DialogDelegate>();
-  delegate->SetOwnershipOfNewWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET);
-  delegate->SetTitle(TF(u"Pobrania · {}", {profile_name_}));
-  delegate->SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
-  delegate->SetCanResize(true);
-  delegate->set_use_custom_frame(false);
-  delegate->set_draggable(true);
+std::unique_ptr<views::View> DownloadPanel::BuildContent(bool page) {
   auto content = std::make_unique<views::View>();
   scene_=CreatePanelScene(content.get());
   auto weak = weak_factory_.GetWeakPtr();
@@ -261,7 +319,7 @@ void DownloadPanel::Show(views::Widget* parent, gfx::Rect anchor) {
   SetSidebarPanelLayout(filters,false,gfx::Insets(),6,states);
   // The list scrolls between the filters and the footer.
   PanelViewport* viewport=nullptr;
-  auto scroll_host=CreatePanelViewport(&viewport,scene_->ViewportChangedCallback(),{100,480,false,true,true});scroll_=viewport;
+  auto scroll_host=CreatePanelViewport(&viewport,scene_->ViewportChangedCallback(),{100,page?100000:480,false,!page,true});scroll_=viewport;
   auto* scroll=content->AddChildView(std::move(scroll_host));
   auto list = std::make_unique<DownloadListView>();
   SetSidebarPanelLayout(list.get(),true,gfx::Insets(),2);
@@ -287,8 +345,31 @@ void DownloadPanel::Show(views::Widget* parent, gfx::Rect anchor) {
   scene_->SetActionKind(bulk_delete_,5);
   bulk_delete_->SetVisible(file_actions_ == FileActions::kOpenRevealAndDelete);
   SetSidebarPanelLayout(bulk_,false,gfx::Insets(),8,bulk_size_,true);
-  SetSidebarPanelLayout(content.get(),true,gfx::Insets::TLBR(16,16,12,16),10,scroll);
-  content->SetPreferredSize(gfx::Size(440, 640));
+  SetSidebarPanelLayout(content.get(),true,page?gfx::Insets::TLBR(40,32,20,32):gfx::Insets::TLBR(16,16,12,16),page?14:10,scroll);
+  if(!page)content->SetPreferredSize(gfx::Size(440, 640));
+  return content;
+}
+void DownloadPanel::Show(views::Widget* parent, gfx::Rect anchor) {
+  if (!manager_ || !parent) return;
+  if((widget_&&widget_->IsClosed())||content_)CloseUI();
+  // Above the ring: its left edge 16 px before the ring, 8 px over it.
+  auto place = [&](views::Widget* widget) {
+    const auto area = display::Screen::Get()->GetDisplayNearestWindow(parent->GetNativeWindow()).work_area();
+    gfx::Rect bounds(0, 0, std::min(460, area.width()), std::min(660, area.height()));
+    if (anchor.IsEmpty()) bounds.set_origin(gfx::Point(parent->GetWindowBoundsInScreen().CenterPoint().x() - bounds.width()/2,
+                                                      parent->GetWindowBoundsInScreen().CenterPoint().y() - bounds.height()/2));
+    else bounds.set_origin(gfx::Point(anchor.x() - 16, anchor.y() - 8 - bounds.height()));
+    bounds.AdjustToFit(area); widget->SetBounds(bounds);
+  };
+  if (widget_) { place(widget_.get()); widget_->Show(); widget_->Activate(); Refresh(); return; }
+  auto delegate = std::make_unique<views::DialogDelegate>();
+  delegate->SetOwnershipOfNewWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET);
+  delegate->SetTitle(TF(u"Pobrania · {}", {profile_name_}));
+  delegate->SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
+  delegate->SetCanResize(true);
+  delegate->set_use_custom_frame(false);
+  delegate->set_draggable(true);
+  auto content = BuildContent(false);
   delegate->SetContentsView(std::move(content));
   delegate_=std::move(delegate);auto* widget=views::DialogDelegate::CreateDialogWidget(delegate_.get(),parent->GetNativeWindow(),parent->GetNativeView());widget_.reset(widget);
   widget->MakeCloseSynchronous(base::BindOnce([](base::WeakPtr<DownloadPanel> panel,views::Widget::ClosedReason){if(panel)panel->CloseUI();},weak_factory_.GetWeakPtr()));
@@ -300,7 +381,47 @@ void DownloadPanel::Show(views::Widget* parent, gfx::Rect anchor) {
   Refresh(); widget->Show();scene_->Schedule();
   timer_.Start(FROM_HERE, base::Seconds(1), base::BindRepeating(&DownloadPanel::Refresh, weak_factory_.GetWeakPtr()));
 }
+std::vector<DownloadPanel::InboxItem> DownloadPanel::InboxItems() const {
+  const auto now = base::Time::Now();
+  std::vector<Item*> recent;
+  for (const auto& [guid, raw] : items_) {
+    Item* item = raw.get();
+    if (item->IsTransient() || hidden_.contains(guid) || IsHistoryOnly(*item)) continue;
+    const bool lately = !item->GetEndTime().is_null() && now - item->GetEndTime() < base::Minutes(30);
+    if (Active(item) || (lately && (item->GetState() == Item::COMPLETE || Failed(item)))) recent.push_back(item);
+  }
+  std::sort(recent.begin(), recent.end(), [](Item* a, Item* b) {
+    return a->GetStartTime() != b->GetStartTime() ? a->GetStartTime() > b->GetStartTime() : a->GetGuid() < b->GetGuid();
+  });
+  if (recent.size() > 5) recent.resize(5);
+  std::vector<InboxItem> result;
+  for (Item* item : recent) {
+    InboxItem row;
+    row.guid = item->GetGuid();
+    const auto file = DisplayName(item);
+    row.name = file.LossyDisplayName();
+    if (row.name.empty()) row.name = T(u"Przygotowywanie pliku…");
+    if (!file.Extension().empty()) row.extension = base::FilePath(file.Extension()).AsUTF16Unsafe().substr(1);
+    const auto rust = RustRow(item);
+    row.tone = rust.tone;
+    row.state = base::UTF8ToUTF16(std::string(rust.state));
+    row.meta = base::UTF8ToUTF16(std::string(rust.meta));
+    row.active = Active(item);
+    row.paused = item->IsPaused();
+    row.fraction = item->PercentComplete() < 0 ? -1.0 : item->PercentComplete() / 100.0;
+    const bool safe = !Unsafe(item);
+    row.can_pause = safe && row.active && !row.paused;
+    row.can_resume = safe && (row.paused || item->GetState() == Item::INTERRUPTED) && item->CanResume();
+    row.can_cancel = row.active || item->GetState() == Item::INTERRUPTED;
+    row.can_open = file_actions_ != FileActions::kNone && safe && OnDisk(item);
+    row.can_reveal = row.can_open;
+    row.can_retry = safe && !row.active && !item->CanResume() && Failed(item) && redownload_;
+    result.push_back(std::move(row));
+  }
+  return result;
+}
 void DownloadPanel::ReportProgress() {
+  if (inbox_) inbox_.Run(InboxItems());
   if (!progress_) return;
   int active = 0; int64_t received = 0, total = 0; bool unknown = false;
   Item* newest = nullptr;
@@ -367,7 +488,7 @@ void DownloadPanel::Choose(const std::string& guid, bool chosen) {
 }
 void DownloadPanel::Refresh() {
   refresh_pending_ = false;
-  if (!widget_ || widget_->IsClosed()) { timer_.Stop(); rows_.clear(); layout_.clear(); list_ = nullptr; return; }
+  if (!ui_open()) { timer_.Stop(); rows_.clear(); layout_.clear(); list_ = nullptr; return; }
   const auto listed = Listed();
   // Rows sit under their day: rebuilt only when the groups or files change.
   std::vector<std::string> layout;std::u16string day;
@@ -400,15 +521,24 @@ void DownloadPanel::Refresh() {
       const auto& guid = key;
       auto* box = list_->AddChildView(std::make_unique<DownloadRowView>(
           base::BindRepeating([](base::WeakPtr<DownloadPanel> panel,
-                                 const std::string& guid, bool double_click) {
+                                 const std::string& guid, bool open) {
             if (!panel || panel->choosing_) return false;
-            if (double_click) panel->Act(guid, Action::kOpen);
+            if (open) panel->Act(guid, Action::kOpen);
             return true;
+          }, weak, guid),
+          base::BindRepeating([](base::WeakPtr<DownloadPanel> panel,
+                                 const std::string& guid, bool hot) {
+            if (!panel) return;
+            if (hot) panel->hover_ = guid;
+            else if (panel->hover_ == guid) panel->hover_.clear();
+            else return;
+            panel->ScheduleRefresh();
           }, weak, guid)));
-      Row row; row.guid = guid;
+      Row row; row.guid = guid; row.box = box;
       row.tile=box->AddChildView(scene_->MakeFileTile());
       auto* column=box->AddChildView(std::make_unique<views::View>());
       row.title=MakeLine(column,5,static_cast<int>(PanelScene::Tone::kInk));
+      box->SetTitle(row.title);
       // Static copies skip event targeting by default; the filename keeps its
       // original full-path tooltip through the native hit-testing adapter.
       row.title->SetCanProcessEventsWithinSubtree(true);
@@ -440,8 +570,14 @@ void DownloadPanel::Refresh() {
     auto name = file.LossyDisplayName();
     std::u16string extension = file.Extension().empty() ? std::u16string() : base::FilePath(file.Extension()).AsUTF16Unsafe().substr(1);
     scene_->SetFileTile(row.tile, extension.empty() ? u"—" : extension);
-    scene_->SetFileTileChoice(row.tile, choosing_, chosen_.contains(row.guid), base::BindRepeating([](base::WeakPtr<DownloadPanel> panel, std::string guid) {
-      if (panel) panel->Choose(guid, !panel->chosen_.contains(guid)); }, weak, row.guid));
+    // Under the pointer the tile turns into its checkbox: a click starts choosing.
+    const bool hot = hover_ == row.guid && !choosing_;
+    const bool chosen = chosen_.contains(row.guid);
+    scene_->SetFileTileChoice(row.tile, choosing_ || hot, chosen, base::BindRepeating([](base::WeakPtr<DownloadPanel> panel, std::string guid) {
+      if (!panel) return;
+      if (!panel->choosing_) panel->SetChoosing(true);
+      panel->Choose(guid, !panel->chosen_.contains(guid)); }, weak, row.guid));
+    static_cast<DownloadRowView*>(row.box.get())->SetLook(chosen ? 2 : hot ? 1 : 0);
     SetText(row.title,name.empty()?T(u"Przygotowywanie pliku…"):name);
     row.title->SetTooltipText(item->GetTargetFilePath().LossyDisplayName());
     const auto rust = RustRow(item);
@@ -453,6 +589,8 @@ void DownloadPanel::Refresh() {
     const bool active = Active(item);
     const bool safe = !Unsafe(item);
     const bool history_only = IsHistoryOnly(*item);
+    // A file that opens reads as a link under the pointer.
+    scene_->SetTextStyle(row.title, 5, hot && file_actions_ != FileActions::kNone && safe && !history_only && OnDisk(item) ? PanelScene::Tone::kAccent : PanelScene::Tone::kInk);
     row.progress->GetViewAccessibility().SetName(TF(u"Postęp pobierania: {}", {name}));
     row.progress->SetVisible(active);
     scene_->SetProgressPaused(row.progress, item->IsPaused());
@@ -514,10 +652,10 @@ void DownloadPanel::RefreshChrome(size_t shown, size_t total) {
   (void)total;
 }
 void DownloadPanel::ShowMenu(std::unique_ptr<ui::SimpleMenuModel> model, views::View* anchor) {
-  if (!widget_ || !anchor) return;
+  if (!HostWidget() || !anchor) return;
   menu_model_ = std::move(model);
   menu_runner_ = std::make_unique<views::MenuRunner>(menu_model_.get(), views::MenuRunner::NO_FLAGS);
-  menu_runner_->RunMenuAt(widget_.get(), nullptr, anchor->GetBoundsInScreen(), views::MenuAnchorPosition::kTopRight,
+  menu_runner_->RunMenuAt(HostWidget(), nullptr, anchor->GetBoundsInScreen(), views::MenuAnchorPosition::kTopRight,
                           ui::mojom::MenuSourceType::kMouse, gfx::NativeView(), gfx::RoundedCornersF(12));
 }
 // Design: Okno Pobrane, menu wiersza — what a file allows, then the two removals.
@@ -632,7 +770,7 @@ void DownloadPanel::DeleteChosen() {
   if (names.size() == 2) detail = TF(u"{} i {}", {names[0], names[1]});
   else if (names.size() > 2) detail = TF(u"{}, {} i {}", {names[0], names[1], Count(names.size() - 2, T(u"inny"), T(u"inne"), T(u"innych"))});
   const bool one = guids.size() == 1;
-  confirm_.Run(widget_.get(), one ? T(u"Usunąć plik z dysku?") : TF(u"Usunąć {} z dysku?", {Files(guids.size())}), std::move(detail),
+  confirm_.Run(HostWidget(), one ? T(u"Usunąć plik z dysku?") : TF(u"Usunąć {} z dysku?", {Files(guids.size())}), std::move(detail),
       one ? T(u"Ten plik zniknie z dysku i z tej listy.") : T(u"Te pliki znikną z dysku i z tej listy."), T(u"Usuń z dysku"),
       base::BindOnce([](base::WeakPtr<DownloadPanel> panel, std::vector<std::string> guids, bool yes) {
         if (!panel || !yes) return; panel->SetChoosing(false); panel->Delete(std::move(guids)); }, model_weak_factory_.GetWeakPtr(), std::move(guids)));
@@ -739,7 +877,7 @@ bool DownloadPanel::Act(std::string guid, Action action) {
   ScheduleRefresh(); return true;
 }
 void DownloadPanel::ScheduleRefresh() {
-  if (refresh_pending_ || !widget_) return;
+  if (refresh_pending_ || !ui_open()) return;
   refresh_pending_ = true;
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE, base::BindOnce(&DownloadPanel::Refresh, weak_factory_.GetWeakPtr()));
 }

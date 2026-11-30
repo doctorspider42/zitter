@@ -16,6 +16,13 @@ inline bool IsSettingsTabUrl(const GURL& url) {
 }
 inline constexpr char kRssTabUrl[] = "zitter://rss/";
 inline bool IsRssTabUrl(const GURL& url) { return url == GURL(kRssTabUrl); }
+// Design: Pobrane jako karta — the downloads list as a page in a tab.
+inline constexpr char kDownloadsTabUrl[] = "zitter://downloads/";
+inline bool IsDownloadsTabUrl(const GURL& url) { return url == GURL(kDownloadsTabUrl); }
+// Internal pages drawn by native views over an inert placeholder document.
+inline bool IsNativePageTabUrl(const GURL& url) {
+  return IsRssTabUrl(url) || IsDownloadsTabUrl(url);
+}
 // Local documents are opened by explicit browser or OS actions only.
 inline bool IsLocalHtmlUrl(const GURL& url) {
   base::FilePath path;
@@ -40,7 +47,7 @@ inline bool IsExternalOpenUrl(const GURL& url) {
 }
 
 inline bool IsWorkspaceTabUrl(const GURL& url) {
-  return url.SchemeIsHTTPOrHTTPS() || IsRssTabUrl(url) ||
+  return url.SchemeIsHTTPOrHTTPS() || IsNativePageTabUrl(url) ||
          url == GURL(kExtensionsTabUrl);
 }
 

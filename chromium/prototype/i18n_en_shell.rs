@@ -987,4 +987,8 @@ pub static EN: &[(&str, &str)] = &[
     ("Ta strona uległa awarii", "This page crashed"),
     ("Zamknij nieużywane karty i odśwież tę kartę.", "Close tabs you aren’t using, then reload this tab."),
     ("Pozostałe karty działają dalej. Odśwież kartę, żeby wczytać stronę ponownie.", "Your other tabs are fine. Reload this tab to load the page again."),
+    ("POWIADOMIENIA", "NOTIFICATIONS"),
+    ("POBIERANE", "DOWNLOADING"),
+    ("Wszystkie pobrane", "All downloads"),
+    ("Nic nowego", "Nothing new"),
 ];

@@ -126,6 +126,18 @@ base::RepeatingClosure MakeCopyImageAction(
     content::RenderFrameHost& frame, const content::ContextMenuParams& params);
 GURL PageMenuImageUrl(const content::ContextMenuParams& params);
 
+// A file the sidebar inbox lists under „Pobierane” (design: Skrzynka).
+struct InboxDownload {
+  std::string guid;
+  std::u16string name, extension, state, meta;
+  int tone = 0;  // 0 muted, 1 ok, 2 warn, 3 danger.
+  double fraction = -1;
+  bool active = false, paused = false, can_pause = false, can_resume = false,
+       can_cancel = false, can_open = false, can_reveal = false, can_retry = false;
+};
+// What an inbox download row asks of the list.
+enum class InboxDownloadAction { kPauseResume, kCancel, kReveal, kOpen, kRetry };
+
 struct ShellTab {
   std::u16string title;
   GURL url;
@@ -254,6 +266,7 @@ class WorkspaceShell final : public ui::EventHandler,
     base::RepeatingCallback<std::vector<PaletteResult>(std::u16string)> commands;
     base::RepeatingClosure passwords;
     base::RepeatingClosure downloads;
+    base::RepeatingCallback<void(std::string, InboxDownloadAction)> download_action;
     base::RepeatingCallback<bool(std::string, std::string, std::string)> create_folder, rename_folder;
     // A folder's own color (opaque ARGB), or 0 to follow its workspace.
     base::RepeatingCallback<bool(std::string, std::string, uint32_t)> set_folder_color;
@@ -885,6 +898,9 @@ class WorkspaceShell final : public ui::EventHandler,
   void DownloadFinished();
   // Clear the active profile's transient download UI before changing profiles.
   void ResetDownloadPresentation();
+  // The inbox's „Pobierane” (design: Skrzynka): arriving and lately finished files.
+  void SetInboxDownloads(std::vector<InboxDownload> downloads);
+  bool inbox_visible_for_testing() const { return web_drawer_; }
   // Where the downloads list opens from: the ring or the pill (empty: neither).
   gfx::Rect downloads_anchor_in_screen() const;
   // Design: Monit o zapisanie hasła — the address pill the save offer opens
@@ -1275,6 +1291,14 @@ class WorkspaceShell final : public ui::EventHandler,
   std::vector<WebNotification> web_notifications_;
   std::optional<std::string> web_banner_;
   bool web_drawer_ = false;
+  // The footer shows one inbox button: the bell while nothing arrives and
+  // notifications are on, else the Downloads ring.
+  void UpdateInboxButton();
+  bool InboxBellAllowed() const;
+  void RunInboxDownloadAction(std::string guid, InboxDownloadAction action);
+  void OpenAllDownloads();
+  std::vector<InboxDownload> inbox_downloads_;
+  std::map<std::string, raw_ptr<views::View>> inbox_rows_;  // By guid, while the inbox is open.
   raw_ptr<views::View> web_notification_contents_ = nullptr;
   std::unique_ptr<views::WidgetDelegate> web_notification_delegate_;
   std::unique_ptr<views::Widget> web_notification_widget_;

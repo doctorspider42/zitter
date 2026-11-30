@@ -46,6 +46,13 @@ class DownloadPanel final : public content::DownloadManager::Observer,
                  FileActions file_actions = FileActions::kNone);
   // `anchor` (screen) is the ring or pill the list opens above; empty centres it.
   void Show(views::Widget* parent, gfx::Rect anchor = {});
+  // Design: Pobrane jako karta — the list as a page filling `parent` (the
+  // zitter://downloads/ tab). One page at a time: mounting it elsewhere or
+  // showing the window takes it from the previous host.
+  views::View* ShowIn(views::View* parent);
+  void Unmount(views::View* parent);
+  views::View* page() const { return content_; }
+  bool ui_visible_for_testing() const;
   views::Widget* widget() const { return widget_.get(); }
   bool Act(std::string guid, Action action);
   // Runs when a transfer this panel saw in progress finishes safely.
@@ -55,6 +62,19 @@ class DownloadPanel final : public content::DownloadManager::Observer,
   // Runs as transfers move: how many are in progress, the share of their bytes
   // that arrived (< 0 while a size is unknown) and the newest one's name.
   void SetProgressCallback(base::RepeatingCallback<void(int active, double fraction, std::u16string newest)> progress) { progress_ = std::move(progress); }
+  // A file the sidebar inbox shows: arriving, paused, or finished in the last
+  // half hour (design: Skrzynka, „Pobierane”).
+  struct InboxItem {
+    std::string guid;
+    std::u16string name, extension, state, meta;
+    int tone = 0;  // sidebar::DownloadRow tone: 0 muted, 1 ok, 2 warn, 3 danger.
+    double fraction = -1;  // < 0 while the size is unknown.
+    bool active = false, paused = false, can_pause = false, can_resume = false,
+         can_cancel = false, can_open = false, can_reveal = false, can_retry = false;
+  };
+  // The newest five, refreshed whenever transfers move.
+  std::vector<InboxItem> InboxItems() const;
+  void SetInboxCallback(base::RepeatingCallback<void(std::vector<InboxItem>)> inbox) { inbox_ = std::move(inbox); }
   // Files left the list: the host shows a toast whose action runs `undo`.
   void SetRemovedCallback(base::RepeatingCallback<void(int count, base::OnceClosure undo)> removed) { removed_ = std::move(removed); }
   // Asks before deleting files: title, detail, warning, the action, the answer.
@@ -105,6 +125,9 @@ class DownloadPanel final : public content::DownloadManager::Observer,
   struct Facts;
   void Disconnect();
   void CloseUI();
+  bool ui_open() const;
+  views::Widget* HostWidget() const;
+  std::unique_ptr<views::View> BuildContent(bool page);
   views::View* MakeLabel(views::View* parent,std::u16string text);
   views::View* MakeLine(views::View* parent,uint32_t style,int tone);
   void SetText(views::View* view,std::u16string text);
@@ -143,6 +166,7 @@ class DownloadPanel final : public content::DownloadManager::Observer,
   base::RepeatingCallback<void(std::string, std::u16string)> completed_;
   base::RepeatingCallback<void(std::u16string)> started_;
   base::RepeatingCallback<void(int, double, std::u16string)> progress_;
+  base::RepeatingCallback<void(std::vector<InboxItem>)> inbox_;
   base::RepeatingCallback<void(int, base::OnceClosure)> removed_;
   Confirm confirm_;
   CanDeleteFile can_delete_file_;
@@ -167,6 +191,8 @@ class DownloadPanel final : public content::DownloadManager::Observer,
   // The window.
   std::unique_ptr<views::DialogDelegate> delegate_;
   std::unique_ptr<views::Widget> widget_;
+  raw_ptr<views::View> content_ = nullptr;  // The page in a tab, when shown there.
+  std::string hover_;  // The row under the pointer.
   std::unique_ptr<PanelScene> scene_;
   raw_ptr<PanelViewport> scroll_=nullptr;
   raw_ptr<views::View> list_ = nullptr;

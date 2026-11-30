@@ -631,6 +631,8 @@ class WorkspaceLab final : private WorkspaceRuntime,
   bool OpenPreferencesTab();
   bool OpenHistory();
   bool OpenDownloads();
+  // Puts the downloads page in the selected tab when it is zitter://downloads/.
+  void MountSelectedDownloads();
   void DownloadCompleted(std::string guid, std::u16string name);
   void OpenSitePanel();
   void ShowClipboardReadPrompt(content::RenderFrameHost& frame,

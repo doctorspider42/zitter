@@ -58,7 +58,7 @@ fn admit(frame: &ffi::TimelineFrame, forced: bool) -> Option<Frame> {
         let lower = tab.url.to_ascii_lowercase();
         let supported = lower.starts_with("https://")
             || lower.starts_with("http://")
-            || matches!(tab.url.as_str(), "zitter://rss/" | "zitter://settings/");
+            || matches!(tab.url.as_str(), "zitter://rss/" | "zitter://downloads/" | "zitter://settings/");
         if tab.url.len() > MAX_TEXT || !supported {
             continue;
         }

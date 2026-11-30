@@ -250,11 +250,13 @@ class RustFooterLayout final : public views::LayoutManager {
  public:
   void ViewAdded(views::View* host,views::View*) override {host->InvalidateLayout();}
   void ViewRemoved(views::View* host,views::View*) override {host->InvalidateLayout();}
-  // Children: the space rail viewport, a spacer, the Downloads ring and „+”.
+  // Children: the space rail viewport, a spacer, the Downloads ring, „+” and
+  // the bell. The ring and the bell open the same inbox and share the leading
+  // slot: only one of them shows at a time.
   void Layout(views::View* host) override {
     if (host->children().size()!=5) return;
     const auto g=Measure(host,host->width());
-    for (size_t i=0;i<g.children.size();++i) {const auto& r=g.children[i];host->children()[i]->SetBounds(r.x,r.y,r.width,r.height);}
+    for (size_t i=0;i<g.children.size();++i) {const auto& r=g.children[i==4?2:i];host->children()[i]->SetBounds(r.x,r.y,r.width,r.height);}
   }
   gfx::Size GetPreferredSize(const views::View* host) const override {
     const auto g=Measure(host,host->width()>0 ? host->width() : 200);return gfx::Size(200,g.height);
@@ -266,7 +268,7 @@ class RustFooterLayout final : public views::LayoutManager {
  private:
   sidebar::ColumnLayout Measure(const views::View* host,int width) const {
     int content=0;
-    const bool notifications = host->children().size() == 5 && host->children()[4]->GetVisible();
+    const bool notifications = false;
     if (host->children().size()==5) {
       auto* scroll=PanelViewportForView(host->children()[0].get());
       if (scroll&&scroll->contents()) content=scroll->contents()->GetPreferredSize().width();

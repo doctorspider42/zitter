@@ -923,6 +923,7 @@ END_METADATA
 std::u16string HostLabel(const GURL& url) {
   if (IsSettingsTabUrl(url)) return u"zitter://settings";
   if (IsRssTabUrl(url)) return u"zitter://rss/";
+  if (IsDownloadsTabUrl(url)) return u"zitter://downloads/";
   std::string host(url.host());
   if (host.starts_with("www.")) host = host.substr(4);
   return base::UTF8ToUTF16(host);
@@ -930,6 +931,7 @@ std::u16string HostLabel(const GURL& url) {
 std::u16string TabMonogram(const GURL& url, std::u16string_view title) {
   if (IsSettingsTabUrl(url)) return u"⚙︎";
   if (IsRssTabUrl(url)) return u"\x1fRSS";
+  if (IsDownloadsTabUrl(url)) return u"↓";
   auto text = HostLabel(url);
   if (text.empty()) text = std::u16string(title);
   if (text.empty()) return u"?";
@@ -4065,7 +4067,7 @@ class PanelSceneImpl final : public PanelScene {
   std::unique_ptr<views::View> MakeProgress() override{return std::make_unique<SceneProgress>(base::BindRepeating(&PanelSceneImpl::Schedule,weak_factory_.GetWeakPtr()),base::BindRepeating([](base::WeakPtr<PanelSceneImpl> self){return self&&self->visible();},weak_factory_.GetWeakPtr()));}
   void SetProgress(views::View* view,double value) override{static_cast<SceneProgress*>(view)->SetValue(value);}
   void SetTextStyle(views::View* text,uint32_t style,Tone tone) override{auto* copy=static_cast<PreferenceCopy*>(text);copy->SetTextStyle(style);
-    const auto p=Palette(root_);copy->SetInk(tone==Tone::kOk?std::optional<SkColor>(p.ok):tone==Tone::kWarn?std::optional<SkColor>(p.warn):tone==Tone::kDanger?std::optional<SkColor>(p.danger):tone==Tone::kMuted?std::optional<SkColor>(p.ink_muted):std::nullopt);}
+    const auto p=Palette(root_);copy->SetInk(tone==Tone::kAccent?std::optional<SkColor>(p.accent_ink):tone==Tone::kOk?std::optional<SkColor>(p.ok):tone==Tone::kWarn?std::optional<SkColor>(p.warn):tone==Tone::kDanger?std::optional<SkColor>(p.danger):tone==Tone::kMuted?std::optional<SkColor>(p.ink_muted):std::nullopt);}
   std::unique_ptr<views::View> MakeFileTile() override{return std::make_unique<SceneFileTile>();}
   void SetFileTile(views::View* tile,std::u16string extension) override{static_cast<SceneFileTile*>(tile)->SetExtension(std::move(extension));}
   views::View* AddIconAction(views::View* parent,base::RepeatingClosure callback,std::u16string name,const gfx::VectorIcon* icon) override{
@@ -6090,7 +6092,7 @@ void WorkspaceShell::Attach(views::Widget* widget, ui::AcceleratorTarget* target
   // Design: Downloads — the footer opens with the Downloads icon, mirroring
   // „+”; while files arrive it turns into their ring. It opens the list above it.
   downloads_button_=footer->AddChildView(CreateSceneAction(
-      base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell){if(shell&&shell->callbacks_.downloads)shell->callbacks_.downloads.Run();},weak),
+      base::BindRepeating(&WorkspaceShell::ToggleWebNotifications,weak),
       T(u"Pobrane"),GlyphButton::Glyph::kDownloads,nullptr,footer_visible,base::BindRepeating(&WorkspaceShell::ScheduleMetalSidebar,weak),true,{chrome_node_graph_,4,{},"sidebar.downloads"}));
   // Design: the footer ends with „+”, a menu for a new tab, folder or space.
   add_button_=footer->AddChildView(CreateSceneAction(
@@ -6101,12 +6103,9 @@ void WorkspaceShell::Attach(views::Widget* widget, ui::AcceleratorTarget* target
       T(u"Powiadomienia"), GlyphButton::Glyph::kVector,
       &zitter_icons::kNotificationsIcon, footer_visible,
       base::BindRepeating(&WorkspaceShell::ScheduleMetalSidebar, weak)));
-#if BUILDFLAG(IS_WIN)
-  notifications_button_->SetVisible(!callbacks_.private_mode && notifications_menu_visible_);
-#else
   notifications_button_->SetVisible(false);
-#endif
   footer->SetLayoutManager(CreateSidebarFooterLayout());
+  UpdateInboxButton();
 
   // Command palette: input, suggestions, keyboard hints.
   auto palette=std::make_unique<PaletteView>(base::BindRepeating(&WorkspaceShell::ScheduleMetalPalette,weak));
@@ -6704,6 +6703,7 @@ void WorkspaceShell::Detach() {
   tools_widget_.reset(); tools_delegate_.reset(); tools_form_.reset();
   toast_timer_.Stop(); toast_tremor_timer_.Stop(); toast_undo_.Reset(); toast_ = nullptr; toast_widget_.reset(); toast_delegate_.reset();
   HideWebNotifications();
+  inbox_rows_.clear();
   web_notification_contents_ = nullptr;
   web_notification_widget_.reset();
   web_notification_delegate_.reset();
@@ -6833,7 +6833,7 @@ void WorkspaceShell::Update(ShellState state) {
   SetPanelText(profile_name_,TF(u"Profil: {}", {state_.profile_name}));
   RefreshRustWorkspacePresentation();
   const bool blank = !state_.url.is_valid() || state_.url.path() == "/start.html";
-  const std::string path = (IsRssTabUrl(state_.url) || state_.url.path() == "/") ? std::string() : std::string(state_.url.path());
+  const std::string path = (IsNativePageTabUrl(state_.url) || state_.url.path() == "/") ? std::string() : std::string(state_.url.path());
   SetRowAddress(url_pill_.get(),
       blank ? T(u"Szukaj lub wpisz adres") : HostLabel(state_.url),
       blank ? u"" : base::UTF8ToUTF16(path), blank, !blank && state_.url.SchemeIs("https"));
@@ -6844,7 +6844,7 @@ void WorkspaceShell::Update(ShellState state) {
     std::optional<size_t> member;
     if (pane < state_.split_tabs.size()) member = state_.split_tabs[pane];
     // SplitView: each pane is labelled by its host in `url` (the page title when there is none).
-    for (const auto& tab : state_.tabs) if (member == tab.index){const auto host=HostLabel(tab.url);title=IsRssTabUrl(tab.url)||host.empty()?tab.title:host;identity=tab.identity;}
+    for (const auto& tab : state_.tabs) if (member == tab.index){const auto host=HostLabel(tab.url);title=IsNativePageTabUrl(tab.url)||host.empty()?tab.title:host;identity=tab.identity;}
     auto* bar=static_cast<PaneHost*>(content_host_.get())->bar(pane);
     bar->SetTarget(state_.workspace_id,member,identity,state_.split_visible&&member.has_value());
     bar->SetTitle(title,state_.active_pane==pane);
@@ -14398,7 +14398,31 @@ void WorkspaceShell::UpdateDownloadsButton(){
   SetActionLabel(button,downloads_active_>1&&!downloads_done_?base::NumberToString16(downloads_active_):std::u16string());
   const auto share=downloads_fraction_<0?std::u16string():base::NumberToString16(static_cast<int>(downloads_fraction_*100))+u"%";
   button->SetTooltipText(!busy?T(u"Pobrane"):downloads_done_&&!downloads_active_?T(u"Pobrane: gotowe"):downloads_active_==1?TF(u"Pobieranie: {} {}",{downloads_newest_,share}):TF(u"Pobieranie {} plików · {}",{base::NumberToString16(downloads_active_),share}));
-  button->SchedulePaint();ScheduleMetalSidebar();
+  button->SchedulePaint();UpdateInboxButton();ScheduleMetalSidebar();
+}
+bool WorkspaceShell::InboxBellAllowed() const{
+#if BUILDFLAG(IS_WIN)
+  return notifications_menu_visible_&&!callbacks_.private_mode;
+#else
+  return false;
+#endif
+}
+// Design: Skrzynka — one footer button opens the inbox: the bell (with its
+// unread count) while nothing arrives, the Downloads ring while files do.
+void WorkspaceShell::UpdateInboxButton(){
+  if(!downloads_button_||!notifications_button_)return;
+  const bool ring=!InboxBellAllowed()||downloads_active_>0||downloads_done_;
+  if(downloads_button_->GetVisible()==ring&&notifications_button_->GetVisible()==!ring)return;
+  downloads_button_->SetVisible(ring);notifications_button_->SetVisible(!ring);
+  if(sidebar_footer_)sidebar_footer_->InvalidateLayout();
+  ScheduleMetalSidebar();
+}
+void WorkspaceShell::RunInboxDownloadAction(std::string guid,InboxDownloadAction action){
+  if(callbacks_.download_action)callbacks_.download_action.Run(std::move(guid),action);
+}
+void WorkspaceShell::OpenAllDownloads(){
+  HideWebNotifications();
+  if(callbacks_.downloads)callbacks_.downloads.Run();
 }
 void WorkspaceShell::DownloadStarted(std::u16string name){
   if(!download_cue_widget_||!widget_)return;
@@ -15082,6 +15106,7 @@ void WorkspaceShell::ClearSiteNow(){
 void WorkspaceShell::SetSitePermissionForTesting(size_t row,int choice){ChooseSitePermission(row,choice);}
 gfx::Rect WorkspaceShell::downloads_anchor_in_screen() const{
   if(downloads_button_&&downloads_button_->IsDrawn()&&sidebar_visible())return downloads_button_->GetBoundsInScreen();
+  if(notifications_button_&&notifications_button_->IsDrawn()&&sidebar_visible())return notifications_button_->GetBoundsInScreen();
   if(download_cue_widget_&&download_cue_widget_->IsVisible())return download_cue_widget_->GetWindowBoundsInScreen();
   return gfx::Rect();
 }
@@ -15165,7 +15190,7 @@ void WorkspaceShell::PositionToast(){
 // Site and extension notifications (design: the "Zitter — Notifications"
 // canvas): a floating card above the footer with rows grouped by time, and a
 // banner at the top right of the page with a countdown.
-enum class NoticeGlyph { kCheck, kCheckAll, kTrash, kClose };
+enum class NoticeGlyph { kCheck, kCheckAll, kTrash, kClose, kPause, kPlay, kFolder, kOpen, kRetry, kDownload };
 void DrawNoticeGlyph(gfx::Canvas* canvas,NoticeGlyph glyph,gfx::PointF center,int size,SkColor color){
   const float s=size/16.f;const float ox=center.x()-8*s,oy=center.y()-8*s;
   auto at=[&](float x,float y){return SkPoint::Make(ox+x*s,oy+y*s);};
@@ -15176,6 +15201,16 @@ void DrawNoticeGlyph(gfx::Canvas* canvas,NoticeGlyph glyph,gfx::PointF center,in
     case NoticeGlyph::kCheckAll:line({{1.5f,8.5f},{4.5f,11.5f},{10.5f,4.5f}});line({{8,11.5f},{14,4.5f}});break;
     case NoticeGlyph::kTrash:line({{2.5f,4.5f},{13.5f,4.5f}});line({{6,4.5f},{6,3},{10,3},{10,4.5f}});line({{4,4.5f},{4.7f,13},{11.3f,13},{12,4.5f}});break;
     case NoticeGlyph::kClose:line({{4,4},{12,12}});line({{12,4},{4,12}});break;
+    case NoticeGlyph::kPause:line({{6,4},{6,12}});line({{10,4},{10,12}});break;
+    case NoticeGlyph::kPlay:line({{5.5f,3.5f},{5.5f,12.5f},{12.5f,8},{5.5f,3.5f}});break;
+    case NoticeGlyph::kFolder:line({{2.5f,4.5f},{6.5f,4.5f},{8,6},{13.5f,6},{13.5f,12.5f},{2.5f,12.5f},{2.5f,4.5f}});break;
+    case NoticeGlyph::kOpen:line({{5,11},{11,5}});line({{6,5},{11,5},{11,10}});break;
+    case NoticeGlyph::kRetry:{
+      // Three quarters of a circle from three o'clock, then its arrowhead.
+      path.moveTo(at(13,8));
+      for(int i=1;i<=24;++i){const float a=5.4978f*i/24;path.lineTo(at(8+5*std::cos(a),8+5*std::sin(a)));}
+      line({{13,2.5f},{13,5.5f},{10,5.5f}});break;}
+    case NoticeGlyph::kDownload:line({{8,2.5f},{8,9.5f}});line({{5,6.5f},{8,9.5f},{11,6.5f}});line({{2.5f,10.5f},{2.5f,12.5f},{13.5f,12.5f},{13.5f,10.5f}});break;
   }
   cc::PaintFlags flags;flags.setAntiAlias(true);flags.setStyle(cc::PaintFlags::kStroke_Style);flags.setStrokeWidth(1.6f);
   flags.setStrokeCap(cc::PaintFlags::kRound_Cap);flags.setStrokeJoin(cc::PaintFlags::kRound_Join);flags.setColor(color);
@@ -15185,18 +15220,20 @@ void DrawNoticeGlyph(gfx::Canvas* canvas,NoticeGlyph glyph,gfx::PointF center,in
 class NoticeIconButton final : public views::Button {
   METADATA_HEADER(NoticeIconButton,views::Button)
  public:
-  NoticeIconButton(PressedCallback callback,NoticeGlyph glyph,std::u16string name,int box)
-      :views::Button(std::move(callback)),glyph_(glyph),box_(box){
+  NoticeIconButton(PressedCallback callback,NoticeGlyph glyph,std::u16string name,int box,const gfx::VectorIcon* icon=nullptr)
+      :views::Button(std::move(callback)),glyph_(glyph),box_(box),icon_(icon){
     SetInstallFocusRingOnFocus(true);GetViewAccessibility().SetName(name);SetTooltipText(name);SetAnimateOnStateChange(false);
     views::InstallRoundRectHighlightPathGenerator(this,gfx::Insets(),box>=28?8:6);}
   gfx::Size CalculatePreferredSize(const views::SizeBounds&) const override{return gfx::Size(box_,box_);}
   void PaintButtonContents(gfx::Canvas* canvas) override{
     const auto p=Palette(this);const bool hot=GetState()==STATE_HOVERED||GetState()==STATE_PRESSED;
     if(hot)FillRound(canvas,GetLocalBounds(),box_>=28?8:6,p.bg_hover);
-    DrawNoticeGlyph(canvas,glyph_,gfx::PointF(width()/2.f,height()/2.f),box_>=28?16:14,hot?p.ink:p.ink_muted);
+    // A vector icon carries its own margin: 20 px draws a 16 px glyph.
+    if(icon_)DrawSiteIcon(canvas,*icon_,width()/2-10,height()/2-10,20,hot?p.ink:p.ink_muted);
+    else DrawNoticeGlyph(canvas,glyph_,gfx::PointF(width()/2.f,height()/2.f),box_>=28?16:14,hot?p.ink:p.ink_muted);
   }
  private:
-  NoticeGlyph glyph_;int box_;
+  NoticeGlyph glyph_;int box_;raw_ptr<const gfx::VectorIcon> icon_;
 };
 BEGIN_METADATA(NoticeIconButton)
 END_METADATA
@@ -15384,22 +15421,172 @@ class NoticeEyebrow final : public views::View {
 };
 BEGIN_METADATA(NoticeEyebrow)
 END_METADATA
-// Nothing yet: the bell on `accent-soft` and an italic „Cisza.”.
+// Design: Skrzynka, pusta — nothing arriving and no notifications: ✓ and
+// „Nic nowego” in `ink-muted`.
 class NoticeEmpty final : public views::View {
   METADATA_HEADER(NoticeEmpty,views::View)
  public:
-  NoticeEmpty(){GetViewAccessibility().SetRole(ax::mojom::Role::kStaticText);GetViewAccessibility().SetName(T(u"Brak powiadomień"));}
-  gfx::Size CalculatePreferredSize(const views::SizeBounds&) const override{return gfx::Size(200,112);}
-  gfx::Size GetMinimumSize() const override{return gfx::Size(0,112);}
+  NoticeEmpty(){GetViewAccessibility().SetRole(ax::mojom::Role::kStaticText);GetViewAccessibility().SetName(T(u"Nic nowego"));}
+  gfx::Size CalculatePreferredSize(const views::SizeBounds&) const override{return gfx::Size(200,96);}
+  gfx::Size GetMinimumSize() const override{return gfx::Size(0,96);}
   void OnPaint(gfx::Canvas* canvas) override{
     const auto p=Palette(this);const int cx=width()/2;
-    FillRound(canvas,gfx::Rect(cx-22,16,44,44),22,p.accent_soft);
-    // The vector icon carries its own margin: 24 px draws an 18 px bell.
-    DrawSiteIcon(canvas,zitter_icons::kNotificationsIcon,cx-12,26,24,p.accent_ink);
-    DrawSiteText(canvas,T(u"Cisza."),DesignFont(1,34,400,true),p.ink,gfx::Rect(0,68,width(),40),gfx::Canvas::TEXT_ALIGN_CENTER);
+    DrawNoticeGlyph(canvas,NoticeGlyph::kCheck,gfx::PointF(cx,36),20,p.ink_muted);
+    DrawSiteText(canvas,T(u"Nic nowego"),SiteFont(13,400),p.ink_muted,gfx::Rect(0,54,width(),18),gfx::Canvas::TEXT_ALIGN_CENTER);
   }
 };
 BEGIN_METADATA(NoticeEmpty)
+END_METADATA
+// Design: Skrzynka — a section's `eyebrow` („POWIADOMIENIA”, „POBIERANE”)
+// with its icon tools on the trailing edge.
+class InboxEyebrow final : public views::View {
+  METADATA_HEADER(InboxEyebrow,views::View)
+ public:
+  explicit InboxEyebrow(std::u16string text):text_(std::move(text)){
+    GetViewAccessibility().SetRole(ax::mojom::Role::kHeading);GetViewAccessibility().SetName(text_);}
+  void AddTool(std::unique_ptr<views::View> tool){tools_.push_back(AddChildView(std::move(tool)));}
+  gfx::Size CalculatePreferredSize(const views::SizeBounds&) const override{return gfx::Size(200,32);}
+  gfx::Size GetMinimumSize() const override{return gfx::Size(0,32);}
+  void Layout(PassKey) override{int x=width()-2;for(auto it=tools_.rbegin();it!=tools_.rend();++it){x-=28;(*it)->SetBounds(x,2,28,28);x-=2;}}
+  void OnPaint(gfx::Canvas* canvas) override{DrawSiteText(canvas,text_,SiteFont(11,600),Palette(this).ink_muted,gfx::Rect(10,9,width()-20,14));}
+ private:
+  std::u16string text_;std::vector<raw_ptr<views::View>> tools_;
+};
+BEGIN_METADATA(InboxEyebrow)
+END_METADATA
+// A `line` hairline between the inbox's sections.
+class InboxRule final : public views::View {
+  METADATA_HEADER(InboxRule,views::View)
+ public:
+  gfx::Size CalculatePreferredSize(const views::SizeBounds&) const override{return gfx::Size(1,11);}
+  void OnPaint(gfx::Canvas* canvas) override{canvas->FillRect(gfx::Rect(4,5,std::max(0,width()-8),1),Palette(this).line);}
+};
+BEGIN_METADATA(InboxRule)
+END_METADATA
+// Design: Skrzynka — one file under „Pobierane”: a 28 px extension tile, the
+// name (a link in `accent-ink` with ↗ on hover once the file can open), its
+// state word in its tone beside the `url` facts, a 3 px bar while it arrives,
+// and its actions on hover. Clicking a finished file opens it; any other row
+// opens the whole list.
+class InboxDownloadRow final : public views::Button {
+  METADATA_HEADER(InboxDownloadRow,views::Button)
+ public:
+  using Act=base::RepeatingCallback<void(std::string,InboxDownloadAction)>;
+  InboxDownloadRow(InboxDownload item,Act act,base::RepeatingClosure open_list)
+      :views::Button(base::BindRepeating(&InboxDownloadRow::Pressed,base::Unretained(this))),act_(std::move(act)),open_list_(std::move(open_list)){
+    SetInstallFocusRingOnFocus(true);SetAnimateOnStateChange(false);SetNotifyEnterExitOnChild(true);
+    views::InstallRoundRectHighlightPathGenerator(this,gfx::Insets(),8);
+    auto tool=[&](NoticeGlyph glyph,std::u16string name,InboxDownloadAction action)->views::View*{
+      return AddChildView(std::make_unique<NoticeIconButton>(base::BindRepeating(&InboxDownloadRow::Run,base::Unretained(this),action),glyph,std::move(name),28));};
+    pause_=tool(NoticeGlyph::kPause,T(u"Wstrzymaj"),InboxDownloadAction::kPauseResume);
+    resume_=tool(NoticeGlyph::kPlay,T(u"Wznów"),InboxDownloadAction::kPauseResume);
+    retry_=tool(NoticeGlyph::kRetry,T(u"Pobierz ponownie"),InboxDownloadAction::kRetry);
+#if BUILDFLAG(IS_MAC)
+    reveal_=tool(NoticeGlyph::kFolder,T(u"Pokaż w Finderze"),InboxDownloadAction::kReveal);
+#else
+    reveal_=tool(NoticeGlyph::kFolder,T(u"Pokaż w folderze"),InboxDownloadAction::kReveal);
+#endif
+    cancel_=tool(NoticeGlyph::kClose,T(u"Anuluj"),InboxDownloadAction::kCancel);
+    Update(std::move(item));
+  }
+  const InboxDownload& item() const{return item_;}
+  void Update(InboxDownload item){
+    const bool resized=item.active!=item_.active;
+    item_=std::move(item);
+    GetViewAccessibility().SetName(item_.name+(item_.state.empty()?u"":u", "+item_.state)+(item_.meta.empty()?u"":u", "+item_.meta));
+    SetTooltipText(item_.can_open?T(u"Otwórz"):std::u16string());
+    UpdateTools();
+    if(resized)PreferredSizeChanged();
+    SchedulePaint();
+  }
+  gfx::Size CalculatePreferredSize(const views::SizeBounds& available) const override{
+    const int width=available.width().is_bounded()?available.width().value():200;
+    return gfx::Size(std::min(width,200),item_.active?56:48);}
+  gfx::Size GetMinimumSize() const override{return gfx::Size(0,item_.active?56:48);}
+  void Layout(PassKey) override{
+    int x=width()-6;
+    for(views::View* tool:{cancel_.get(),reveal_.get(),retry_.get(),resume_.get(),pause_.get()}){
+      if(!tool->GetVisible())continue;x-=28;tool->SetBounds(x,10,28,28);x-=2;}
+  }
+  void PaintButtonContents(gfx::Canvas* canvas) override{
+    const auto p=Palette(this);const bool hot=Hot();
+    if(hot)FillRound(canvas,GetLocalBounds(),8,p.bg_hover);
+    const gfx::Rect tile(10,10,28,28);FillRound(canvas,tile,4,p.bg_base);
+    DrawSiteText(canvas,item_.extension.empty()?std::u16string(u"—"):base::ToUpperASCII(item_.extension.substr(0,4)),SiteFont(9,500,true),p.ink_muted,tile,gfx::Canvas::TEXT_ALIGN_CENTER);
+    const int x=48;int right=width()-10;
+    if(hot||HasFocus())for(const views::View* tool:children())if(tool->GetVisible())right=std::min(right,tool->x()-4);
+    const bool link=item_.can_open&&(hot||HasFocus());
+    const auto name_font=SiteFont(13,400);
+    const int arrow=link?16:0;
+    const int name_width=std::min(gfx::GetStringWidth(item_.name,name_font)+2,std::max(0,right-x-arrow));
+    DrawSiteText(canvas,item_.name,name_font,link?p.accent_ink:p.ink,gfx::Rect(x,7,name_width,18));
+    if(link)DrawNoticeGlyph(canvas,NoticeGlyph::kOpen,gfx::PointF(x+name_width+8,16),12,p.accent_ink);
+    int mx=x;
+    if(!item_.state.empty()){
+      const SkColor tone=item_.tone==1?p.ok:item_.tone==2?p.warn:item_.tone==3?p.danger:p.ink_muted;
+      const auto font=SiteFont(12,500);const int w=std::min(gfx::GetStringWidth(item_.state,font)+2,std::max(0,right-mx));
+      DrawSiteText(canvas,item_.state,font,tone,gfx::Rect(mx,27,w,16));mx+=w+4;}
+    if(!item_.meta.empty()&&mx<right){
+      const std::u16string meta=item_.state.empty()?item_.meta:u"· "+item_.meta;
+      DrawSiteText(canvas,meta,SiteFont(11,400,true),p.ink_muted,gfx::Rect(mx,27,right-mx,16));}
+    if(item_.active){
+      const gfx::Rect track(x,47,std::max(0,width()-10-x),3);FillRound(canvas,track,2,p.line);
+      const SkColor fill=item_.paused?p.warn:p.accent;
+      if(item_.fraction>=0){const int w=static_cast<int>(track.width()*std::clamp(item_.fraction,0.0,1.0));if(w>0)FillRound(canvas,gfx::Rect(track.x(),track.y(),std::max(3,w),3),2,fill);}
+      else FillRound(canvas,gfx::Rect(track.x(),track.y(),track.width()/3,3),2,fill);
+    }
+  }
+  void StateChanged(ButtonState old_state) override{views::Button::StateChanged(old_state);UpdateTools();SchedulePaint();}
+  void OnMouseEntered(const ui::MouseEvent& event) override{views::Button::OnMouseEntered(event);UpdateTools();SchedulePaint();}
+  void OnMouseExited(const ui::MouseEvent& event) override{views::Button::OnMouseExited(event);UpdateTools();SchedulePaint();}
+  void OnFocus() override{views::Button::OnFocus();UpdateTools();}
+  void OnBlur() override{views::Button::OnBlur();UpdateTools();}
+ private:
+  bool Hot() const{return GetState()==STATE_HOVERED||GetState()==STATE_PRESSED||IsMouseHovered();}
+  // Every action waits a task: the list it changes may rebuild this row.
+  void Run(InboxDownloadAction action){
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE,base::BindOnce(act_,item_.guid,action));}
+  void Pressed(){
+    if(item_.can_open)Run(InboxDownloadAction::kOpen);
+    else if(open_list_)base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE,open_list_);
+  }
+  void UpdateTools(){
+    if(!pause_)return;
+    bool focus=HasFocus();for(const views::View* tool:children())focus=focus||tool->HasFocus();
+    const bool shown=Hot()||focus;
+    pause_->SetVisible(shown&&item_.can_pause);
+    resume_->SetVisible(shown&&item_.can_resume);
+    retry_->SetVisible(shown&&item_.can_retry);
+    reveal_->SetVisible(shown&&item_.can_reveal);
+    cancel_->SetVisible(shown&&item_.can_cancel);
+    InvalidateLayout();
+  }
+  InboxDownload item_;Act act_;base::RepeatingClosure open_list_;
+  raw_ptr<views::View> pause_=nullptr,resume_=nullptr,retry_=nullptr,reveal_=nullptr,cancel_=nullptr;
+};
+BEGIN_METADATA(InboxDownloadRow)
+END_METADATA
+// Design: Skrzynka — the quiet way to the whole list: ↓ and „Wszystkie
+// pobrane” in `ink-muted`, `ink` on a `bg-hover` fill.
+class InboxLink final : public views::Button {
+  METADATA_HEADER(InboxLink,views::Button)
+ public:
+  InboxLink(PressedCallback callback,std::u16string text):views::Button(std::move(callback)),text_(std::move(text)){
+    SetInstallFocusRingOnFocus(true);GetViewAccessibility().SetName(text_);SetAnimateOnStateChange(false);
+    views::InstallRoundRectHighlightPathGenerator(this,gfx::Insets(),8);}
+  gfx::Size CalculatePreferredSize(const views::SizeBounds&) const override{return gfx::Size(200,32);}
+  gfx::Size GetMinimumSize() const override{return gfx::Size(0,32);}
+  void PaintButtonContents(gfx::Canvas* canvas) override{
+    const auto p=Palette(this);const bool hot=GetState()==STATE_HOVERED||GetState()==STATE_PRESSED;
+    if(hot)FillRound(canvas,GetLocalBounds(),8,p.bg_hover);
+    const SkColor ink=hot?p.ink:p.ink_muted;
+    DrawNoticeGlyph(canvas,NoticeGlyph::kDownload,gfx::PointF(18,height()/2.f),16,ink);
+    DrawSiteText(canvas,text_,SiteFont(12,500),ink,gfx::Rect(34,0,std::max(0,width()-44),height()));
+  }
+ private:
+  std::u16string text_;
+};
+BEGIN_METADATA(InboxLink)
 END_METADATA
 // The card: `bg-raised` with the `line` edge every floating surface starts with.
 class NoticeEdge final : public views::Border {
@@ -15541,15 +15728,9 @@ void WorkspaceShell::CloseSidebarTabByMiddleClick(
 
 void WorkspaceShell::SetNotificationsMenuVisible(bool visible) {
   notifications_menu_visible_ = visible;
-  if (!notifications_button_)
-    return;
-#if BUILDFLAG(IS_WIN)
-  notifications_button_->SetVisible(visible && !callbacks_.private_mode);
-  if (!visible && web_drawer_)
-    HideWebNotifications();
-  sidebar_footer_->InvalidateLayout();
-  ScheduleMetalSidebar();
-#endif
+  UpdateInboxButton();
+  if (web_drawer_)
+    RenderWebNotifications();
 }
 
 void WorkspaceShell::ToggleWebNotifications() {
@@ -15586,6 +15767,7 @@ void WorkspaceShell::RenderWebNotifications() {
                       web_notification_widget_, T(u"Powiadomienia"));
   }
   auto* body = web_notification_contents_.get();
+  inbox_rows_.clear();
   body->RemoveAllChildViews();
   const auto weak = weak_factory_.GetWeakPtr();
   // Every handler waits a task: it rebuilds this very panel.
@@ -15623,52 +15805,52 @@ void WorkspaceShell::RenderWebNotifications() {
     if (item.profile == state_.profile_id)
       mine.push_back(&item);
   }
-  auto settings_link = [&](views::View* parent, bool center) {
-    auto* holder = parent->AddChildView(std::make_unique<views::View>());
-    auto* layout = holder->SetLayoutManager(std::make_unique<views::BoxLayout>(
-        views::BoxLayout::Orientation::kHorizontal,
-        center ? gfx::Insets::TLBR(0, 0, 20, 0) : gfx::Insets::TLBR(2, 8, 4, 8)));
-    layout->set_main_axis_alignment(center ? views::BoxLayout::MainAxisAlignment::kCenter
-                                           : views::BoxLayout::MainAxisAlignment::kStart);
-    holder->AddChildView(std::make_unique<NoticeTextButton>(
-        base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell) {
-          if (!shell) return;
-          shell->HideWebNotifications();
-          shell->OpenGeneralSettings(T(u"Powiadomienia Windows"));
-        }, weak),
-        T(u"Ustawienia powiadomień"),
-        center ? NoticeTextButton::Tone::kAccent : NoticeTextButton::Tone::kMuted, 28));
-  };
-
+  inbox_rows_.clear();
   if (web_drawer_) {
     body->SetLayoutManager(std::make_unique<views::BoxLayout>(
-        views::BoxLayout::Orientation::kVertical, gfx::Insets::TLBR(0, 0, 4, 0)));
+        views::BoxLayout::Orientation::kVertical, gfx::Insets(6), 0));
+    // Notifications live only where the bell does; elsewhere the inbox holds
+    // the files alone.
+    if (!InboxBellAllowed())
+      mine.clear();
     const bool unread = std::ranges::any_of(mine, [](const auto* item) { return item->unread; });
-    body->AddChildView(std::make_unique<NoticeHeader>(
-        mine.size(),
-        unread ? later(&WorkspaceShell::MarkWebNotificationsRead, std::nullopt) : base::RepeatingClosure(),
-        mine.empty() ? base::RepeatingClosure() : later(&WorkspaceShell::DismissWebNotifications, std::nullopt),
-        base::BindRepeating(&WorkspaceShell::HideWebNotifications, weak)));
-    if (mine.empty()) {
-      body->AddChildView(std::make_unique<NoticeEmpty>());
-      settings_link(body, true);
-    } else {
-      auto* list = body->AddChildView(std::make_unique<views::View>());
-      list->SetLayoutManager(std::make_unique<views::BoxLayout>(
-          views::BoxLayout::Orientation::kVertical, gfx::Insets::VH(0, 6), 0));
-      const auto now = base::Time::Now();
-      std::optional<bool> group;
-      for (const auto* item : mine) {
-        const bool recent = now - item->received < base::Minutes(15);
-        if (group != recent) {
-          list->AddChildView(std::make_unique<NoticeEyebrow>(
-              recent ? T(u"TERAZ") : T(u"WCZEŚNIEJ")));
-          group = recent;
-        }
-        list->AddChildView(std::make_unique<NoticeRow>(open(item->id), spec(*item, false)));
-      }
-      settings_link(body, false);
+    if (!mine.empty()) {
+      auto* head = body->AddChildView(std::make_unique<InboxEyebrow>(T(u"POWIADOMIENIA")));
+      if (unread)
+        head->AddTool(std::make_unique<NoticeIconButton>(later(&WorkspaceShell::MarkWebNotificationsRead, std::nullopt),
+                                                         NoticeGlyph::kCheckAll, T(u"Oznacz wszystkie jako przeczytane"), 28));
+      head->AddTool(std::make_unique<NoticeIconButton>(later(&WorkspaceShell::DismissWebNotifications, std::nullopt),
+                                                       NoticeGlyph::kTrash, T(u"Wyczyść wszystkie"), 28));
+      head->AddTool(std::make_unique<NoticeIconButton>(
+          base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell) {
+            if (!shell) return;
+            shell->HideWebNotifications();
+            shell->OpenGeneralSettings(T(u"Powiadomienia Windows"));
+          }, weak),
+          NoticeGlyph::kCheck, T(u"Ustawienia powiadomień"), 28, &kSettingsGearIcon));
+      for (const auto* item : mine)
+        body->AddChildView(std::make_unique<NoticeRow>(open(item->id), spec(*item, false)));
     }
+    if (!inbox_downloads_.empty()) {
+      if (!mine.empty())
+        body->AddChildView(std::make_unique<InboxRule>());
+      body->AddChildView(std::make_unique<InboxEyebrow>(T(u"POBIERANE")));
+      for (const auto& item : inbox_downloads_) {
+        auto* row = body->AddChildView(std::make_unique<InboxDownloadRow>(
+            item, base::BindRepeating(&WorkspaceShell::RunInboxDownloadAction, weak),
+            base::BindRepeating(&WorkspaceShell::OpenAllDownloads, weak)));
+        inbox_rows_[item.guid] = row;
+      }
+    }
+    if (mine.empty() && inbox_downloads_.empty())
+      body->AddChildView(std::make_unique<NoticeEmpty>());
+    body->AddChildView(std::make_unique<InboxRule>());
+    body->AddChildView(std::make_unique<InboxLink>(
+        base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell) {
+          base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+              FROM_HERE, base::BindOnce(&WorkspaceShell::OpenAllDownloads, shell));
+        }, weak),
+        T(u"Wszystkie pobrane")));
   } else {
     const auto banner = std::ranges::find_if(mine, [&](const auto* item) {
       return web_banner_ == item->id;
@@ -15699,6 +15881,20 @@ void WorkspaceShell::RenderWebNotifications() {
     web_notification_widget_->ShowInactive();
 }
 
+void WorkspaceShell::SetInboxDownloads(std::vector<InboxDownload> downloads){
+  // Rows change in place while the same files stay; a new, gone or newly
+  // finished file rebuilds the inbox.
+  bool same=web_drawer_&&downloads.size()==inbox_rows_.size();
+  for(const auto& item:downloads){
+    if(!same)break;
+    const auto row=inbox_rows_.find(item.guid);
+    same=row!=inbox_rows_.end()&&static_cast<InboxDownloadRow*>(row->second.get())->item().active==item.active;
+  }
+  inbox_downloads_=std::move(downloads);
+  if(!web_drawer_)return;
+  if(!same){RenderWebNotifications();return;}
+  for(const auto& item:inbox_downloads_)static_cast<InboxDownloadRow*>(inbox_rows_[item.guid].get())->Update(item);
+}
 void WorkspaceShell::PositionWebNotifications() {
   const auto area = widget_->GetClientAreaBoundsInScreen();
   // The card's 1 px edge on both sides.

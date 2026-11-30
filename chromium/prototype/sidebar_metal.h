@@ -43,7 +43,7 @@ class PanelScene {
   virtual std::unique_ptr<views::View> MakeProgress()=0;
   virtual void SetProgress(views::View* view,double value)=0;
   // Downloads page parts (design: Downloads).
-  enum class Tone { kInk, kMuted, kOk, kWarn, kDanger };
+  enum class Tone { kInk, kMuted, kOk, kWarn, kDanger, kAccent };
   // `style` is a design text style id (2 display-l, 5 body, 6 label, 8 url).
   virtual void SetTextStyle(views::View* text,uint32_t style,Tone tone)=0;
   virtual std::unique_ptr<views::View> MakeFileTile()=0;
