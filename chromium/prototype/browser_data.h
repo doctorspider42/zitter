@@ -173,6 +173,9 @@ struct PinnedItem {
   bool profile_pin = false;
   std::optional<LiveFolderConfig> live_folder = std::nullopt;
   std::string custom_title = {};
+  // A folder's own color (a stored workspace preset, opaque ARGB); 0 follows
+  // its workspace's color.
+  uint32_t color = 0;
   const std::string& display_title() const {
     return custom_title.empty() ? title : custom_title;
   }

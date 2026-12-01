@@ -255,6 +255,8 @@ class WorkspaceShell final : public ui::EventHandler,
     base::RepeatingClosure passwords;
     base::RepeatingClosure downloads;
     base::RepeatingCallback<bool(std::string, std::string, std::string)> create_folder, rename_folder;
+    // A folder's own color (opaque ARGB), or 0 to follow its workspace.
+    base::RepeatingCallback<bool(std::string, std::string, uint32_t)> set_folder_color;
     base::RepeatingCallback<bool(std::string, std::string, std::string,
                                  LiveFolderConfig, std::string, bool, bool)> configure_live_folder;
     base::RepeatingCallback<void(std::string, std::string)> refresh_live_folder;
@@ -1778,6 +1780,8 @@ class WorkspaceShell final : public ui::EventHandler,
   std::unique_ptr<ui::SimpleMenuModel> profile_menu_;
   std::unique_ptr<ui::SimpleMenuModel> live_folders_menu_;
   std::unique_ptr<ui::SimpleMenuModel> color_menu_;
+  std::unique_ptr<ui::SimpleMenuModel> folder_color_menu_;
+  void AddFolderColorMenu();
   std::unique_ptr<ui::SimpleMenuModel> emoji_menu_;
   std::unique_ptr<views::MenuRunner> workspace_menu_runner_;
   std::unique_ptr<ui::SimpleMenuModel::Delegate> app_menu_delegate_;

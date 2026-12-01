@@ -229,6 +229,7 @@ pub static EN: &[(&str, &str)] = &[
     ("Zamknij ustawienia przestrzeni", "Close space settings"),
     ("Wygląd · zapis automatyczny", "Appearance · saved automatically"),
     ("Kolor przestrzeni", "Space color"),
+    ("Kolor folderu", "Folder color"),
     ("Kolor przestrzeni #RRGGBB", "Space color #RRGGBB"),
     ("Emoji przestrzeni", "Space emoji"),
     ("Inne… (⌃⌘Spacja)", "Other… (⌃⌘Space)"),

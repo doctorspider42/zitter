@@ -370,10 +370,10 @@ constexpr int kHeaderLightsGap = 14;
 constexpr std::array<SkColor, 7> kMonogramColors = {
     0xFF928FD4, 0xFFCC8463, 0xFF5AA0D0, 0xFFBC8F4D,
     0xFFCB7E96, 0xFF55AC89, 0xFF7DA667};
-// A folder's color (design: Zitter icons, A with B's color): one of the presets
-// after violet, so it never vanishes into the default workspace, picked by id.
-SkColor FolderColor(std::string_view id) {
-  return kMonogramColors[1 + base::FastHash(id) % (kMonogramColors.size() - 1)];
+// A folder's color (design: Zitter icons, A with B's color): the one picked in
+// its menu, else its workspace's color.
+SkColor FolderColor(const PinnedItem& pin, SkColor workspace) {
+  return pin.color ? (pin.color | 0xFF000000) : workspace;
 }
 
 bool IsDark(const views::View* view) {
@@ -6866,7 +6866,7 @@ void WorkspaceShell::ReconcileSidebarNodes(TabListCache& cache,std::string_view 
   if(cache.node_graph&&cache.pins==pins&&cache.split_tabs==split_tabs&&cache.split==split&&cache.tabs.size()==tabs.size()&&
       std::equal(cache.tabs.begin(),cache.tabs.end(),tabs.begin(),[](const auto& a,const auto& b){return a.identity==b.identity&&a.index==b.index&&a.pin_id==b.pin_id;}))return;
   if(!cache.node_graph)cache.node_graph=std::make_shared<SidebarNodeGraphState>();
-  rust::Vec<sidebar::SidebarPinInput> pin_ids;for(const auto& pin:pins){const auto title=base::UTF8ToUTF16(pin.display_title());const auto monogram=pin.folder?std::u16string():TabMonogram(pin.url,base::UTF8ToUTF16(pin.title));const auto color=pin.folder?FolderColor(pin.id):kMonogramColors[base::FastHash(pin.url.host())%kMonogramColors.size()];pin_ids.push_back({pin.id,pin.parent_id,SceneUtf16(title),SceneUtf16(monogram),color,pin.folder,pin.folder&&sidebar_tree_.Collapsed(workspace,pin.id),sidebar_tree_.Revealed(workspace,pin.id)});}
+  rust::Vec<sidebar::SidebarPinInput> pin_ids;for(const auto& pin:pins){const auto title=base::UTF8ToUTF16(pin.display_title());const auto monogram=pin.folder?std::u16string():TabMonogram(pin.url,base::UTF8ToUTF16(pin.title));const auto color=pin.folder?FolderColor(pin,workspace_color(workspace)):kMonogramColors[base::FastHash(pin.url.host())%kMonogramColors.size()];pin_ids.push_back({pin.id,pin.parent_id,SceneUtf16(title),SceneUtf16(monogram),color,pin.folder,pin.folder&&sidebar_tree_.Collapsed(workspace,pin.id),sidebar_tree_.Revealed(workspace,pin.id)});}
   // Only workspace pins trade their pin row for an open tab row. Profile
   // favorites remain clickable in the grid and never anchor a split there.
   std::set<std::string_view> favorites;
@@ -8103,7 +8103,7 @@ std::vector<sidebar::Item> WorkspaceShell::CaptureWorkspaceScene(
       if (PinFolderIcon(pin) == &kLiveFolderIcon)
         SetLiveFolderSceneIcon(item);
       else if (pin.folder)
-        item.badge = FolderColor(pin.id);
+        item.badge = FolderColor(pin, workspace_color(id));
       row(std::move(item), entry.depth);
     }
     if (pin.folder && !entry.collapsed) groups.push_back(entry.depth);
@@ -8372,7 +8372,7 @@ void WorkspaceShell::AppendPinnedItems(views::View* root, const std::vector<Pinn
         if(shell)shell->HandleSidebarDrop(std::move(workspace),{},std::move(id),point);
       },weak_factory_.GetWeakPtr(),workspace,pin->id);
       spec.drag=base::BindRepeating(&WorkspaceShell::HandleSidebarDrag,weak_factory_.GetWeakPtr());
-      if(!cache.node_graph){spec.monogram=TabMonogram(pin->url,base::UTF8ToUTF16(pin->title));spec.monogram_color=pin->folder?FolderColor(pin->id):kMonogramColors[base::FastHash(pin->url.host())%kMonogramColors.size()];}
+      if(!cache.node_graph){spec.monogram=TabMonogram(pin->url,base::UTF8ToUTF16(pin->title));spec.monogram_color=kMonogramColors[base::FastHash(pin->url.host())%kMonogramColors.size()];}
     }
     views::View* row = nullptr;
     views::View* button = nullptr;
@@ -8623,6 +8623,31 @@ constexpr int kLiveFoldersMenu = 906;
 constexpr int kAddLiveFolderBase = 913;
 constexpr int kNewWorkspaceFolder = 916;
 constexpr int kConfigureWorkspaceLiveFolderBase = 917;
+// A folder's color submenu: its workspace's color, then the workspace presets.
+constexpr int kFolderColorMenu = 930;
+constexpr int kFolderColorWorkspace = 931;
+constexpr int kFolderColorBase = 932;
+bool FolderColorCommand(int command) {
+  return command == kFolderColorWorkspace ||
+         (command >= kFolderColorBase && command < kFolderColorBase + static_cast<int>(kWorkspacePresetCount));
+}
+// A folder color's menu swatch: a dot in the `accent` the folder is drawn with.
+class ColorSwatchSource final : public gfx::CanvasImageSource {
+ public:
+  explicit ColorSwatchSource(SkColor color) : gfx::CanvasImageSource(gfx::Size(16, 16)), color_(color) {}
+  void Draw(gfx::Canvas* canvas) override {
+    cc::PaintFlags flags;
+    flags.setAntiAlias(true);
+    flags.setColor(color_);
+    canvas->DrawCircle(gfx::PointF(8, 8), 5, flags);
+  }
+
+ private:
+  const SkColor color_;
+};
+std::array<std::u16string, kWorkspacePresetCount> WorkspacePresetNames() {
+  return {T(u"Fiolet"), T(u"Koral"), T(u"Niebo"), T(u"Bursztyn"), T(u"Róż"), T(u"Mięta"), T(u"Zieleń"), T(u"Grafit")};
+}
 constexpr std::array<std::u16string_view, kLiveFolderProviders.size()>
     kLiveFolderProviderNames{u"GitHub", u"GitLab", u"Jira"};
 
@@ -9096,7 +9121,7 @@ void WorkspaceShell::BuildWorkspaceMenu(std::string id) {
   workspace_menu_ = std::make_unique<DesignMenuModel>(this);
   workspace_menu_->AddSubMenu(kSetProfile, T(u"Profil przeglądania"), profile_menu_.get());
   color_menu_ = std::make_unique<DesignMenuModel>(this);
-  const std::array<std::u16string, kWorkspacePresetCount> color_names = {T(u"Fiolet"), T(u"Koral"), T(u"Niebo"), T(u"Bursztyn"), T(u"Róż"), T(u"Mięta"), T(u"Zieleń"), T(u"Grafit")};
+  const auto color_names = WorkspacePresetNames();
   for (size_t i = 0; i < kWorkspacePresetCount; ++i)
     color_menu_->AddCheckItem(kColorBase + i, color_names[i]);
   color_menu_->AddSeparator(ui::NORMAL_SEPARATOR);
@@ -9139,6 +9164,7 @@ void WorkspaceShell::BuildFolderMenu(std::string parent) {
     for (const auto& entry : sidebar::folder_context_menu(RustFolderMenuState())) {
       if (entry.command == 0) workspace_menu_->AddSeparator(ui::NORMAL_SEPARATOR);
       else workspace_menu_->AddItem(entry.command, base::UTF8ToUTF16(std::string(entry.label)));
+      if (entry.command == kRenameFolder) AddFolderColorMenu();
     }
     return;
   }
@@ -9146,8 +9172,28 @@ void WorkspaceShell::BuildFolderMenu(std::string parent) {
   if (!folder_parent_id_.empty()) {
     workspace_menu_->AddSeparator(ui::NORMAL_SEPARATOR);
     workspace_menu_->AddItem(kRenameFolder, T(u"Zmień nazwę…"));
+    AddFolderColorMenu();
     workspace_menu_->AddItem(kDeleteFolder, T(u"Usuń folder"));
   }
+}
+
+// „Kolor folderu”: the workspace's color (the default) or one of its presets.
+void WorkspaceShell::AddFolderColorMenu() {
+  if (folder_parent_id_.empty() || !callbacks_.set_folder_color) return;
+  folder_color_menu_ = std::make_unique<DesignMenuModel>(this);
+  const bool dark = IsDark(root_);
+  auto add = [&](int command, std::u16string label, SkColor seed) {
+    folder_color_menu_->AddCheckItem(command, std::move(label));
+    folder_color_menu_->SetIcon(folder_color_menu_->GetItemCount() - 1,
+        ui::ImageModel::FromImageSkia(gfx::CanvasImageSource::MakeImageSkia<ColorSwatchSource>(
+            sidebar::design_palette(dark, seed).accent)));
+  };
+  add(kFolderColorWorkspace, T(u"Kolor przestrzeni"), workspace_color(context_workspace_id_));
+  folder_color_menu_->AddSeparator(ui::NORMAL_SEPARATOR);
+  const auto names = WorkspacePresetNames();
+  for (size_t i = 0; i < kWorkspacePresetCount; ++i)
+    add(kFolderColorBase + static_cast<int>(i), names[i], WorkspacePreset(i));
+  workspace_menu_->AddSubMenu(kFolderColorMenu, T(u"Kolor folderu"), folder_color_menu_.get());
 }
 
 views::View* WorkspaceShell::folder_form_for_testing() const {
@@ -9833,6 +9879,12 @@ sidebar::WorkspaceMenuState WorkspaceShell::RustWorkspaceMenuState() const {
 }
 bool WorkspaceShell::IsCommandIdChecked(int command_id) const {
   if (checked_page_menu_commands_.contains(command_id)) return true;
+  if (FolderColorCommand(command_id)) {
+    const auto folder = std::ranges::find(state_.pins, folder_parent_id_, &PinnedItem::id);
+    if (folder == state_.pins.end()) return false;
+    if (command_id == kFolderColorWorkspace) return !folder->color;
+    return folder->color && sidebar::design_same_workspace_color(folder->color, WorkspacePreset(command_id - kFolderColorBase));
+  }
   if (command_id >= 19020 && command_id <= 19022) return tools_.developer_mode == std::array<std::string,3>{"off","auto","on"}[command_id - 19020];
   if (metal_sidebar_ && sidebar::workspace_menu_command(command_id, menu_profiles_.size()))
     return sidebar::workspace_menu_checked(command_id, RustWorkspaceMenuState());
@@ -9859,6 +9911,9 @@ std::string WorkspaceShell::ContextPinId() const {
   return std::any_of(state_.pins.begin(), state_.pins.end(), [&](const auto& item) { return item.id == pin && !item.folder; }) ? pin : std::string();
 }
 bool WorkspaceShell::IsCommandIdEnabled(int command_id) const {
+  if (command_id == kFolderColorMenu || FolderColorCommand(command_id))
+    return state_.configuration_ready && !state_.profiles_busy && callbacks_.set_folder_color &&
+           context_workspace_id_ == state_.workspace_id;
   if (LiveFolderCommandProvider(command_id, kAddLiveFolderBase))
     return state_.configuration_ready && !state_.profiles_busy && callbacks_.configure_live_folder;
   if (LiveFolderCommandProvider(command_id, kConfigureWorkspaceLiveFolderBase))
@@ -10745,6 +10800,16 @@ void WorkspaceShell::ExecuteCommand(int command_id, int) {
     return;
   }
   if(metal_sidebar_&&command_id>=kOpenSplit&&command_id<=kCloseSplitTabs){QueueTabCommand(command_id);return;}
+  if (FolderColorCommand(command_id)) {
+    if (!IsCommandIdEnabled(command_id)) return;
+    const uint32_t color = command_id == kFolderColorWorkspace ? 0 : WorkspacePreset(command_id - kFolderColorBase);
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE, base::BindOnce(
+        [](base::WeakPtr<WorkspaceShell> shell, std::string workspace, std::string folder, uint32_t color) {
+          if (shell && shell->callbacks_.set_folder_color)
+            shell->callbacks_.set_folder_color.Run(std::move(workspace), std::move(folder), color);
+        }, weak_factory_.GetWeakPtr(), context_workspace_id_, folder_parent_id_, color));
+    return;
+  }
   if(metal_sidebar_&&command_id>=kNewFolder&&command_id<=kDeleteFolder){
     // Rust revalidates readiness and captures the workspace/folder target.
     const auto action=sidebar::folder_menu_action(command_id,RustFolderMenuState());using C=sidebar::FolderMenuCommand;

@@ -17,7 +17,9 @@
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/logging.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
+#include "base/strings/stringprintf.h"
 #include "base/uuid.h"
 #include "chromium/prototype/workspace_session.h"
 #include "chromium/prototype/workspace_shell.h"
@@ -419,7 +421,8 @@ std::optional<std::vector<prototype::PinnedItem>> ReadPins(
   std::set<std::string_view> folders;
   for (const auto& value : list) {
     const auto* pin = value.GetIfDict();
-    if (!pin || pin->size() != 6u + pin->contains("github") + pin->contains("custom_title"))
+    if (!pin || pin->size() != 6u + pin->contains("github") + pin->contains("custom_title") +
+                                   pin->contains("color"))
       return std::nullopt;
     const auto* id = pin->FindString("id");
     const auto* title = pin->FindString("title");
@@ -446,6 +449,16 @@ std::optional<std::vector<prototype::PinnedItem>> ReadPins(
       if (!custom || custom->size() > 1024 || *folder)
         return std::nullopt;
       item.custom_title = *custom;
+    }
+    if (pin->contains("color")) {
+      // A folder's own color as "#rrggbb"; without it the folder follows its workspace.
+      const auto* color = pin->FindString("color");
+      uint32_t rgb = 0;
+      if (!*folder || !color || color->size() != 7 || (*color)[0] != '#' ||
+          !std::ranges::all_of(color->substr(1), base::IsHexDigit<char>) ||
+          !base::HexStringToUInt(color->substr(1), &rgb))
+        return std::nullopt;
+      item.color = 0xFF000000u | rgb;
     }
     if (pin->contains("github")) {
       const auto* github = pin->FindDict("github");
@@ -537,6 +550,8 @@ base::ListValue WriteWorkspacePins(const std::vector<prototype::PinnedItem>& pin
                     .Set("profile_pin", pin.profile_pin);
     if (!pin.custom_title.empty())
       item.Set("custom_title", pin.custom_title);
+    if (pin.folder && pin.color)
+      item.Set("color", base::StringPrintf("#%06x", pin.color & 0xFFFFFFu));
     if (pin.live_folder) {
       item.Set("github", base::DictValue()
                              .Set("login", pin.live_folder->account)

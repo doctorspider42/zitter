@@ -2597,6 +2597,11 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
         return lab && lab->RenamePinnedFolder(std::move(workspace), std::move(id),
                                                std::move(title));
       }, weak);
+  callbacks.set_folder_color = base::BindRepeating(
+      [](base::WeakPtr<WorkspaceLab> lab, std::string workspace, std::string id,
+         uint32_t color) {
+        return lab && lab->SetPinnedFolderColor(std::move(workspace), std::move(id), color);
+      }, weak);
   callbacks.delete_folder = base::BindRepeating(
       [](base::WeakPtr<WorkspaceLab> lab, std::string workspace, std::string id,
          bool contents) {
@@ -11245,6 +11250,24 @@ bool WorkspaceLab::RenamePinnedFolder(std::string workspace, std::string id,
   if (folder == pins.end() || !folder->folder)
     return false;
   folder->title = std::move(title);
+  RefreshShell();
+  PersistWorkspaceChanges();
+  return true;
+}
+
+bool WorkspaceLab::SetPinnedFolderColor(std::string workspace, std::string id,
+                                        uint32_t color) {
+  const auto position = WorkspaceIndex(workspace);
+  if (!CanEditWorkspace() || !position)
+    return false;
+  auto& pins = pins_[*position];
+  const auto folder = std::ranges::find(pins, id, &prototype::PinnedItem::id);
+  if (folder == pins.end() || !folder->folder || folder->live_folder)
+    return false;
+  color = color ? (color | 0xFF000000u) : 0;
+  if (folder->color == color)
+    return true;
+  folder->color = color;
   RefreshShell();
   PersistWorkspaceChanges();
   return true;

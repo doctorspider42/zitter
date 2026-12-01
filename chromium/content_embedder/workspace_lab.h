@@ -428,6 +428,7 @@ class WorkspaceLab final : private WorkspaceRuntime,
   void GitHubResultsReceived(std::string token, std::optional<std::string> body);
   void FinishGitHubRefresh(bool ok);
   bool RenamePinnedFolder(std::string workspace, std::string id, std::string title);
+  bool SetPinnedFolderColor(std::string workspace, std::string id, uint32_t color);
   bool RemovePinnedFolder(std::string workspace, std::string id, bool contents);
   std::vector<prototype::PinnedItem> WorkspacePins(size_t workspace) const;
   std::vector<prototype::PinnedItem>& PinStorage(size_t workspace,
