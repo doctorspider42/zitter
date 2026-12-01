@@ -19,6 +19,7 @@
 #include "chromium/prototype/workspace_keyboard_mac.h"
 #endif
 #include "components/vector_icons/vector_icons.h"
+#include "chromium/prototype/zitter_icons.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
@@ -93,7 +94,7 @@ void AdBlockingRulesPanel::Show(std::string profile, views::Widget* parent,
   text_mode_ = scene_->AddAction(modes, base::BindRepeating([](base::WeakPtr<AdBlockingRulesPanel> panel) { if (panel) panel->SetMode(Mode::kText); }, weak), T(u"Tekst"));
   for (auto* tab : {list_mode_.get(), text_mode_.get()}) tab->GetViewAccessibility().SetRole(ax::mojom::Role::kTab);
   scene_->AddIconAction(heading, base::BindRepeating([](base::WeakPtr<AdBlockingRulesPanel> panel) {
-    if (panel && panel->widget_) panel->widget_->Close(); }, weak), T(u"Zamknij"), &vector_icons::kCloseIcon);
+    if (panel && panel->widget_) panel->widget_->Close(); }, weak), T(u"Zamknij"), &zitter_icons::kCloseIcon);
   SetSidebarPanelLayout(heading, false, gfx::Insets(), 12, titles, true);
   body_ = content->AddChildView(std::make_unique<views::View>());
   footer_ = content->AddChildView(std::make_unique<views::View>());
@@ -216,10 +217,10 @@ void AdBlockingRulesPanel::BuildList() {
     }
     scene_->AddIconAction(actions, base::BindRepeating([](std::string rule) {
       ui::ScopedClipboardWriter(ui::ClipboardBuffer::kCopyPaste).WriteText(base::UTF8ToUTF16(rule)); }, entry.rule),
-      TF(u"Kopiuj regułę {}", {U(entry.rule)}), &vector_icons::kContentCopyIcon);
+      TF(u"Kopiuj regułę {}", {U(entry.rule)}), &zitter_icons::kContentCopyIcon);
     scene_->AddIconAction(actions, base::BindRepeating([](base::WeakPtr<AdBlockingRulesPanel> panel, std::string rule) {
       if (panel && panel->callbacks_.remove) panel->callbacks_.remove.Run(std::move(rule)); }, weak, entry.rule),
-      TF(u"Usuń regułę {}", {U(entry.rule)}), &vector_icons::kCloseIcon);
+      TF(u"Usuń regułę {}", {U(entry.rule)}), &zitter_icons::kCloseIcon);
     SetSidebarPanelLayout(actions, false, gfx::Insets(), 2, nullptr, true);
     SetSidebarPanelLayout(row, false, gfx::Insets::VH(8, 10), 10, text, false);
   }

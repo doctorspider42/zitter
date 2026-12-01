@@ -70,6 +70,7 @@
 #include "ui/compositor/paint_recorder.h"
 #include "components/url_formatter/url_fixer.h"
 #include "components/vector_icons/vector_icons.h"
+#include "chromium/prototype/zitter_icons.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/context_menu_params.h"
 #include "content/public/browser/storage_partition.h"
@@ -369,6 +370,11 @@ constexpr int kHeaderLightsGap = 14;
 constexpr std::array<SkColor, 7> kMonogramColors = {
     0xFF928FD4, 0xFFCC8463, 0xFF5AA0D0, 0xFFBC8F4D,
     0xFFCB7E96, 0xFF55AC89, 0xFF7DA667};
+// A folder's color (design: Zitter icons, A with B's color): one of the presets
+// after violet, so it never vanishes into the default workspace, picked by id.
+SkColor FolderColor(std::string_view id) {
+  return kMonogramColors[1 + base::FastHash(id) % (kMonogramColors.size() - 1)];
+}
 
 bool IsDark(const views::View* view) {
   return view && view->GetWidget() && view->GetWidget()->GetColorMode() == ui::ColorProviderKey::ColorMode::kDark;
@@ -1397,9 +1403,9 @@ sidebar::Item GlyphSceneData(views::View* view,ControlGlyph glyph,const gfx::Vec
   item.x=rect.x(); item.y=rect.y(); item.width=rect.width(); item.height=rect.height();
   item.clip={clip.x(),clip.y(),clip.width(),clip.height()};
   item.glyph=glyph==ControlGlyph::kTabAudio ? 14 : glyph==ControlGlyph::kReturnToPin ? 12 : glyph==ControlGlyph::kConfirmTabName ? 13 : glyph==GlyphButton::Glyph::kDownloads ? 11 : glyph==GlyphButton::Glyph::kSidebar ? 0 : glyph==GlyphButton::Glyph::kDot ? 1 : glyph==GlyphButton::Glyph::kMore ? 6
-      : icon==&vector_icons::kArrowBackIcon ? 3 : icon==&vector_icons::kArrowForwardIcon ? 4
-      : icon==&kReloadIcon ? 5 : (icon==&vector_icons::kCloseSmallIcon || icon==&vector_icons::kCloseIcon) ? 7 : icon==&vector_icons::kSearchIcon ? 8
-       : icon==&vector_icons::kAdd2Icon ? 9 : icon==&vector_icons::kLinkIcon ? 10 : 2;
+      : icon==&zitter_icons::kArrowBackIcon ? 3 : icon==&zitter_icons::kArrowForwardIcon ? 4
+      : icon==&kReloadIcon ? 5 : (icon==&zitter_icons::kCloseSmallIcon || icon==&zitter_icons::kCloseIcon) ? 7 : icon==&zitter_icons::kSearchIcon ? 8
+       : icon==&zitter_icons::kAdd2Icon ? 9 : icon==&zitter_icons::kLinkIcon ? 10 : 2;
   if (item.glyph == 5) item.detail_font_size = view->GetProperty(kReloadAngle);
   if (item.glyph == 11) {
     // At rest the plain icon; then progress in `accent` on a `line` track, ✓ in
@@ -1501,9 +1507,9 @@ void PaintSceneRecipe(gfx::Canvas* canvas,const sidebar::Item& item,const gfx::F
     else if(op.shape>=2 && op.shape<=7) {
       // Match the icon primitives understood by the Metal shader. Treating
       // them as ordinary rectangles turns arrows and close icons into squares.
-      const std::array<const gfx::VectorIcon*,6> icons={&vector_icons::kArrowBackIcon,&vector_icons::kArrowForwardIcon,
-          &kReloadIcon,&vector_icons::kCloseSmallIcon,
-          &kSettingsGearIcon,&vector_icons::kSearchIcon};
+      const std::array<const gfx::VectorIcon*,6> icons={&zitter_icons::kArrowBackIcon,&zitter_icons::kArrowForwardIcon,
+          &kReloadIcon,&zitter_icons::kCloseSmallIcon,
+          &kSettingsGearIcon,&zitter_icons::kSearchIcon};
       PaintIcon(canvas,*icons.at(op.shape-2),gfx::Rect(op.x,op.y,op.width,op.height),std::min(op.width,op.height),op.color);
     }
     else {cc::PaintFlags flags;flags.setAntiAlias(true);flags.setColor(op.color);if(op.stroke>0){flags.setStyle(cc::PaintFlags::kStroke_Style);flags.setStrokeWidth(op.stroke);}canvas->DrawRoundRect(gfx::RectF(op.x,op.y,op.width,op.height),op.radius,flags);}
@@ -2007,7 +2013,7 @@ class ToastView final : public views::View {
     lead_->SetFontList(gfx::FontList(DesignFont(2,12,500,false)));noun_->SetFontList(gfx::FontList(DesignFont(2,12,600,false)));
     auto* actions=AddChildView(std::make_unique<SceneActionGroup>(false,4));actions_=actions;
     undo_=actions->AddAction(base::BindRepeating(undo),T(u"Cofnij"),ui::ButtonStyle::kText);views::AsViewClass<SceneTextButton>(undo_)->SetQuiet();views::AsViewClass<SceneTextButton>(undo_)->SetAccentInk();
-    close_=AddChildView(CreateSceneAction(base::BindRepeating(close),T(u"Zamknij komunikat"),ControlGlyph::kVector,&vector_icons::kCloseSmallIcon,{},base::DoNothing()));
+    close_=AddChildView(CreateSceneAction(base::BindRepeating(close),T(u"Zamknij komunikat"),ControlGlyph::kVector,&zitter_icons::kCloseSmallIcon,{},base::DoNothing()));
     SetNotifyEnterExitOnChild(true);GetViewAccessibility().SetRole(ax::mojom::Role::kStatus);
   }
   void SetMessage(std::u16string lead,std::u16string noun){lead_->SetText(lead);noun_->SetText(noun);GetViewAccessibility().SetName(lead+noun);PreferredSizeChanged();}
@@ -2150,10 +2156,10 @@ class ScenePeekToolbar final : public views::View {
   explicit ScenePeekToolbar(std::array<views::Button::PressedCallback,5> callbacks){
     const auto c=sidebar::peek_copy();const auto changed=base::BindRepeating(&ScenePeekToolbar::Schedule,weak_factory_.GetWeakPtr());
     auto glyph=[&](size_t index,const rust::String& name,const gfx::VectorIcon* icon){AddChildView(nodes_.Make<RustActionView>(std::move(callbacks[index]),base::UTF8ToUTF16(std::string(name)),ControlGlyph::kVector,icon,base::BindRepeating([]{return true;}),changed,false));};
-    glyph(0,c.back,&vector_icons::kArrowBackIcon);glyph(1,c.forward,&vector_icons::kArrowForwardIcon);
+    glyph(0,c.back,&zitter_icons::kArrowBackIcon);glyph(1,c.forward,&zitter_icons::kArrowForwardIcon);
     title_=AddChildView(std::make_unique<ScenePeekTitle>(base::UTF8ToUTF16(std::string(c.initial)),changed));
     for(size_t index:{2u,3u}){auto* action=AddChildView(nodes_.Make<SceneTextButton>(std::move(callbacks[index]),base::UTF8ToUTF16(std::string(index==2?c.promote:c.split)),ui::ButtonStyle::kDefault,changed));action->UseNativeMinimum();}
-    glyph(4,c.close,&vector_icons::kCloseIcon);SetSidebarPanelLayout(this,false,gfx::Insets(),6,title_,true);
+    glyph(4,c.close,&zitter_icons::kCloseIcon);SetSidebarPanelLayout(this,false,gfx::Insets(),6,title_,true);
   }
   views::View* title() const{return title_;}
   void SetTitle(std::u16string title){const auto units=sidebar::peek_title(rust::Slice<const uint16_t>(reinterpret_cast<const uint16_t*>(title.data()),title.size()));title_->SetText(std::u16string(units.begin(),units.end()));}
@@ -2806,7 +2812,7 @@ constexpr gfx::PathElement kRssTabPath[] = {CANVAS_DIMENSIONS,16,STROKE,1.6f,
 constexpr gfx::VectorIconRep kRssTabRep[] = {{kRssTabPath}};
 constexpr gfx::VectorIcon kRssTabIcon(kRssTabRep,1,"zitter_rss_tab");
 constexpr gfx::PathElement kLiveFolderPath[] = {
-    CANVAS_DIMENSIONS, 16, STROKE, 1.15f,
+    CANVAS_DIMENSIONS, 16, STROKE, 1.6f,
     MOVE_TO, 9, 5, H_LINE_TO, 7.3f, LINE_TO, 6, 3.5f, H_LINE_TO, 2,
     V_LINE_TO, 12.8f, H_LINE_TO, 13, V_LINE_TO, 8.7f,
     NEW_PATH, MOVE_TO, 12.4f, 1.1f, LINE_TO, 13.3f, 3.3f,
@@ -2818,7 +2824,7 @@ constexpr gfx::VectorIcon kLiveFolderIcon(kLiveFolderRep, 1, "zitter_live_folder
 
 const gfx::VectorIcon* PinFolderIcon(const PinnedItem& pin) {
   if (!pin.folder) return nullptr;
-  return pin.live_folder ? &kLiveFolderIcon : &vector_icons::kFolderFilledIcon;
+  return pin.live_folder ? &kLiveFolderIcon : &zitter_icons::kFolderFilledIcon;
 }
 
 void SetLiveFolderSceneIcon(sidebar::Item& item) {
@@ -2869,7 +2875,7 @@ struct RowRecipe {
     if (spec.address) {
       FillRound(canvas, bounds, 10, SkColorSetA(Tone(theme, kCard), hovered ? 0xD9 : 0x99));
       StrokeRound(canvas, bounds, 10, SkColorSetA(Tone(theme, kInk), 0x0D));
-      PaintIcon(canvas, spec.secure ? vector_icons::kLockIcon : vector_icons::kSearchIcon,
+      PaintIcon(canvas, spec.secure ? zitter_icons::kLockIcon : zitter_icons::kSearchIcon,
           gfx::Rect(10, 0, 16, bounds.height()), 14, Tone(theme, kMuted));
       return;
     }
@@ -2985,7 +2991,7 @@ class RustRowView final : public views::View {
   RustRowView(views::Button::PressedCallback callback,Spec spec,base::RepeatingClosure changed,Watch watch,rust::Box<sidebar::ActionControl> state,SidebarNodeBinding close_binding)
       :spec_(std::move(spec)),callback_(std::move(callback)),changed_(std::move(changed)),watch_(std::move(watch)),state_(std::move(state)){
     SetNotifyEnterExitOnChild(true);auto& ax=GetViewAccessibility();ax.SetRole(ax::mojom::Role::kButton);SetTooltipText(spec_.title);ax.SetName(spec_.title);ax.SetDefaultActionVerb(ax::mojom::DefaultActionVerb::kPress);SetFocusBehavior(views::PlatformStyle::kDefaultFocusBehavior);views::FocusRing::Install(this);state_->action_on(spec_.active);if(spec_.chip)ax.SetDescription(spec_.detail);
-    if(spec_.close){close_=AddChildView(CreateSceneAction(std::move(spec_.close),T(u"Zamknij kartę"),ControlGlyph::kVector,&vector_icons::kCloseSmallIcon,{},base::BindRepeating(&RustRowView::ChildChanged,weak_factory_.GetWeakPtr()),true,std::move(close_binding)));UpdateClose();}
+    if(spec_.close){close_=AddChildView(CreateSceneAction(std::move(spec_.close),T(u"Zamknij kartę"),ControlGlyph::kVector,&zitter_icons::kCloseSmallIcon,{},base::BindRepeating(&RustRowView::ChildChanged,weak_factory_.GetWeakPtr()),true,std::move(close_binding)));UpdateClose();}
     if(state_->sidebar_visual().valid){SyncSidebarAX();ClearSidebarVisuals(spec_);}
   }
   ~RustRowView() override{if(watch_)watch_.Run(this,{});}
@@ -2998,7 +3004,7 @@ class RustRowView final : public views::View {
     auto same=[](const std::u16string& value,const rust::Vec<uint16_t>& units){return value.size()==units.size()&&std::equal(value.begin(),value.end(),units.begin());};
     if(child.cancel_input)CancelInput();
     if(!same(spec_.title,child.title))SetTitle(text(child.title));if(!same(spec_.detail,child.detail))SetDetail(text(child.detail));
-    spec_.highlighted=child.highlighted;spec_.assistant_icon=child.icon==3;spec_.icon=child.icon==2?&kSettingsGearIcon:child.icon==1?&vector_icons::kArrowForwardIcon:&vector_icons::kSearchIcon;
+    spec_.highlighted=child.highlighted;spec_.assistant_icon=child.icon==3;spec_.icon=child.icon==2?&kSettingsGearIcon:child.icon==1?&zitter_icons::kArrowForwardIcon:&zitter_icons::kSearchIcon;
     if(spec_.height!=child.height){spec_.height=child.height;PreferredSizeChanged();}
     GetViewAccessibility().SetName(spec_.title);GetViewAccessibility().SetDescription(spec_.detail);SchedulePaint();
   }
@@ -3126,7 +3132,7 @@ class RustRowView final : public views::View {
   }
   void ConfigureTabClose(bool wanted,views::Button::PressedCallback callback,const SidebarNodeBinding& binding){
     if(close_){auto* control=views::AsViewClass<RustActionView>(close_.get());if(!wanted||!control||!binding.scope||!control->BelongsTo(*binding.scope)||!control->LogicalNodeId()){auto* old=close_.get();close_=nullptr;RemoveChildViewT(old);}}
-    if(wanted&&!close_){CHECK(callback);close_=AddChildView(CreateSceneAction(std::move(callback),T(u"Zamknij kartę"),ControlGlyph::kVector,&vector_icons::kCloseSmallIcon,{},base::BindRepeating(&RustRowView::ChildChanged,weak_factory_.GetWeakPtr()),true,binding));}
+    if(wanted&&!close_){CHECK(callback);close_=AddChildView(CreateSceneAction(std::move(callback),T(u"Zamknij kartę"),ControlGlyph::kVector,&zitter_icons::kCloseSmallIcon,{},base::BindRepeating(&RustRowView::ChildChanged,weak_factory_.GetWeakPtr()),true,binding));}
     UpdateClose();InvalidateLayout();SchedulePaint();
   }
   void ViewHierarchyChanged(const views::ViewHierarchyChangedDetails& details) override{if(!details.is_add&&details.parent==this&&details.child==close_)close_=nullptr;if(!details.is_add&&details.parent==this&&details.child==audio_)audio_=nullptr;views::View::ViewHierarchyChanged(details);}
@@ -3225,13 +3231,11 @@ class RustRowView final : public views::View {
       const auto bounds=gfx::RectF(GetLocalBounds());auto scene=SidebarScene(bounds,bounds);
       if(scene.valid){if(scene.item.tile&&!spec_.favorite){const auto spec=SidebarSnapshot();const auto visual=state_->action_snapshot().visual;RowRecipe::PaintDecorations(canvas,GetLocalBounds(),spec,this,visual==sidebar::RowVisual::Hovered||visual==sidebar::RowVisual::Pressed);}
         scene.item.close_visible=false;
-        // A folder shows the folder icon in the row's ink, never an emoji.
-        const bool folder=state_->sidebar_presentation().folder;if(folder)scene.item.monogram=rust::String();
+        // A folder's `📁` monogram makes the Rust recipe draw its line icon in
+        // the folder color; a live folder keeps its own icon.
+        const bool live=state_->sidebar_presentation().folder&&spec_.icon==&kLiveFolderIcon;if(live)scene.item.monogram=rust::String();
         if (!scene.item.tile || spec_.favorite) {
           PaintSceneRecipe(canvas, scene.item, Font(0), true);
-          if (folder && spec_.icon != &kLiveFolderIcon)
-            PaintIcon(canvas, vector_icons::kFolderFilledIcon,
-                      gfx::Rect(12, (height() - 16) / 2, 16, 16), 16, scene.item.ink);
         } else if (!renaming_) {
           const auto title = Geometry().title;
           DrawSceneText(canvas,
@@ -3240,9 +3244,9 @@ class RustRowView final : public views::View {
               gfx::Canvas::TEXT_ALIGN_LEFT);
         }
         if (spec_.capture && !(close_ && close_->GetVisible())) {
-          const auto& icon = spec_.capture == 2 ? vector_icons::kVideocamIcon
-              : spec_.capture == 1 ? vector_icons::kMicIcon
-                                   : vector_icons::kScreenShareIcon;
+          const auto& icon = spec_.capture == 2 ? zitter_icons::kVideocamIcon
+              : spec_.capture == 1 ? zitter_icons::kMicIcon
+                                   : zitter_icons::kScreenShareIcon;
           PaintIcon(canvas, icon, gfx::Rect(width()-30-SidebarActionInset(), (height()-14)/2, 14, 14),
                     14, Palette(this).danger);
         }
@@ -4689,7 +4693,7 @@ class PaneBar final : public views::View {
     node_graph_=std::make_shared<SidebarNodeGraphState>();
     GetViewAccessibility().SetRole(ax::mojom::Role::kGroup);
     menu_=AddChildView(CreateSceneAction(std::move(menu),T(u"Opcje Split View"),ControlGlyph::kMore,nullptr,visible_,painted_,true,{node_graph_}));
-    close_=AddChildView(CreateSceneAction(std::move(close),T(u"Zamknij kartę w Split View"),ControlGlyph::kVector,&vector_icons::kCloseSmallIcon,visible_,painted_,true,{node_graph_}));
+    close_=AddChildView(CreateSceneAction(std::move(close),T(u"Zamknij kartę w Split View"),ControlGlyph::kVector,&zitter_icons::kCloseSmallIcon,visible_,painted_,true,{node_graph_}));
   }
   void CancelInput(){CancelActionInput(menu_);CancelActionInput(close_);}
   // A bar survives tab replacement and index reuse. Revoke pending input when
@@ -5610,8 +5614,8 @@ std::unique_ptr<views::View> WorkspaceShell::Build() {
       base::BindRepeating(&WorkspaceShell::TogglePinned,weak),T(u"Przypnij panel"),
       GlyphButton::Glyph::kSidebar,nullptr,header_visible,base::BindRepeating(&WorkspaceShell::ScheduleMetalHeader,weak),true,{chrome_node_graph_,4,{},"header.sidebar"}));
   const std::array<std::pair<const gfx::VectorIcon*, std::u16string>, 3> commands = {{
-      {&vector_icons::kArrowBackIcon, T(u"Wstecz")},
-      {&vector_icons::kArrowForwardIcon, T(u"Dalej")},
+      {&zitter_icons::kArrowBackIcon, T(u"Wstecz")},
+      {&zitter_icons::kArrowForwardIcon, T(u"Dalej")},
       {&kReloadIcon, T(u"Odśwież")}}};
   const std::array<const char*,3> command_nodes={"header.back","header.forward","header.reload"};
   for (size_t i = 0; i < commands.size(); ++i) {
@@ -5842,14 +5846,14 @@ void WorkspaceShell::Attach(views::Widget* widget, ui::AcceleratorTarget* target
   copy_url_button_ = address_row->AddChildView(CreateSceneAction(
       base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell) {
         if (shell && shell->callbacks_.run_shortcut) shell->callbacks_.run_shortcut.Run("copy_url");
-      }, weak), T(u"Kopiuj adres strony"), GlyphButton::Glyph::kVector, &vector_icons::kLinkIcon,
+      }, weak), T(u"Kopiuj adres strony"), GlyphButton::Glyph::kVector, &zitter_icons::kLinkIcon,
       base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell) { return shell && shell->metal_sidebar_visible(); }, weak),
       base::BindRepeating(&WorkspaceShell::ScheduleMetalSidebar, weak)));
   copy_url_button_->SetPreferredSize(gfx::Size(28, 28));
   // The folded password offer: its key reopens the card under the pill.
   password_key_ = address_row->AddChildView(CreateSceneAction(
       base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell) { if (shell && shell->password_reopen_) shell->password_reopen_.Run(); }, weak),
-      T(u"Zapisz hasło"), GlyphButton::Glyph::kVector, &vector_icons::kPasskeyIcon,
+      T(u"Zapisz hasło"), GlyphButton::Glyph::kVector, &zitter_icons::kPasskeyIcon,
       base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell) { return shell && shell->metal_sidebar_visible(); }, weak),
       base::BindRepeating(&WorkspaceShell::ScheduleMetalSidebar, weak)));
   password_key_->SetPreferredSize(gfx::Size(28, 28));
@@ -5858,7 +5862,7 @@ void WorkspaceShell::Attach(views::Widget* widget, ui::AcceleratorTarget* target
   // A site's pending permission request: open in `accent`, folded muted and struck through.
   permission_chip_ = address_row->AddChildView(CreateSceneAction(
       base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell) { if (shell && shell->permission_reopen_) shell->permission_reopen_.Run(); }, weak),
-      T(u"Prośba o dostęp"), GlyphButton::Glyph::kVector, &vector_icons::kNotificationsIcon,
+      T(u"Prośba o dostęp"), GlyphButton::Glyph::kVector, &zitter_icons::kNotificationsIcon,
       base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell) { return shell && shell->metal_sidebar_visible(); }, weak),
       base::BindRepeating(&WorkspaceShell::ScheduleMetalSidebar, weak)));
   permission_chip_->SetPreferredSize(gfx::Size(28, 28));
@@ -5867,7 +5871,7 @@ void WorkspaceShell::Attach(views::Widget* widget, ui::AcceleratorTarget* target
   // Design: Kamera i mikrofon — live capture shows here instead of a window.
   capture_chip_ = address_row->AddChildView(CreateSceneAction(
       base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell) { if (shell && shell->capture_open_) shell->capture_open_.Run(); }, weak),
-      T(u"Kamera i mikrofon"), GlyphButton::Glyph::kVector, &vector_icons::kVideocamIcon,
+      T(u"Kamera i mikrofon"), GlyphButton::Glyph::kVector, &zitter_icons::kVideocamIcon,
       base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell) { return shell && shell->metal_sidebar_visible(); }, weak),
       base::BindRepeating(&WorkspaceShell::ScheduleMetalSidebar, weak)));
   capture_chip_->SetPreferredSize(gfx::Size(28, 28));
@@ -6091,11 +6095,11 @@ void WorkspaceShell::Attach(views::Widget* widget, ui::AcceleratorTarget* target
   // Design: the footer ends with „+”, a menu for a new tab, folder or space.
   add_button_=footer->AddChildView(CreateSceneAction(
       base::BindRepeating(&WorkspaceShell::ShowAddMenu,weak),
-      T(u"Dodaj kartę, folder lub przestrzeń"),GlyphButton::Glyph::kVector,&vector_icons::kAdd2Icon,footer_visible,base::BindRepeating(&WorkspaceShell::ScheduleMetalSidebar,weak),true,{chrome_node_graph_,4,{},"sidebar.add"}));
+      T(u"Dodaj kartę, folder lub przestrzeń"),GlyphButton::Glyph::kVector,&zitter_icons::kAdd2Icon,footer_visible,base::BindRepeating(&WorkspaceShell::ScheduleMetalSidebar,weak),true,{chrome_node_graph_,4,{},"sidebar.add"}));
   notifications_button_ = footer->AddChildView(CreateSceneAction(
       base::BindRepeating(&WorkspaceShell::ToggleWebNotifications, weak),
       T(u"Powiadomienia"), GlyphButton::Glyph::kVector,
-      &vector_icons::kNotificationsIcon, footer_visible,
+      &zitter_icons::kNotificationsIcon, footer_visible,
       base::BindRepeating(&WorkspaceShell::ScheduleMetalSidebar, weak)));
 #if BUILDFLAG(IS_WIN)
   notifications_button_->SetVisible(!callbacks_.private_mode && notifications_menu_visible_);
@@ -6179,7 +6183,7 @@ void WorkspaceShell::Attach(views::Widget* widget, ui::AcceleratorTarget* target
   auto* profile_title=profile_header->AddChildView(std::make_unique<SceneParagraph>(profile_copy[0],3,true,kInk));
   profile_header->AddChildView(CreateSceneAction(
       base::BindRepeating(&WorkspaceShell::CloseProfiles, weak),
-      T(u"Zamknij profile"), ControlGlyph::kVector, &vector_icons::kCloseIcon, {}, {}));
+      T(u"Zamknij profile"), ControlGlyph::kVector, &zitter_icons::kCloseIcon, {}, {}));
   SetSidebarPanelLayout(profile_header,false,gfx::Insets(),8,profile_title,true);
   profiles_panel->AddChildView(std::make_unique<SceneParagraph>(profile_copy[1],-1,false,kMuted));
   // One row per profile; the rename and delete strips and the row status are
@@ -6193,7 +6197,7 @@ void WorkspaceShell::Attach(views::Widget* widget, ui::AcceleratorTarget* target
   // Icon actions keep their own size; a text action group would claim the whole
   // row and squeeze the field to nothing.
   rename_profile_=profile_rename_strip_->AddChildView(CreateSceneAction(base::BindRepeating(&WorkspaceShell::RenameSelectedProfile,weak),profile_copy[7],ControlGlyph::kVector,&views::kCheckIcon,{},{}));
-  profile_rename_strip_->AddChildView(CreateSceneAction(base::BindRepeating(&WorkspaceShell::CancelProfileRow,weak),profile_copy[8],ControlGlyph::kVector,&vector_icons::kCloseIcon,{},{}));
+  profile_rename_strip_->AddChildView(CreateSceneAction(base::BindRepeating(&WorkspaceShell::CancelProfileRow,weak),profile_copy[8],ControlGlyph::kVector,&zitter_icons::kCloseIcon,{},{}));
   SetSidebarPanelLayout(profile_rename_strip_,false,gfx::Insets::TLBR(0,50,4,4),4,profile_rename_input_->view(),true);
   profile_rename_strip_->SetVisible(false);
   profile_confirm_strip_=profile_list_->AddChildView(std::make_unique<views::View>());
@@ -6862,7 +6866,7 @@ void WorkspaceShell::ReconcileSidebarNodes(TabListCache& cache,std::string_view 
   if(cache.node_graph&&cache.pins==pins&&cache.split_tabs==split_tabs&&cache.split==split&&cache.tabs.size()==tabs.size()&&
       std::equal(cache.tabs.begin(),cache.tabs.end(),tabs.begin(),[](const auto& a,const auto& b){return a.identity==b.identity&&a.index==b.index&&a.pin_id==b.pin_id;}))return;
   if(!cache.node_graph)cache.node_graph=std::make_shared<SidebarNodeGraphState>();
-  rust::Vec<sidebar::SidebarPinInput> pin_ids;for(const auto& pin:pins){const auto title=base::UTF8ToUTF16(pin.display_title());const auto monogram=pin.folder?std::u16string():TabMonogram(pin.url,base::UTF8ToUTF16(pin.title));const auto color=pin.folder?SK_ColorTRANSPARENT:kMonogramColors[base::FastHash(pin.url.host())%kMonogramColors.size()];pin_ids.push_back({pin.id,pin.parent_id,SceneUtf16(title),SceneUtf16(monogram),color,pin.folder,pin.folder&&sidebar_tree_.Collapsed(workspace,pin.id),sidebar_tree_.Revealed(workspace,pin.id)});}
+  rust::Vec<sidebar::SidebarPinInput> pin_ids;for(const auto& pin:pins){const auto title=base::UTF8ToUTF16(pin.display_title());const auto monogram=pin.folder?std::u16string():TabMonogram(pin.url,base::UTF8ToUTF16(pin.title));const auto color=pin.folder?FolderColor(pin.id):kMonogramColors[base::FastHash(pin.url.host())%kMonogramColors.size()];pin_ids.push_back({pin.id,pin.parent_id,SceneUtf16(title),SceneUtf16(monogram),color,pin.folder,pin.folder&&sidebar_tree_.Collapsed(workspace,pin.id),sidebar_tree_.Revealed(workspace,pin.id)});}
   // Only workspace pins trade their pin row for an open tab row. Profile
   // favorites remain clickable in the grid and never anchor a split there.
   std::set<std::string_view> favorites;
@@ -7576,7 +7580,7 @@ void WorkspaceShell::UpdateMetalPalette() {
     items.push_back(PaletteRowItem(row,spec,rect,clip,RowHovered(row),row->HasFocus()));
     const auto p=Palette(row);const auto body=PaletteRowBody(spec,rect);
     sidebar::Item icon{};icon.kind=13;icon.x=body.x();icon.y=body.y();icon.width=body.width();icon.height=body.height();icon.clip={clip.x(),clip.y(),clip.width(),clip.height()};icon.ink=spec.highlighted?p.accent_ink:p.ink_muted;
-    icon.glyph=spec.assistant_icon?3:spec.icon==&kSettingsGearIcon?2:spec.icon==&vector_icons::kArrowForwardIcon?1:0;items.push_back(std::move(icon));
+    icon.glyph=spec.assistant_icon?3:spec.icon==&kSettingsGearIcon?2:spec.icon==&zitter_icons::kArrowForwardIcon?1:0;items.push_back(std::move(icon));
   }
   if(scroller.visible){auto rect=scroller.thumb;rect.Offset(-bounds.x(),-bounds.y());auto clip=scroller.bounds;clip.Offset(-bounds.x(),-bounds.y());sidebar::Item thumb{};thumb.kind=6;thumb.x=rect.x();thumb.y=rect.y();thumb.width=rect.width();thumb.height=rect.height();thumb.fill=scroller.color;thumb.clip={float(clip.x()),float(clip.y()),float(clip.width()),float(clip.height())};items.push_back(std::move(thumb));}
   metal_palette_->Update(address_widget_->GetNativeWindow(),bounds,items,Tone(palette_root_,kCard));
@@ -7689,7 +7693,7 @@ void WorkspaceShell::UpdateMetalSidebar() {
       item.monogram = base::UTF16ToUTF8(spec.icon ? u"📁" : spec.monogram);
       item.ink = Tone(row, kInk); item.fill = fill;
       if (spec.icon == &kLiveFolderIcon) SetLiveFolderSceneIcon(item);
-      item.badge = spec.icon ? SK_ColorTRANSPARENT : spec.monogram_color;
+      item.badge = spec.icon && spec.icon != &zitter_icons::kFolderFilledIcon ? SK_ColorTRANSPARENT : spec.monogram_color;
       item.active = spec.active; item.hovered = hovered; item.tile = spec.tile;
       item.close = RowHasClose(row); item.close_visible = RowCloseVisible(row);
       item.focused = row->HasFocus(); item.font_size = Font(0).GetFontSize();
@@ -8098,6 +8102,8 @@ std::vector<sidebar::Item> WorkspaceShell::CaptureWorkspaceScene(
         item.title_width = 26;
       if (PinFolderIcon(pin) == &kLiveFolderIcon)
         SetLiveFolderSceneIcon(item);
+      else if (pin.folder)
+        item.badge = FolderColor(pin.id);
       row(std::move(item), entry.depth);
     }
     if (pin.folder && !entry.collapsed) groups.push_back(entry.depth);
@@ -8366,7 +8372,7 @@ void WorkspaceShell::AppendPinnedItems(views::View* root, const std::vector<Pinn
         if(shell)shell->HandleSidebarDrop(std::move(workspace),{},std::move(id),point);
       },weak_factory_.GetWeakPtr(),workspace,pin->id);
       spec.drag=base::BindRepeating(&WorkspaceShell::HandleSidebarDrag,weak_factory_.GetWeakPtr());
-      if(!cache.node_graph){spec.monogram=TabMonogram(pin->url,base::UTF8ToUTF16(pin->title));spec.monogram_color=kMonogramColors[base::FastHash(pin->url.host())%kMonogramColors.size()];}
+      if(!cache.node_graph){spec.monogram=TabMonogram(pin->url,base::UTF8ToUTF16(pin->title));spec.monogram_color=pin->folder?FolderColor(pin->id):kMonogramColors[base::FastHash(pin->url.host())%kMonogramColors.size()];}
     }
     views::View* row = nullptr;
     views::View* button = nullptr;
@@ -8636,7 +8642,7 @@ constexpr char kDraftWorkspace[] = "\x01draft";
 // Its 16 px line icons (Iconography): a tab, a folder and a space, each with „+”.
 using enum gfx::CommandType;
 constexpr gfx::PathElement kAddTabPath[]={CANVAS_DIMENSIONS,16,STROKE,1.6f,ROUND_RECT,2.5f,3,11,10,2.5f,MOVE_TO,8,6,V_LINE_TO,10,MOVE_TO,6,8,H_LINE_TO,10};
-constexpr gfx::PathElement kAddFolderPath[]={CANVAS_DIMENSIONS,16,STROKE,1.6f,MOVE_TO,2.5f,4,H_LINE_TO,6.5f,LINE_TO,8,5.5f,H_LINE_TO,13.5f,V_LINE_TO,12.5f,H_LINE_TO,2.5f,CLOSE};
+constexpr gfx::PathElement kAddFolderPath[]={CANVAS_DIMENSIONS,16,STROKE,1.6f,MOVE_TO,2.5f,4.5f,ARC_TO,1,1,0,0,1,3.5f,3.5f,H_LINE_TO,6.2f,LINE_TO,7.6f,5,H_LINE_TO,12.5f,ARC_TO,1,1,0,0,1,13.5f,6,V_LINE_TO,11.5f,ARC_TO,1,1,0,0,1,12.5f,12.5f,H_LINE_TO,3.5f,ARC_TO,1,1,0,0,1,2.5f,11.5f,CLOSE,MOVE_TO,8,7,V_LINE_TO,11,MOVE_TO,6,9,H_LINE_TO,10};
 constexpr gfx::PathElement kAddSpacePath[]={CANVAS_DIMENSIONS,16,STROKE,1.6f,CIRCLE,8,8,5.5f,MOVE_TO,8,5.5f,V_LINE_TO,10.5f,MOVE_TO,5.5f,8,H_LINE_TO,10.5f};
 constexpr gfx::VectorIconRep kAddTabRep[]={{kAddTabPath}};
 constexpr gfx::VectorIconRep kAddFolderRep[]={{kAddFolderPath}};
@@ -8846,7 +8852,7 @@ void WorkspaceShell::BuildLinkMenu(GURL url, std::string source_workspace,
     link_menu_->AddItem(kPageNavigation, {});
     if (page->copy_selection) {
       link_menu_->AddItemWithIcon(kCopySelection, T(u"Kopiuj"),
-                                  MenuIcon(vector_icons::kContentCopyIcon));
+                                  MenuIcon(zitter_icons::kContentCopyIcon));
       page_menu_actions_.emplace(kCopySelection, page->copy_selection);
 #if BUILDFLAG(IS_MAC)
       constexpr int modifier = ui::EF_COMMAND_DOWN;
@@ -8858,7 +8864,7 @@ void WorkspaceShell::BuildLinkMenu(GURL url, std::string source_workspace,
     }
     if (context_url_.is_empty() && CleanUrlForCopy(page_menu_url_)) {
       link_menu_->AddItemWithIcon(kCopyCleanPageAddress, T(u"Kopiuj bez trackerów"),
-                                  MenuIcon(vector_icons::kLinkIcon));
+                                  MenuIcon(zitter_icons::kLinkIcon));
     }
   }
   const bool image = page_menu_copy_image_ || page_menu_image_url_.is_valid();
@@ -8870,10 +8876,10 @@ void WorkspaceShell::BuildLinkMenu(GURL url, std::string source_workspace,
                                   MenuIcon(kMenuNewTabIcon));
     if (page_menu_copy_image_)
       link_menu_->AddItemWithIcon(kCopyImage, T(u"Kopiuj obraz"),
-                                  MenuIcon(vector_icons::kContentCopyIcon));
+                                  MenuIcon(zitter_icons::kContentCopyIcon));
     if (page_menu_image_url_.is_valid())
       link_menu_->AddItemWithIcon(kCopyImageAddress, T(u"Kopiuj adres obrazu"),
-                                  MenuIcon(vector_icons::kLinkIcon));
+                                  MenuIcon(zitter_icons::kLinkIcon));
   }
   if (!context_url_.SchemeIsHTTPOrHTTPS()) return;
   if (page) {
@@ -8899,7 +8905,7 @@ void WorkspaceShell::BuildLinkMenu(GURL url, std::string source_workspace,
               image ? T(u"Otwórz link w nowej karcie") : label,
               MenuIcon(kMenuNewTabIcon));
         else if (entry.command == kLinkSplit)
-          link_menu_->AddItemWithIcon(entry.command, label, MenuIcon(vector_icons::kOpenInNewFlippableIcon));
+          link_menu_->AddItemWithIcon(entry.command, label, MenuIcon(zitter_icons::kOpenInNewFlippableIcon));
         else
           link_menu_->AddItem(entry.command, label);
         break;
@@ -8907,13 +8913,13 @@ void WorkspaceShell::BuildLinkMenu(GURL url, std::string source_workspace,
   }
   if (page_menu_save_link_)
     link_menu_->AddItemWithIcon(kSaveLink, T(u"Zapisz link jako…"),
-                                MenuIcon(vector_icons::kDownloadIcon));
+                                MenuIcon(zitter_icons::kDownloadIcon));
   if (page)
     link_menu_->AddItemWithIcon(kCopyLinkAddress, T(u"Kopiuj adres linku"),
-                                MenuIcon(vector_icons::kLinkIcon));
+                                MenuIcon(zitter_icons::kLinkIcon));
   if (CleanUrlForCopy(context_url_)) {
     link_menu_->AddItemWithIcon(kCopyCleanLinkAddress, T(u"Kopiuj bez trackerów"),
-                                MenuIcon(vector_icons::kLinkIcon));
+                                MenuIcon(zitter_icons::kLinkIcon));
   }
 }
 
@@ -8931,7 +8937,7 @@ void WorkspaceShell::ShowLinkMenu(GURL url, std::string source_workspace,
   if (from_address && callbacks_.site_panel) {
     link_menu_->AddSeparator(ui::NORMAL_SEPARATOR);
     link_menu_->AddItemWithIcon(kAllSiteSettings, T(u"Wszystkie ustawienia witryny"),
-                               MenuIcon(vector_icons::kTuneIcon));
+                               MenuIcon(zitter_icons::kTuneIcon));
   }
   inspect_element_ = std::move(inspect);
   const bool editing = navigation && !navigation->editing_items.empty();
@@ -8975,7 +8981,7 @@ void WorkspaceShell::ShowLinkMenu(GURL url, std::string source_workspace,
     if (link_menu_->GetItemCount())
       link_menu_->AddSeparator(ui::NORMAL_SEPARATOR);
     if (inspect_element_)
-      link_menu_->AddItemWithIcon(19010, T(u"Zbadaj element"), MenuIcon(vector_icons::kCodeIcon));
+      link_menu_->AddItemWithIcon(19010, T(u"Zbadaj element"), MenuIcon(zitter_icons::kCodeIcon));
     if (source)
       link_menu_->AddItemWithIcon(kViewSource, T(u"Pokaż źródło strony"), MenuIcon(kMenuSourceIcon));
   }
@@ -9016,15 +9022,15 @@ void WorkspaceShell::ShowLinkMenu(GURL url, std::string source_workspace,
       button->SetEnabled(enabled);
       layout->SetFlexForView(button, 1);
     };
-    add_button(PageCommand::kBack, vector_icons::kArrowBackIcon, T(u"Wstecz"), navigation->can_go_back);
-    add_button(PageCommand::kForward, vector_icons::kArrowForwardIcon, T(u"Dalej"), navigation->can_go_forward);
+    add_button(PageCommand::kBack, zitter_icons::kArrowBackIcon, T(u"Wstecz"), navigation->can_go_back);
+    add_button(PageCommand::kForward, zitter_icons::kArrowForwardIcon, T(u"Dalej"), navigation->can_go_forward);
     add_button(PageCommand::kReload, kReloadIcon, T(u"Odśwież"), navigation->can_reload);
     auto* copy = bar->AddChildView(std::make_unique<PageMenuNavigationButton>(
         base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell) {
           if (!shell) return;
           shell->ExecuteCommand(kCopyPageAddress, 0);
           shell->link_menu_runner_->Cancel();
-        }, weak_factory_.GetWeakPtr()), vector_icons::kLinkIcon, T(u"Kopiuj adres strony")));
+        }, weak_factory_.GetWeakPtr()), zitter_icons::kLinkIcon, T(u"Kopiuj adres strony")));
     copy->SetEnabled(IsWorkspaceTabUrl(page_menu_url_));
     layout->SetFlexForView(copy, 1);
   }
@@ -9717,25 +9723,25 @@ void WorkspaceShell::BuildTabMenu(std::optional<size_t> target_tab,std::string t
       workspace_menu_->AddSeparator(ui::NORMAL_SEPARATOR);
     }
     workspace_menu_->AddItemWithIcon(kCopyTabAddress, T(u"Kopiuj adres karty"),
-                                     MenuIcon(vector_icons::kLinkIcon));
+                                     MenuIcon(zitter_icons::kLinkIcon));
     if (context_tab_ && *context_tab_ == state_.active_tab && url.SchemeIsHTTPOrHTTPS() &&
         callbacks_.site_panel) {
       workspace_menu_->AddItemWithIcon(kAllSiteSettings, T(u"Wszystkie ustawienia witryny"),
-                                       MenuIcon(vector_icons::kTuneIcon));
+                                       MenuIcon(zitter_icons::kTuneIcon));
     }
     if (target.valid && callbacks_.tab_menu_url &&
         CleanUrlForCopy(callbacks_.tab_menu_url.Run(target.tab, target.pin))) {
       workspace_menu_->AddItemWithIcon(kCopyCleanTabAddress, T(u"Kopiuj bez trackerów"),
-                                       MenuIcon(vector_icons::kLinkIcon));
+                                       MenuIcon(zitter_icons::kLinkIcon));
     }
     workspace_menu_->AddItemWithIcon(kDuplicateTab, T(u"Duplikuj kartę"),
-                                     MenuIcon(vector_icons::kContentCopyIcon));
+                                     MenuIcon(zitter_icons::kContentCopyIcon));
     if (target.valid && target.tab && callbacks_.tab_muted && callbacks_.set_tab_muted) {
       const bool muted = callbacks_.tab_muted.Run(*target.tab);
       workspace_menu_->AddItemWithIcon(
           muted ? kUnmuteTab : kMuteTab,
           muted ? T(u"Włącz dźwięk karty") : T(u"Wycisz kartę"),
-          MenuIcon(vector_icons::kVolumeUpIcon));
+          MenuIcon(zitter_icons::kVolumeUpIcon));
     }
     const auto pin = std::ranges::find(state_.pins, ContextPinId(), &PinnedItem::id);
     const bool profile_favorite = pin != state_.pins.end() && pin->profile_pin;
@@ -9748,7 +9754,7 @@ void WorkspaceShell::BuildTabMenu(std::optional<size_t> target_tab,std::string t
                                        MenuIcon(kMenuPinTabIcon));
     workspace_menu_->AddItemWithIcon(profile_favorite ? kUnpinTab : kPinProfileTab,
         profile_favorite ? T(u"Odepnij z ulubionych profilu") : T(u"Przypnij do profilu"),
-        MenuIcon(vector_icons::kStarOldIcon));
+        MenuIcon(zitter_icons::kStarOldIcon));
     move_tab_menu_ = std::make_unique<DesignMenuModel>(this);
     move_tab_workspaces_.clear();
     for (const auto& space : state_.workspaces) {
@@ -9759,7 +9765,7 @@ void WorkspaceShell::BuildTabMenu(std::optional<size_t> target_tab,std::string t
     if (!move_tab_workspaces_.empty()) {
       workspace_menu_->AddSubMenu(kMoveTabSubmenu, T(u"Przenieś do przestrzeni"), move_tab_menu_.get());
       workspace_menu_->SetIcon(workspace_menu_->GetItemCount() - 1,
-                               MenuIcon(vector_icons::kFolderOpenIcon));
+                               MenuIcon(zitter_icons::kFolderOpenIcon));
     }
     workspace_menu_->AddSeparator(ui::NORMAL_SEPARATOR);
     if(metal_sidebar_) {
@@ -9769,7 +9775,7 @@ void WorkspaceShell::BuildTabMenu(std::optional<size_t> target_tab,std::string t
         if (entry.command == 0) workspace_menu_->AddSeparator(ui::NORMAL_SEPARATOR);
         else if (entry.command == kCloseTab)
           workspace_menu_->AddItemWithIcon(kCloseTab, T(u"Zamknij kartę"),
-              MenuIcon(vector_icons::kCloseSmallIcon, ui::kColorAlertHighSeverity));
+              MenuIcon(zitter_icons::kCloseSmallIcon, ui::kColorAlertHighSeverity));
         else workspace_menu_->AddItem(entry.command, base::UTF8ToUTF16(std::string(entry.label)));
       }
       return;
@@ -9806,7 +9812,7 @@ void WorkspaceShell::BuildTabMenu(std::optional<size_t> target_tab,std::string t
     if (context_tab_) {
       workspace_menu_->AddSeparator(ui::NORMAL_SEPARATOR);
       workspace_menu_->AddItemWithIcon(kCloseTab, T(u"Zamknij kartę"),
-          MenuIcon(vector_icons::kCloseSmallIcon, ui::kColorAlertHighSeverity));
+          MenuIcon(zitter_icons::kCloseSmallIcon, ui::kColorAlertHighSeverity));
       if (paired)
         workspace_menu_->AddItem(kCloseSplitTabs, T(u"Zamknij wszystkie karty w splicie"));
     }
@@ -10990,9 +10996,9 @@ void WorkspaceShell::RebuildSuggestions() {
     spec.scene_visible=base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell){return shell&&shell->metal_palette_visible();},weak_factory_.GetWeakPtr());
     spec.assistant_icon = item.command_id=="assistant"||item.command_id=="assistant_settings";
     spec.icon = !item.command_id.empty() ? &kSettingsGearIcon
-              : (item.tab || item.workspace_only || !item.pin_id.empty()) ? &vector_icons::kArrowForwardIcon
-              : item.title == T(u"Otwórz") ? &vector_icons::kArrowForwardIcon
-                                        : &vector_icons::kSearchIcon;
+              : (item.tab || item.workspace_only || !item.pin_id.empty()) ? &zitter_icons::kArrowForwardIcon
+              : item.title == T(u"Otwórz") ? &zitter_icons::kArrowForwardIcon
+                                        : &zitter_icons::kSearchIcon;
     suggestion_list_->AddChildView(CreateSceneRow(
         base::BindRepeating(&WorkspaceShell::RunSuggestion,weak_factory_.GetWeakPtr(),i),std::move(spec),base::BindRepeating(&WorkspaceShell::ScheduleMetalPalette,weak_factory_.GetWeakPtr()),base::BindRepeating(&WorkspaceShell::WatchSceneRowInput,weak_factory_.GetWeakPtr()),{}));
   }
@@ -11988,7 +11994,7 @@ void WorkspaceShell::RefreshSpellingPreferences() {
             shell->RefreshSpellingPreferences();
           }, weak, dictionary, profile));
         }, weak, dictionary, spelling_profile_), TF(u"Usuń słownik: {}", {dictionary.name}),
-        ControlGlyph::kVector, &vector_icons::kCloseSmallIcon, {}, {});
+        ControlGlyph::kVector, &zitter_icons::kCloseSmallIcon, {}, {});
     remove->SetPreferredSize(gfx::Size(32, 32));
     item->AddChildView(std::move(remove));
   }
@@ -14425,7 +14431,7 @@ void WorkspaceShell::SetCaptureIndicator(bool active, bool camera, bool micropho
   if (!capture_chip_) return;
   if (active) {
     if (auto* action = views::AsViewClass<RustActionView>(capture_chip_.get()))
-      action->SetIcon(camera ? &vector_icons::kVideocamIcon : microphone ? &vector_icons::kMicIcon : &vector_icons::kScreenShareIcon);
+      action->SetIcon(camera ? &zitter_icons::kVideocamIcon : microphone ? &zitter_icons::kMicIcon : &zitter_icons::kScreenShareIcon);
     const auto what = camera && microphone ? T(u"Kamera i mikrofon w użyciu") : camera ? T(u"Kamera w użyciu")
         : microphone ? T(u"Mikrofon w użyciu") : T(u"Udostępniasz ekran");
     const auto tip = what + u" · " + site;
@@ -14445,8 +14451,8 @@ void WorkspaceShell::SetPermissionOffer(bool pending,bool folded,int kind,std::u
       u"Ta strona chce użyć kamery.",u"Ta strona chce użyć mikrofonu.",u"Ta strona chce użyć kamery i mikrofonu.",
       u"Ta strona chciała łączyć się z urządzeniami w Twojej sieci.",u"Ta strona chciała czytać schowek.",u"Ta strona chciała pobrać wiele plików.",u"Ta strona chciała sterować urządzeniami MIDI."};
   kind=std::clamp(kind,0,9);
-  const std::array<std::array<const gfx::VectorIcon*,10>,2> icons={{{&vector_icons::kTuneIcon,&vector_icons::kNotificationsIcon,&vector_icons::kLocationOnIcon,&vector_icons::kVideocamIcon,&vector_icons::kMicIcon,&vector_icons::kVideocamIcon,&vector_icons::kRouterIcon,&vector_icons::kContentPasteIcon,&vector_icons::kDownloadIcon,&vector_icons::kPianoIcon},
-      {&vector_icons::kTuneIcon,&vector_icons::kNotificationsOffIcon,&vector_icons::kLocationOffIcon,&vector_icons::kVideocamOffIcon,&vector_icons::kMicOffIcon,&vector_icons::kVideocamOffIcon,&vector_icons::kRouterOffIcon,&vector_icons::kContentPasteOffIcon,&vector_icons::kFileDownloadOffIcon,&vector_icons::kPianoOffIcon}}};
+  const std::array<std::array<const gfx::VectorIcon*,10>,2> icons={{{&zitter_icons::kTuneIcon,&zitter_icons::kNotificationsIcon,&zitter_icons::kLocationOnIcon,&zitter_icons::kVideocamIcon,&zitter_icons::kMicIcon,&zitter_icons::kVideocamIcon,&zitter_icons::kRouterIcon,&zitter_icons::kContentPasteIcon,&zitter_icons::kDownloadIcon,&zitter_icons::kPianoIcon},
+      {&zitter_icons::kTuneIcon,&zitter_icons::kNotificationsOffIcon,&zitter_icons::kLocationOffIcon,&zitter_icons::kVideocamOffIcon,&zitter_icons::kMicOffIcon,&zitter_icons::kVideocamOffIcon,&zitter_icons::kRouterOffIcon,&zitter_icons::kContentPasteOffIcon,&zitter_icons::kFileDownloadOffIcon,&zitter_icons::kPianoOffIcon}}};
   if(auto* action=views::AsViewClass<RustActionView>(permission_chip_.get()))action->SetIcon(icons[folded?1:0][static_cast<size_t>(kind)]);
   // Design R3: an ignored request stays blocked until the person says otherwise.
   const auto tip=folded?T(kWishes[static_cast<size_t>(kind)])+u" "+T(u"Zablokowane po cichu — kliknij, żeby zmienić."):TF(u"Prośba o dostęp: {}",{site});
@@ -14469,43 +14475,43 @@ struct SitePermissionLook { std::string_view key; RAW_PTR_EXCLUSION const char16
 // name for still shows (by Chromium's name), so it can always be changed back.
 const SitePermissionLook* SiteLook(const std::string& key){
   static const base::NoDestructor<std::vector<SitePermissionLook>> looks({
-      {"notifications",u"Powiadomienia",&vector_icons::kNotificationsIcon},
-      {"geolocation",u"Lokalizacja",&vector_icons::kLocationOnIcon},
-      {"media-stream-camera",u"Kamera",&vector_icons::kVideocamIcon},
-      {"media-stream-mic",u"Mikrofon",&vector_icons::kMicIcon},
-      {"camera-pan-tilt-zoom",u"Sterowanie kamerą",&vector_icons::kVideocamIcon},
-      {"sound",u"Dźwięk",&vector_icons::kVolumeUpIcon},
-      {"autoplay",u"Autoodtwarzanie",&vector_icons::kVolumeUpIcon},
-      {"popups",u"Wyskakujące okna",&vector_icons::kOpenInNewFlippableIcon},
-      {"javascript",u"JavaScript",&vector_icons::kCodeIcon},
-      {"images",u"Obrazy",&vector_icons::kPhotoIcon},
-      {"clipboard",u"Schowek",&vector_icons::kContentPasteIcon},
-      {"automatic-downloads",u"Pobieranie wielu plików",&vector_icons::kDownloadIcon},
-      {"local-network-access",u"Sieć lokalna",&vector_icons::kRouterIcon},
-      {"local-network",u"Sieć lokalna",&vector_icons::kRouterIcon},
-      {"loopback-network",u"Usługi na tym komputerze",&vector_icons::kRouterIcon},
-      {"midi-sysex",u"Urządzenia MIDI",&vector_icons::kPianoIcon},
-      {"usb-guard",u"Urządzenia USB",&vector_icons::kUsbIcon},
-      {"serial-guard",u"Porty szeregowe",&vector_icons::kDevicesIcon},
-      {"hid-guard",u"Urządzenia HID",&vector_icons::kDevicesIcon},
-      {"bluetooth-guard",u"Urządzenia Bluetooth",&vector_icons::kBluetoothIcon},
-      {"bluetooth-scanning",u"Wyszukiwanie Bluetooth",&vector_icons::kBluetoothIcon},
-      {"nfc-devices",u"Urządzenia NFC",&vector_icons::kDevicesIcon},
-      {"sensors",u"Czujniki ruchu",&vector_icons::kSensorsIcon},
-      {"window-placement",u"Zarządzanie oknami",&vector_icons::kDesktopWindowsIcon},
-      {"local-fonts",u"Czcionki na komputerze",&vector_icons::kFontDownloadIcon},
-      {"idle-detection",u"Wykrywanie bezczynności",&vector_icons::kDevicesIcon},
-      {"protocol-handler",u"Otwieranie linków",&vector_icons::kOpenInNewFlippableIcon},
-      {"storage-access",u"Dostęp do danych w ramkach",&vector_icons::kDatabaseIcon},
-      {"background-sync",u"Synchronizacja w tle",&vector_icons::kDatabaseIcon},
-      {"vr",u"Wirtualna rzeczywistość",&vector_icons::kDevicesIcon},
-      {"ar",u"Rozszerzona rzeczywistość",&vector_icons::kDevicesIcon},
-      {"keyboard-lock",u"Przejmowanie klawiatury",&vector_icons::kDevicesIcon},
-      {"pointer-lock",u"Przejmowanie kursora",&vector_icons::kDevicesIcon},
-      {"automatic-fullscreen",u"Pełny ekran bez pytania",&vector_icons::kDesktopWindowsIcon},
-      {"auto-picture-in-picture",u"Automatyczny obraz w obrazie",&vector_icons::kPictureInPictureAltIcon},
-      {"web-printing",u"Drukowanie",&vector_icons::kDevicesIcon},
-      {"payment-handler",u"Obsługa płatności",&vector_icons::kDevicesIcon},
+      {"notifications",u"Powiadomienia",&zitter_icons::kNotificationsIcon},
+      {"geolocation",u"Lokalizacja",&zitter_icons::kLocationOnIcon},
+      {"media-stream-camera",u"Kamera",&zitter_icons::kVideocamIcon},
+      {"media-stream-mic",u"Mikrofon",&zitter_icons::kMicIcon},
+      {"camera-pan-tilt-zoom",u"Sterowanie kamerą",&zitter_icons::kVideocamIcon},
+      {"sound",u"Dźwięk",&zitter_icons::kVolumeUpIcon},
+      {"autoplay",u"Autoodtwarzanie",&zitter_icons::kVolumeUpIcon},
+      {"popups",u"Wyskakujące okna",&zitter_icons::kOpenInNewFlippableIcon},
+      {"javascript",u"JavaScript",&zitter_icons::kCodeIcon},
+      {"images",u"Obrazy",&zitter_icons::kPhotoIcon},
+      {"clipboard",u"Schowek",&zitter_icons::kContentPasteIcon},
+      {"automatic-downloads",u"Pobieranie wielu plików",&zitter_icons::kDownloadIcon},
+      {"local-network-access",u"Sieć lokalna",&zitter_icons::kRouterIcon},
+      {"local-network",u"Sieć lokalna",&zitter_icons::kRouterIcon},
+      {"loopback-network",u"Usługi na tym komputerze",&zitter_icons::kRouterIcon},
+      {"midi-sysex",u"Urządzenia MIDI",&zitter_icons::kPianoIcon},
+      {"usb-guard",u"Urządzenia USB",&zitter_icons::kUsbIcon},
+      {"serial-guard",u"Porty szeregowe",&zitter_icons::kDevicesIcon},
+      {"hid-guard",u"Urządzenia HID",&zitter_icons::kDevicesIcon},
+      {"bluetooth-guard",u"Urządzenia Bluetooth",&zitter_icons::kBluetoothIcon},
+      {"bluetooth-scanning",u"Wyszukiwanie Bluetooth",&zitter_icons::kBluetoothIcon},
+      {"nfc-devices",u"Urządzenia NFC",&zitter_icons::kDevicesIcon},
+      {"sensors",u"Czujniki ruchu",&zitter_icons::kSensorsIcon},
+      {"window-placement",u"Zarządzanie oknami",&zitter_icons::kDesktopWindowsIcon},
+      {"local-fonts",u"Czcionki na komputerze",&zitter_icons::kFontDownloadIcon},
+      {"idle-detection",u"Wykrywanie bezczynności",&zitter_icons::kDevicesIcon},
+      {"protocol-handler",u"Otwieranie linków",&zitter_icons::kOpenInNewFlippableIcon},
+      {"storage-access",u"Dostęp do danych w ramkach",&zitter_icons::kDatabaseIcon},
+      {"background-sync",u"Synchronizacja w tle",&zitter_icons::kDatabaseIcon},
+      {"vr",u"Wirtualna rzeczywistość",&zitter_icons::kDevicesIcon},
+      {"ar",u"Rozszerzona rzeczywistość",&zitter_icons::kDevicesIcon},
+      {"keyboard-lock",u"Przejmowanie klawiatury",&zitter_icons::kDevicesIcon},
+      {"pointer-lock",u"Przejmowanie kursora",&zitter_icons::kDevicesIcon},
+      {"automatic-fullscreen",u"Pełny ekran bez pytania",&zitter_icons::kDesktopWindowsIcon},
+      {"auto-picture-in-picture",u"Automatyczny obraz w obrazie",&zitter_icons::kPictureInPictureAltIcon},
+      {"web-printing",u"Drukowanie",&zitter_icons::kDevicesIcon},
+      {"payment-handler",u"Obsługa płatności",&zitter_icons::kDevicesIcon},
   });
   for(const auto& look:*looks)if(look.key==key)return &look;
   return nullptr;
@@ -14515,7 +14521,7 @@ const SitePermissionLook* SiteLook(const std::string& key){
 // Both are grants the person can only revoke.
 bool IsRevocableSiteGrant(const std::string& key){return key.starts_with("protocol:")||key.starts_with("handler:");}
 std::u16string SitePermissionName(const std::string& key){if(key.starts_with("protocol:"))return TF(u"Otwieranie aplikacji ({})",{base::UTF8ToUTF16(key.substr(9))+u":"});if(key.starts_with("handler:"))return TF(u"Otwieranie linków ({})",{base::UTF8ToUTF16(key.substr(8))+u":"});const auto* look=SiteLook(key);return look?T(look->name):base::UTF8ToUTF16(key);}
-const gfx::VectorIcon& SitePermissionIcon(const std::string& key){const auto* look=SiteLook(key.starts_with("handler:")?std::string("protocol-handler"):key);return look?*look->icon:vector_icons::kTuneIcon;}
+const gfx::VectorIcon& SitePermissionIcon(const std::string& key){const auto* look=SiteLook(key.starts_with("handler:")?std::string("protocol-handler"):key);return look?*look->icon:zitter_icons::kTuneIcon;}
 // 1 wizyta, 2–4 wizyty, 5 wizyt (12–14 wizyt).
 std::u16string VisitsText(int count){
   const int tens=count%100,ones=count%10;
@@ -14890,12 +14896,12 @@ void WorkspaceShell::BuildSitePage(){
       site_body_->AddChildView(std::make_unique<SceneHairline>());
       site_body_->AddChildView(std::make_unique<SiteRowButton>(
           base::BindRepeating(&WorkspaceShell::SwitchSiteSettings, weak, true),
-          &vector_icons::kTuneIcon, T(u"Wszystkie ustawienia witryny"),
+          &zitter_icons::kTuneIcon, T(u"Wszystkie ustawienia witryny"),
           std::u16string(), SiteRowButton::Tone::kMuted, 1));
     } else if (site_handlers_.measure || site_handlers_.clear) {
       site_body_->AddChildView(std::make_unique<SceneHairline>());
       site_data_row_=site_body_->AddChildView(std::make_unique<SiteRowButton>(base::BindRepeating(&WorkspaceShell::ShowSiteData,weak,true),
-          &vector_icons::kDatabaseIcon,T(u"Dane witryny"),DataSummary(facts),SiteRowButton::Tone::kMono,1));
+          &zitter_icons::kDatabaseIcon,T(u"Dane witryny"),DataSummary(facts),SiteRowButton::Tone::kMono,1));
     }
   }else{
     // Design C: the data, kind by kind, each cookie by name.
@@ -15324,7 +15330,7 @@ class NoticeEmpty final : public views::View {
     const auto p=Palette(this);const int cx=width()/2;
     FillRound(canvas,gfx::Rect(cx-22,16,44,44),22,p.accent_soft);
     // The vector icon carries its own margin: 24 px draws an 18 px bell.
-    DrawSiteIcon(canvas,vector_icons::kNotificationsIcon,cx-12,26,24,p.accent_ink);
+    DrawSiteIcon(canvas,zitter_icons::kNotificationsIcon,cx-12,26,24,p.accent_ink);
     DrawSiteText(canvas,T(u"Cisza."),DesignFont(1,34,400,true),p.ink,gfx::Rect(0,68,width(),40),gfx::Canvas::TEXT_ALIGN_CENTER);
   }
 };
@@ -18159,7 +18165,7 @@ class WelcomeImportAction final : public views::Button {
     const auto accent = GetEnabled() ? p.accent_ink : p.ink_muted;
     if (!title_.empty()) {
       if (glyph_ == Glyph::kPassword) {
-        DrawSiteIcon(canvas, vector_icons::kPasswordManagerIcon, 13, center_y - 11, 22, accent);
+        DrawSiteIcon(canvas, zitter_icons::kPasswordManagerIcon, 13, center_y - 11, 22, accent);
       } else if (!icon_.isNull()) {
         canvas->DrawImageInt(icon_, 0, 0, icon_.width(), icon_.height(),
                              12, center_y - 13, 26, 26, true);
@@ -18185,10 +18191,10 @@ class WelcomeImportAction final : public views::Button {
         DrawChevron(canvas, gfx::PointF(end, center_y), 1, p.ink_muted);
         break;
       case Glyph::kExpand:
-        DrawSiteIcon(canvas, vector_icons::kKeyboardArrowDownIcon, end - 9, center_y - 9, 18, p.ink);
+        DrawSiteIcon(canvas, zitter_icons::kKeyboardArrowDownIcon, end - 9, center_y - 9, 18, p.ink);
         break;
       case Glyph::kCollapse:
-        DrawSiteIcon(canvas, vector_icons::kKeyboardArrowUpIcon, end - 9, center_y - 9, 18, p.ink);
+        DrawSiteIcon(canvas, zitter_icons::kKeyboardArrowUpIcon, end - 9, center_y - 9, 18, p.ink);
         break;
       case Glyph::kNone:
         break;
@@ -20513,7 +20519,7 @@ void WorkspaceShell::RebuildProfileRows(){
     auto* line=profile_list_->AddChildView(std::make_unique<views::View>());
     RowRecipe::Spec spec;spec.title=text(r.name);spec.detail=text(r.detail);spec.monogram=text(r.initial);spec.monogram_color=ProfileAvatarColor(id);spec.stacked=true;spec.height=48;
     auto* row=line->AddChildView(CreateSceneRow(base::BindRepeating(&WorkspaceShell::SelectManagedProfile,weak,id),std::move(spec),{},{}));
-    line->AddChildView(CreateSceneAction(base::BindRepeating(&WorkspaceShell::StartProfileRename,weak,id),text(r.rename_ax),ControlGlyph::kVector,&vector_icons::kEditIcon,{},{}));
+    line->AddChildView(CreateSceneAction(base::BindRepeating(&WorkspaceShell::StartProfileRename,weak,id),text(r.rename_ax),ControlGlyph::kVector,&zitter_icons::kEditIcon,{},{}));
     line->AddChildView(CreateSceneAction(base::BindRepeating(&WorkspaceShell::RequestProfileDelete,weak,id),text(r.remove_ax),ControlGlyph::kVector,&views::kDeleteIcon,{},{}));
     SetSidebarPanelLayout(line,false,gfx::Insets(),2,row,true);
     profile_rows_.push_back(line);profile_row_ids_.push_back(id);

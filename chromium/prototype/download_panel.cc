@@ -24,6 +24,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "components/vector_icons/vector_icons.h"
+#include "chromium/prototype/zitter_icons.h"
 #include "base/task/single_thread_task_runner.h"
 #include "content/public/browser/browser_context.h"
 #include "net/base/filename_util.h"
@@ -232,8 +233,8 @@ void DownloadPanel::Show(views::Widget* parent, gfx::Rect anchor) {
   auto* heading=content->AddChildView(std::make_unique<views::View>());
   auto* title=MakeLine(heading,2,static_cast<int>(PanelScene::Tone::kInk));scene_->SetText(title,T(u"Pobrane"));
   count_=MakeLine(heading,8,static_cast<int>(PanelScene::Tone::kMuted));
-  choose_=icon(heading,T(u"Zaznacz pliki"),vector_icons::kChecklistIcon,base::BindRepeating([](base::WeakPtr<DownloadPanel> panel){if(panel)panel->SetChoosing(true);},weak));
-  folder_=icon(heading,T(u"Otwórz folder Pobrane"),vector_icons::kFolderOpenIcon,base::BindRepeating([](base::WeakPtr<DownloadPanel> panel){if(panel)panel->OpenFolder();},weak));
+  choose_=icon(heading,T(u"Zaznacz pliki"),zitter_icons::kChecklistIcon,base::BindRepeating([](base::WeakPtr<DownloadPanel> panel){if(panel)panel->SetChoosing(true);},weak));
+  folder_=icon(heading,T(u"Otwórz folder Pobrane"),zitter_icons::kFolderOpenIcon,base::BindRepeating([](base::WeakPtr<DownloadPanel> panel){if(panel)panel->OpenFolder();},weak));
   choosing_actions_=heading->AddChildView(scene_->MakeActions(4));
   choose_all_=scene_->AddAction(choosing_actions_,base::BindRepeating([](base::WeakPtr<DownloadPanel> panel){
     if(!panel)return;const auto ids=panel->visible_guids();const bool all=std::all_of(ids.begin(),ids.end(),[&](const auto& id){return panel->chosen_.contains(id);});
@@ -421,10 +422,10 @@ void DownloadPanel::Refresh() {
         auto callback=base::BindRepeating([](base::WeakPtr<DownloadPanel> panel,std::string guid,Action action){if(panel)panel->Act(std::move(guid),action);},weak,guid,action);
         return scene_->AddIconAction(buttons,std::move(callback),std::move(text),&icon);
       };
-      row.pause = button(T(u"Wstrzymaj"), vector_icons::kPauseIcon, Action::kPauseResume);
-      row.cancel = button(T(u"Anuluj"), vector_icons::kCloseSmallIcon, Action::kCancel);
-      row.retry = button(T(u"Pobierz ponownie"), vector_icons::kReplayIcon, Action::kRetry);
-      row.reveal = button(RevealLabel(), vector_icons::kFolderOpenIcon, Action::kReveal);
+      row.pause = button(T(u"Wstrzymaj"), zitter_icons::kPauseIcon, Action::kPauseResume);
+      row.cancel = button(T(u"Anuluj"), zitter_icons::kCloseSmallIcon, Action::kCancel);
+      row.retry = button(T(u"Pobierz ponownie"), zitter_icons::kReplayIcon, Action::kRetry);
+      row.reveal = button(RevealLabel(), zitter_icons::kFolderOpenIcon, Action::kReveal);
       row.more = scene_->AddMoreAction(buttons, base::BindRepeating([](base::WeakPtr<DownloadPanel> panel, std::string guid, views::View* anchor) {
         if (panel) panel->ShowRowMenu(std::move(guid), anchor); }, weak, guid, nullptr), T(u"Więcej"));
       SetSidebarPanelLayout(buttons,false,gfx::Insets(),2);
@@ -459,7 +460,7 @@ void DownloadPanel::Refresh() {
     // While choosing, the checkbox is the row's only control.
     row.pause->SetVisible(!choosing_ && !history_only && safe && (active || item->CanResume()));
     const bool resume = item->IsPaused() || item->GetState() == Item::INTERRUPTED;
-    scene_->SetIconAction(row.pause, resume ? T(u"Wznów") : T(u"Wstrzymaj"), resume ? &vector_icons::kPlayArrowIcon : &vector_icons::kPauseIcon);
+    scene_->SetIconAction(row.pause, resume ? T(u"Wznów") : T(u"Wstrzymaj"), resume ? &zitter_icons::kPlayArrowIcon : &zitter_icons::kPauseIcon);
     row.pause->SetEnabled((active && !item->IsPaused()) || item->CanResume());
     row.cancel->SetVisible(!choosing_ && !history_only && (active || item->GetState() == Item::INTERRUPTED));
     row.reveal->SetVisible(!choosing_ && !history_only && file_actions_ != FileActions::kNone && safe && OnDisk(item));

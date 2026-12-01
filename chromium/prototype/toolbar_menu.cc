@@ -10,12 +10,16 @@
 #include "cc/paint/paint_flags.h"
 #include "chromium/prototype/assistant_visuals.h"
 #include "chromium/prototype/i18n.h"
+#include "chromium/prototype/settings_icon.h"
+#include "ui/gfx/paint_vector_icon.h"
+#include "ui/gfx/scoped_canvas.h"
 #include "third_party/skia/include/core/SkPathBuilder.h"
 #include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/font_list.h"
 #include "ui/gfx/geometry/rect_conversions.h"
+#include "ui/gfx/geometry/vector2d_conversions.h"
 #include "ui/gfx/text_utils.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/layout/box_layout.h"
@@ -105,6 +109,13 @@ SkPath SvgPath(std::string_view d, const SkMatrix& transform) {
 
 void StrokeIcon(gfx::Canvas* canvas, std::string_view d, gfx::RectF box, SkColor color) {
   if (d == kAssistantSparkIcon) { PaintAssistantSpark(canvas, box, color); return; }
+  if (d == kGearIcon) {
+    // One gear everywhere: the icon set's (Lucide) settings gear.
+    gfx::ScopedCanvas scoped(canvas);
+    canvas->Translate(gfx::ToRoundedVector2d(box.OffsetFromOrigin()));
+    gfx::PaintVectorIcon(canvas, kSettingsGearIcon, box.width(), color);
+    return;
+  }
   const float scale = box.width() / kIcon;
   SkMatrix transform = SkMatrix::Translate(box.x(), box.y());
   transform.preScale(scale, scale);

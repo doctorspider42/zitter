@@ -2779,7 +2779,7 @@ impl ActionControl {
     fn sidebar_set_monogram(&mut self,monogram:Vec<u16>,color:u32)->bool{self.write_node(|r|{let Some(p)=r.model.as_deref_mut().and_then(NodeModel::row_presentation_mut) else{return false;};if p.monogram==monogram&&p.color==color{return false;}p.monogram_utf8=if p.folder{"📁".into()}else{String::from_utf16_lossy(&monogram)};p.monogram=monogram;p.color=color;true}).unwrap_or(false)}
     fn sidebar_scene(&self,bounds:ffi::FloatRect,clip:ffi::FloatRect,style:ffi::SidebarRowStyle,close:bool,close_visible:bool)->ffi::SidebarRowScene{
         let mut item=ffi::Item{favicon:vec![],favorite:false,audio_replaces_icon:false,x:bounds.x,y:bounds.y,width:bounds.width,height:bounds.height,kind:0,glyph:0,title:String::new(),monogram:String::new(),detail:String::new(),title_width:0.0,detail_ink:0,detail_font_size:0.0,ink:style.ink,fill:0,badge:0,edge:0,focus:style.focus,active:false,hovered:false,tile:false,close:false,close_visible:false,focused:false,font_size:style.font_size,font_height:0.0,font_weight:0,text_style:0,clip};
-        let valid=self.read_node(|r|{let Some(p)=r.model.as_deref().and_then(NodeModel::row_presentation) else{return false;};let hovered=r.state.enabled&&matches!(r.state.visual,ffi::RowVisual::Hovered|ffi::RowVisual::Pressed);item.title=p.title_utf8.clone();item.monogram=p.monogram_utf8.clone();item.badge=if p.folder{0}else{p.color};item.close=close&&matches!(r.model.as_deref(),Some(NodeModel::SidebarTab(m)) if m.can_close);item.close_visible=item.close&&close_visible;item.active=r.state.on;item.hovered=hovered;if !r.state.on&&!hovered{item.ink=style.muted;}item.tile=p.tile;item.focused=r.state.focused;item.fill=if p.tile{(style.card&0xffffff)|((if r.state.on{0xff}else if hovered{0x8c}else{0x59})<<24)}else if r.state.on{style.card}else if hovered{style.hover}else{0};item.edge=if r.state.on&&!p.tile{style.edge}else{0};true}).unwrap_or(false);
+        let valid=self.read_node(|r|{let Some(p)=r.model.as_deref().and_then(NodeModel::row_presentation) else{return false;};let hovered=r.state.enabled&&matches!(r.state.visual,ffi::RowVisual::Hovered|ffi::RowVisual::Pressed);item.title=p.title_utf8.clone();item.monogram=p.monogram_utf8.clone();item.badge=p.color;item.close=close&&matches!(r.model.as_deref(),Some(NodeModel::SidebarTab(m)) if m.can_close);item.close_visible=item.close&&close_visible;item.active=r.state.on;item.hovered=hovered;if !r.state.on&&!hovered{item.ink=style.muted;}item.tile=p.tile;item.focused=r.state.focused;item.fill=if p.tile{(style.card&0xffffff)|((if r.state.on{0xff}else if hovered{0x8c}else{0x59})<<24)}else if r.state.on{style.card}else if hovered{style.hover}else{0};item.edge=if r.state.on&&!p.tile{style.edge}else{0};true}).unwrap_or(false);
         ffi::SidebarRowScene{valid,item}
     }
     fn tab_binding(&self)->ffi::SidebarTabBinding{self.read_node(|node|if let Some(NodeModel::SidebarTab(p))=node.model.as_deref(){Some(ffi::SidebarTabBinding{valid:true,id:node.id,high:p.high,low:p.low,index:p.index,can_close:p.can_close})}else{None}).flatten().unwrap_or(ffi::SidebarTabBinding{valid:false,id:0,high:0,low:0,index:0,can_close:false})}
@@ -3199,6 +3199,187 @@ fn design_metrics()->ffi::DesignMetrics{
     use design_tokens::{radius,space};let px=|v:f32|v.round() as i32;
     ffi::DesignMetrics{space_0_5:px(space::S0_5),space_1:px(space::S1),space_2:px(space::S2),space_3:px(space::S3),space_4:px(space::S4),space_6:px(space::S6),space_8:px(space::S8),space_12:px(space::S12),radius_xs:px(radius::XS),radius_sm:px(radius::SM),radius_md:px(radius::MD),radius_lg:px(radius::LG)}
 }
+/// Strokes a polyline in the icon set's 1.6 px round line (design: Zitter icons).
+/// Each point carries its corner radius; the corner is a quadratic curve that
+/// starts and ends `radius` along its two edges. `(x0, y0)` is the 16 px box.
+fn stroke_icon_path(points: &[(f32, f32, f32)], closed: bool, x0: f32, y0: f32, color: u32,
+                    dot: &mut dyn FnMut(f32, f32, f32, f32, f32, u32)) {
+    let n = points.len();
+    if n < 2 { return; }
+    let at = |k: usize| points[k % n];
+    let toward = |from: (f32, f32, f32), to: (f32, f32, f32), d: f32| {
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let len = (dx * dx + dy * dy).sqrt().max(1e-3);
+        let d = d.min(len / 2.0);
+        (from.0 + dx / len * d, from.1 + dy / len * d)
+    };
+    let mut pen: Vec<(f32, f32)> = Vec::new();
+    let line = |pen: &mut Vec<(f32, f32)>, a: (f32, f32), b: (f32, f32)| {
+        let steps = (((b.0 - a.0).hypot(b.1 - a.1)) / 0.5).ceil().max(1.0) as usize;
+        for s in 0..=steps { let t = s as f32 / steps as f32; pen.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)); }
+    };
+    let corner = |k: usize| -> ((f32, f32), (f32, f32), (f32, f32)) {
+        let v = at(k);
+        if !closed && (k == 0 || k == n - 1) || v.2 <= 0.0 { return ((v.0, v.1), (v.0, v.1), (v.0, v.1)); }
+        (toward(v, at(k + n - 1), v.2), (v.0, v.1), toward(v, at(k + 1), v.2))
+    };
+    let last = if closed { n } else { n - 1 };
+    for k in 0..last {
+        // The corner at `k` (a single point at an open end or a sharp joint),
+        // then the straight run to where the next corner begins.
+        let (a0, a1, a2) = corner(k);
+        for s in 0..=6 { let t = s as f32 / 6.0; let u = 1.0 - t;
+            pen.push((u * u * a0.0 + 2.0 * u * t * a1.0 + t * t * a2.0, u * u * a0.1 + 2.0 * u * t * a1.1 + t * t * a2.1)); }
+        line(&mut pen, a2, corner((k + 1) % n).0);
+    }
+    if !closed { let v = at(n - 1); pen.push((v.0, v.1)); }
+    for (x, y) in pen { dot(x0 + x - 0.8, y0 + y - 0.8, 1.6, 1.6, 0.8, color); }
+}
+
+/// Flattens a 16 px SVG path (M L H V A C Z, absolute and relative) into
+/// polylines: the icon set's geometry as zitter_icons.h writes it, so Rust
+/// glyphs and native icons share one drawing.
+fn icon_path(d: &str) -> Vec<Vec<(f32, f32)>> {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut number = String::new();
+    let flush = |number: &mut String, tokens: &mut Vec<String>| if !number.is_empty() { tokens.push(std::mem::take(number)); };
+    for c in d.chars() {
+        if c.is_ascii_alphabetic() { flush(&mut number, &mut tokens); tokens.push(c.to_string()); }
+        else if c == '-' && !number.is_empty() && !number.ends_with('e') { flush(&mut number, &mut tokens); number.push(c); }
+        else if c == '.' && number.contains('.') { flush(&mut number, &mut tokens); number.push(c); }
+        else if c.is_ascii_digit() || c == '.' || c == '-' { number.push(c); }
+        else { flush(&mut number, &mut tokens); }
+    }
+    flush(&mut number, &mut tokens);
+    let (mut paths, mut path): (Vec<Vec<(f32, f32)>>, Vec<(f32, f32)>) = (vec![], vec![]);
+    let (mut x, mut y, mut sx, mut sy) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    let mut k = 0;
+    let mut command = 'M';
+    let num = |k: &mut usize| -> f32 { let v = tokens.get(*k).and_then(|t| t.parse().ok()).unwrap_or(0.0); *k += 1; v };
+    while k < tokens.len() {
+        if tokens[k].chars().all(|c| c.is_ascii_alphabetic()) { command = tokens[k].chars().next().unwrap(); k += 1; }
+        let rel = command.is_ascii_lowercase();
+        let (ox, oy) = if rel { (x, y) } else { (0.0, 0.0) };
+        match command.to_ascii_uppercase() {
+            'M' => { if path.len() > 1 { paths.push(std::mem::take(&mut path)); } path.clear();
+                     x = ox + num(&mut k); y = oy + num(&mut k); sx = x; sy = y; path.push((x, y));
+                     command = if rel { 'l' } else { 'L' }; }
+            'L' => { x = ox + num(&mut k); y = oy + num(&mut k); path.push((x, y)); }
+            'H' => { x = ox + num(&mut k); path.push((x, y)); }
+            'V' => { y = (if rel { y } else { 0.0 }) + num(&mut k); path.push((x, y)); }
+            'C' => {
+                let (x1, y1, x2, y2) = (ox + num(&mut k), oy + num(&mut k), ox + num(&mut k), oy + num(&mut k));
+                let (ex, ey) = (ox + num(&mut k), oy + num(&mut k));
+                for s in 1..=12 { let t = s as f32 / 12.0; let u = 1.0 - t;
+                    path.push((u*u*u*x + 3.0*u*u*t*x1 + 3.0*u*t*t*x2 + t*t*t*ex, u*u*u*y + 3.0*u*u*t*y1 + 3.0*u*t*t*y2 + t*t*t*ey)); }
+                x = ex; y = ey;
+            }
+            'A' => {
+                let (mut rx, mut ry) = (num(&mut k).abs(), num(&mut k).abs());
+                let _rotation = num(&mut k);
+                let (large, sweep) = (num(&mut k) != 0.0, num(&mut k) != 0.0);
+                let (ex, ey) = (ox + num(&mut k), oy + num(&mut k));
+                // Endpoint to center parameterization (SVG 1.1 F.6.5), no rotation.
+                let (dx, dy) = ((x - ex) / 2.0, (y - ey) / 2.0);
+                let scale = (dx * dx / (rx * rx) + dy * dy / (ry * ry)).max(1.0).sqrt();
+                rx *= scale; ry *= scale;
+                let num_ = (rx*rx*ry*ry - rx*rx*dy*dy - ry*ry*dx*dx).max(0.0);
+                let den = rx*rx*dy*dy + ry*ry*dx*dx;
+                let f = if den > 0.0 { (num_ / den).sqrt() } else { 0.0 } * if large == sweep { -1.0 } else { 1.0 };
+                let (cx, cy) = (f * rx * dy / ry + (x + ex) / 2.0, -f * ry * dx / rx + (y + ey) / 2.0);
+                let a0 = ((y - cy) / ry).atan2((x - cx) / rx);
+                let mut delta = ((ey - cy) / ry).atan2((ex - cx) / rx) - a0;
+                if sweep && delta < 0.0 { delta += std::f32::consts::TAU; }
+                if !sweep && delta > 0.0 { delta -= std::f32::consts::TAU; }
+                let steps = ((delta.abs() * rx.max(ry)) / 0.5).ceil().max(2.0) as usize;
+                for s in 1..=steps { let a = a0 + delta * s as f32 / steps as f32; path.push((cx + rx * a.cos(), cy + ry * a.sin())); }
+                x = ex; y = ey;
+            }
+            'Z' => { path.push((sx, sy)); x = sx; y = sy; paths.push(std::mem::take(&mut path)); }
+            _ => { k += 1; }
+        }
+    }
+    if !path.is_empty() { paths.push(path); }
+    paths
+}
+
+/// Strokes an `icon_path` in the 1.6 px round line into the 16 px box at
+/// `(x0, y0)`, one dot every half pixel.
+fn stroke_svg_icon(d: &str, x0: f32, y0: f32, color: u32, dot: &mut dyn FnMut(f32, f32, f32, f32, f32, u32)) {
+    for path in icon_path(d) {
+        if path.len() == 1 { dot(x0 + path[0].0 - 0.8, y0 + path[0].1 - 0.8, 1.6, 1.6, 0.8, color); }
+        for pair in path.windows(2) {
+            let ((ax, ay), (bx, by)) = (pair[0], pair[1]);
+            let steps = (((bx - ax).hypot(by - ay)) / 0.5).ceil().max(1.0) as usize;
+            for s in 0..=steps { let t = s as f32 / steps as f32;
+                dot(x0 + ax + (bx - ax) * t - 0.8, y0 + ay + (by - ay) * t - 0.8, 1.6, 1.6, 0.8, color); }
+        }
+    }
+}
+
+/// The icon set's paths for the glyphs the scene draws itself (zitter_icons.h).
+mod icon_paths {
+    pub const SIDEBAR: &str = "M4.5 2.5H11.5A2 2 0 0 1 13.5 4.5V11.5A2 2 0 0 1 11.5 13.5H4.5A2 2 0 0 1 2.5 11.5V4.5A2 2 0 0 1 4.5 2.5Z M6.5 2.5V13.5";
+    pub const TUNE: &str = "M2.67 4.67H8 M10.67 4.67H13.33 M2.67 8H4.67 M7.33 8H13.33 M2.67 11.33H9.33 M12 11.33H13.33 M10.66 4.67A1.33 1.33 0 1 1 8 4.67A1.33 1.33 0 1 1 10.66 4.67 M7.33 8A1.33 1.33 0 1 1 4.67 8A1.33 1.33 0 1 1 7.33 8 M12 11.33A1.33 1.33 0 1 1 9.34 11.33A1.33 1.33 0 1 1 12 11.33";
+    pub const PLUS: &str = "M8 3.5V12.5 M3.5 8H12.5";
+    pub const LINK: &str = "M6.67 9a3 3 0 0 0 4.27.27l1.87-1.87a3 3 0 0 0-4.27-4.27l-.87.87 M9.33 7a3 3 0 0 0-4.27-.27l-1.87 1.87a3 3 0 0 0 4.27 4.27l.87-.87";
+    pub const DOWNLOAD: &str = "M8 2.5V9.5 M4.75 6.5L8 9.75 11.25 6.5 M3 13H13";
+    pub const HOME: &str = "M2.67 7L8 2.67 13.33 7V12.67A1 1 0 0 1 12.33 13.67H3.67A1 1 0 0 1 2.67 12.67Z M6.33 13.67V10H9.67V13.67";
+    pub const CHECK: &str = "M3.33 8.33L6.33 11.33 12.67 5";
+    pub const SPEAKER: &str = "M7.33 3.33L4.33 6H3A.67.67 0 0 0 2.33 6.67V9.33A.67.67 0 0 0 3 10H4.33L7.33 12.67Z";
+    pub const WAVES: &str = "M10.33 6A2.67 2.67 0 0 1 10.33 10 M12.33 4A5.33 5.33 0 0 1 12.33 12";
+    pub const MUTED: &str = "M10.33 6.33L13.67 9.67 M13.67 6.33L10.33 9.67";
+    pub const CLOSE_SMALL: &str = "M5 5L11 11 M11 5L5 11";
+}
+
+/// A folder row's 16 px icon (design: Zitter icons, A with B's color): a line
+/// folder, closed or open, washed in the folder color under an
+/// `accent-ink` stroke. On hover it turns into the chevron that toggles it.
+fn folder_icon(i: &ffi::Item, open: bool, emit: &mut dyn FnMut(f32, f32, f32, f32, f32, u32)) {
+    let (x0, y0) = (i.x + 12.0, i.y + (i.height - 16.0) / 2.0);
+    if i.hovered {
+        let chevron: &[(f32, f32, f32)] = if open { &[(4.5, 6.5, 0.0), (8.0, 10.0, 0.0), (11.5, 6.5, 0.0)] }
+            else { &[(6.5, 4.5, 0.0), (10.0, 8.0, 0.0), (6.5, 11.5, 0.0)] };
+        stroke_icon_path(chevron, false, x0, y0, i.ink, emit);
+        return;
+    }
+    let (stroke, fill) = if i.badge >> 24 != 0 {
+        let dark = design::contrast(i.ink, 0xff000000) > design::contrast(i.ink, 0xffffffff);
+        let p = design_palette(dark, i.badge | 0xff00_0000);
+        // A 22% wash of `accent`, not the opaque `accent-soft`: the sidebar can be
+        // translucent, and an opaque fill reads as a dark block on it.
+        (p.accent_ink, (p.accent & 0x00ff_ffff) | 0x3800_0000)
+    } else { (i.ink, 0) };
+    if !open {
+        if fill >> 24 != 0 {
+            emit(x0 + 2.5, y0 + 3.5, 4.4, 2.5, 1.0, fill);
+            emit(x0 + 2.5, y0 + 5.0, 11.0, 7.5, 1.5, fill);
+        }
+        stroke_icon_path(&[(2.5, 3.5, 1.2), (6.2, 3.5, 0.6), (7.6, 5.0, 0.6), (13.5, 5.0, 1.5),
+                           (13.5, 12.5, 1.5), (2.5, 12.5, 1.5)], true, x0, y0, stroke, emit);
+        return;
+    }
+    // Open: the back with its tab, then the front flap tipped forward.
+    let flap = [(2.5f32, 12.5f32), (4.3, 7.6), (14.2, 7.6), (12.4, 12.5)];
+    if fill >> 24 != 0 {
+        emit(x0 + 2.5, y0 + 3.5, 4.4, 2.5, 1.0, fill);
+        emit(x0 + 2.5, y0 + 5.0, 9.0, 3.0, 1.0, fill);
+        let mut y = flap[1].1;
+        while y < flap[0].1 {
+            let h = (flap[0].1 - y).min(1.0);
+            let t = (y + h / 2.0 - flap[1].1) / (flap[0].1 - flap[1].1);
+            let left = flap[1].0 + (flap[0].0 - flap[1].0) * t;
+            let right = flap[2].0 + (flap[3].0 - flap[2].0) * t;
+            emit(x0 + left, y0 + y, right - left, h, 0.0, fill);
+            y += h;
+        }
+    }
+    stroke_icon_path(&[(2.5, 11.0, 0.0), (2.5, 3.5, 1.2), (6.2, 3.5, 0.6), (7.6, 5.0, 0.6),
+                       (11.5, 5.0, 1.2), (11.5, 6.8, 0.0)], false, x0, y0, stroke, emit);
+    stroke_icon_path(&[(flap[0].0, flap[0].1, 1.0), (flap[1].0, flap[1].1, 0.8), (flap[2].0, flap[2].1, 0.8),
+                       (flap[3].0, flap[3].1, 1.0)], true, x0, y0, stroke, emit);
+}
+
 fn layout_item(i: &ffi::Item, out: &mut Vec<ffi::Primitive>) {
     if ![i.x, i.y, i.width, i.height].iter().all(|v| v.is_finite())
         || i.width <= 0.0 || i.height <= 0.0
@@ -3442,15 +3623,14 @@ fn layout_item(i: &ffi::Item, out: &mut Vec<ffi::Primitive>) {
             }
         } else {
             if i.fill>>24!=0 {emit(i.x,i.y,i.width,i.height,8.0,i.fill,"",0.0,false);}
+            // Icon-set glyphs (design: Zitter icons): one 1.6 px line per path.
+            macro_rules! svg {($d:expr,$color:expr)=>{stroke_svg_icon($d,cx-8.0,cy-8.0,$color,&mut |x,y,w,h,r,c|emit(x,y,w,h,r,c,"",0.0,false))};}
             if i.glyph==0 {
-                emit(cx-8.0,cy-7.0,16.0,14.0,3.0,i.ink,"",0.0,false);
-                emit(cx-3.0,cy-7.0,1.0,14.0,0.0,i.ink,"",0.0,false);
-                if i.active {emit(cx-7.0,cy-6.0,4.0,12.0,0.0,(i.ink&0xffffff)|0x55000000,"",0.0,false);}
+                // The docked sidebar shades its pane under the outline.
+                if i.active {emit(cx-4.7,cy-4.7,2.4,9.4,0.6,(i.ink&0xffffff)|0x55000000,"",0.0,false);}
+                svg!(icon_paths::SIDEBAR,i.ink);
             } else if i.glyph==2 {
-                for (dy,knob) in [(-5.0,-3.0),(0.0,3.0),(5.0,-1.0)] {
-                    emit(cx-7.0,cy+dy-0.5,14.0,1.0,0.5,i.ink,"",0.0,false);
-                    emit(cx+knob-1.5,cy+dy-1.5,3.0,3.0,1.5,i.ink,"",0.0,false);
-                }
+                svg!(icon_paths::TUNE,i.ink);
             } else if i.glyph==5 && i.detail_font_size>0.0 {
                 let phase=i.detail_font_size.to_radians();
                 for n in 0..=64 {
@@ -3463,55 +3643,18 @@ fn layout_item(i: &ffi::Item, out: &mut Vec<ffi::Primitive>) {
                     emit(cx+6.0*a.cos()-d*(a-0.7).cos()-0.8,cy+6.0*a.sin()-d*(a-0.7).sin()-0.8,1.6,1.6,0.8,i.ink,"",0.0,false);
                 }
             } else if i.glyph==10 {
-                // Two diagonal chain links; identical geometry on both renderers.
-                for offset in [-3.0f32,3.0] {
-                    for n in 0..64 {
-                        let a=n as f32*std::f32::consts::TAU/64.0;
-                        let x=4.5*a.cos();let y=2.5*a.sin();
-                        emit(cx+offset+(x-y)*0.707-0.65,cy-offset-(x+y)*0.707-0.65,1.3,1.3,0.65,i.ink,"",0.0,false);
-                    }
-                }
+                svg!(icon_paths::LINK,i.ink);
             } else if i.glyph==14 {
-                // The active state shows a slashed speaker for a muted tab.
-                emit(cx-6.0,cy-2.0,3.0,4.0,0.8,i.ink,"",0.0,false);
-                for (dx,height) in [(-3.0,5.0),(-2.0,7.0),(-1.0,9.0)] {
-                    emit(cx+dx,cy-height/2.0,1.4,height,0.5,i.ink,"",0.0,false);
-                }
-                if i.active {
-                    for n in 0..=16 {
-                        let d = -5.5 + 11.0 * n as f32 / 16.0;
-                        emit(cx+d-0.8,cy+d-0.8,1.6,1.6,0.8,i.ink,"",0.0,false);
-                    }
-                } else {
-                    for radius in [3.0f32,5.5] {
-                        for n in 0..=10 {
-                            let a=-0.85+1.7*n as f32/10.0;
-                            emit(cx+radius*a.cos()-0.65,cy+radius*a.sin()-0.65,
-                                 1.3,1.3,0.65,i.ink,"",0.0,false);
-                        }
-                    }
-                }
+                // The active state crosses out the waves for a muted tab.
+                svg!(icon_paths::SPEAKER,i.ink);
+                svg!(if i.active {icon_paths::MUTED} else {icon_paths::WAVES},i.ink);
             } else if i.glyph==12 || i.glyph==13 {
-                let segments: &[(f32, f32, f32, f32)] = if i.glyph == 12 {
-                    &[(-5.5,-0.5,0.0,-5.0),(0.0,-5.0,5.5,-0.5),
-                      (-4.0,-1.5,-4.0,5.0),(-4.0,5.0,4.0,5.0),(4.0,5.0,4.0,-1.5),
-                      (0.0,2.0,0.0,5.0)]
-                } else {
-                    &[(-5.0,0.0,-1.0,4.0),(-1.0,4.0,6.0,-4.0)]
-                };
-                for &(x0,y0,x1,y1) in segments {
-                    for n in 0..=16 {
-                        let t = n as f32 / 16.0;
-                        emit(cx+x0+(x1-x0)*t-0.8,cy+y0+(y1-y0)*t-0.8,1.6,1.6,0.8,i.ink,"",0.0,false);
-                    }
-                }
+                svg!(if i.glyph==12 {icon_paths::HOME} else {icon_paths::CHECK},i.ink);
             } else if i.glyph==6 {
                 for dx in [-5.0,0.0,5.0] {emit(cx+dx-1.0,cy-1.0,3.0,3.0,1.5,i.ink,"",0.0,false);}
             } else if i.glyph==11 && i.detail_font_size<0.0 && !i.active {
                 // Downloads at rest (`detail_font_size` < 0): an arrow over a tray.
-                for (x0,y0,x1,y1) in [(cx,cy-5.5,cx,cy+2.5),(cx-3.5,cy-1.0,cx,cy+2.5),(cx+3.5,cy-1.0,cx,cy+2.5),(cx-5.0,cy+5.5,cx+5.0,cy+5.5)] {
-                    for n in 0..=12 {let t=n as f32/12.0;emit(x0+(x1-x0)*t-0.8,y0+(y1-y0)*t-0.8,1.6,1.6,0.8,i.ink,"",0.0,false);}
-                }
+                svg!(icon_paths::DOWNLOAD,i.ink);
             } else if i.glyph==11 {
                 // Downloads in progress (design: Downloads): a 2 px `line` track with the progress
                 // arc in `badge` from twelve o'clock and the arrow inside. Progress in
@@ -3538,8 +3681,7 @@ fn layout_item(i: &ffi::Item, out: &mut Vec<ffi::Primitive>) {
                     emit(cx-7.0,cy-7.0,14.0,14.0,0.0,i.ink,&i.monogram,10.0,true);
                 }
             } else if i.glyph==9 {
-                // „+”: two 1.5 px strokes, 12 px long.
-                emit(cx-6.0,cy-0.75,12.0,1.5,0.75,i.ink,"",0.0,false);emit(cx-0.75,cy-6.0,1.5,12.0,0.75,i.ink,"",0.0,false);
+                svg!(icon_paths::PLUS,i.ink);
             } else {
                 emit(cx-8.0,cy-8.0,16.0,16.0,0.0,i.ink,"",0.0,false);
             }
@@ -3560,7 +3702,6 @@ fn layout_item(i: &ffi::Item, out: &mut Vec<ffi::Primitive>) {
             if (3..=5).contains(&i.glyph) && p.width==16.0 && p.height==16.0 {p.shape=i.glyph-1;}
             if i.glyph==7 && p.width==16.0 && p.height==16.0 {p.shape=5;}
             if i.glyph==8 && p.width==16.0 && p.height==16.0 {p.shape=7;}
-            if i.glyph==0 && p.width==16.0 && p.height==14.0 {p.stroke=1.0;}
             if i.glyph==11 && p.width==18.0 && p.height==18.0 && p.text.is_empty() {p.stroke=2.0;}
         }
         return;
@@ -3671,7 +3812,13 @@ fn layout_item(i: &ffi::Item, out: &mut Vec<ffi::Primitive>) {
         }
         return;
     }
-    if !i.audio_replaces_icon && i.monogram == "\u{1f}RSS" {
+    // A folder (`📁` monogram) draws its own line icon instead of a tile; its
+    // open or closed state is the icon, so the title's caret is not drawn.
+    let folder = !i.audio_replaces_icon && i.monogram == "📁";
+    if folder {
+        let open = i.title.starts_with("▾ ");
+        folder_icon(i, open, &mut |x, y, w, h, r, c| emit(x, y, w, h, r, c, "", 0.0, false));
+    } else if !i.audio_replaces_icon && i.monogram == "\u{1f}RSS" {
         // RSS: 1.6 px rounded strokes, two quarter circles and the source dot.
         let x = i.x + 12.0;
         let y = i.y + (i.height - 16.0) / 2.0;
@@ -3702,6 +3849,7 @@ fn layout_item(i: &ffi::Item, out: &mut Vec<ffi::Primitive>) {
         Some((caret, title)) => (Some(caret), title),
         None => (None, i.title.as_str()),
     };
+    let caret = if folder { None } else { caret };
     let title_x = i.x + geometry.title.x as f32 + if caret.is_some() { 14.0 } else { 0.0 };
     if let Some(caret) = caret {
         emit(i.x + geometry.title.x as f32, i.y, 12.0, i.height, 0.0, i.ink, caret, 10.0, false);
@@ -3709,9 +3857,10 @@ fn layout_item(i: &ffi::Item, out: &mut Vec<ffi::Primitive>) {
     emit(title_x, i.y, (geometry.title.width as f32 - (title_x - i.x - geometry.title.x as f32) - i.title_width).max(0.0), i.height,
          0.0, i.ink, title, i.font_size, i.active);
     if i.close && i.close_visible {
-        emit(i.x + geometry.close.x as f32 + 5.0, i.y,
-             (geometry.close.width - 10).max(0) as f32, i.height,
-             0.0, i.ink, "×", 18.0, false);
+        // The icon set's small close cross, centred in the close hit area.
+        let (cx, cy) = (i.x + geometry.close.x as f32 + geometry.close.width as f32 / 2.0, i.y + i.height / 2.0);
+        stroke_svg_icon(icon_paths::CLOSE_SMALL, cx - 8.0, cy - 8.0, i.ink,
+                        &mut |x, y, w, h, r, c| emit(x, y, w, h, r, c, "", 0.0, false));
     }
     if i.edge >> 24 != 0 {
         for p in out[first_primitive..].iter_mut() {
@@ -3731,6 +3880,8 @@ fn layout_item(i: &ffi::Item, out: &mut Vec<ffi::Primitive>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A dot of the tab's close cross (the icon set's 1.6 px line).
+    fn is_close_cross(p:&ffi::Primitive)->bool{p.text.is_empty()&&p.width==1.6&&p.height==1.6}
     fn row(width: f32) -> ffi::Item { ffi::Item {
         favicon:vec![], favorite:false, audio_replaces_icon:false, x:0.0, y:0.0, width, height:34.0, kind:0, glyph:0,
         title:"Zażółć 日本語 🦀".into(), monogram:"Z".into(), detail:String::new(),
@@ -3980,7 +4131,7 @@ mod tests {
         assert!(detail.x + detail.width <= 167.0);
         assert!(detail.middle && !title.middle); assert_eq!(detail.font_size, 12.0);
         assert!(ops.iter().any(|p| p.width == 14.0 && p.height == 1.5));
-        assert!(!ops.iter().any(|p| p.text == "×" || p.text == "Z"));
+        assert!(!ops.iter().any(|p| is_close_cross(p) || p.text == "Z"));
         assert!(ops.iter().all(|p| p.clip.width == 177.0));
     }
     #[test] fn new_tab_action_handles_empty_hint_and_narrow_widths() {
@@ -4026,7 +4177,7 @@ mod tests {
             assert!(ops.iter().filter(|p| p.stroke > 0.0).count() == 2);
             assert_eq!(ops.iter().any(|p| p.width == 12.0 && p.height == 8.0), secure);
             assert!(ops.iter().all(|p| p.clip.width == 240.0));
-            assert!(!ops.iter().any(|p| p.text == "×" || p.text == "Z"));
+            assert!(!ops.iter().any(|p| is_close_cross(p) || p.text == "Z"));
         }
     }
     #[test] fn workspace_heading_uses_inset_bold_unicode_without_badge() {
@@ -4066,6 +4217,23 @@ mod tests {
         assert_eq!((ops[0].x, ops[0].y, ops[0].width, ops[0].height), (4.0, 2.0, 7.0, 76.0));
         assert!(ops[0].text.is_empty()); assert_eq!(ops[0].clip.width, 15.0);
     }
+    #[test] fn folder_draws_a_line_icon_in_its_color_and_a_chevron_on_hover() {
+        let mut item=row(200.0);item.monogram="📁".into();item.title="▸ Bezoom".into();item.badge=0xffcc8463;item.ink=0xffaaa5bb;
+        let closed=layout(std::slice::from_ref(&item));
+        // No emoji, no caret: the icon says open or closed, the title reads like a tab's.
+        assert!(!closed.iter().any(|p|p.text=="📁"||p.text=="▸"));assert!(closed.iter().any(|p|p.text=="Bezoom"));
+        let dark=design::contrast(item.ink,0xff000000)>design::contrast(item.ink,0xffffffff);let p=design_palette(dark,item.badge);
+        let strokes=closed.iter().filter(|q|q.width==1.6&&q.color==p.accent_ink).count();assert!(strokes>40);
+        assert!(closed.iter().any(|q|q.color==(p.accent&0xffffff)|0x38000000&&q.width==11.0));
+        let inside=|ops:&Vec<ffi::Primitive>|ops.iter().filter(|q|q.text.is_empty()&&q.width<=11.0&&q.x<item.x+40.0).all(|q|q.x>=item.x+12.0&&q.x+q.width<=item.x+28.0);assert!(inside(&closed));
+        item.title="▾ Bezoom".into();let open=layout(std::slice::from_ref(&item));assert!(open.iter().filter(|q|q.width==1.6).count()>strokes);assert!(inside(&open));
+        // Without a color the folder is drawn in the row's ink, unfilled.
+        item.badge=0;let plain=layout(std::slice::from_ref(&item));assert!(plain.iter().filter(|q|q.width==1.6).all(|q|q.color==item.ink));assert!(!plain.iter().any(|q|q.width>2.0&&q.width<=11.0&&q.text.is_empty()&&q.color!=item.fill));
+        // Hover: the chevron in `ink`, pointing at what a click does.
+        item.badge=0xffcc8463;item.hovered=true;item.title="▸ Bezoom".into();let hover=layout(std::slice::from_ref(&item));
+        let dots:Vec<_>=hover.iter().filter(|q|q.width==1.6&&q.x<item.x+40.0).collect();assert!(!dots.is_empty()&&dots.iter().all(|q|q.color==item.ink));
+        assert!(dots.iter().map(|q|q.x+0.8).fold(f32::MIN,f32::max)<=item.x+12.0+10.01);
+    }
     #[test] fn folder_caret_is_its_own_glyph_and_the_title_reads_like_a_tab() {
         let mut item=row(200.0);item.title="▸ Bezoom".into();let ops=layout(std::slice::from_ref(&item));
         let caret=ops.iter().find(|p|p.text=="▸").unwrap();let title=ops.iter().find(|p|p.text=="Bezoom").unwrap();
@@ -4086,7 +4254,7 @@ mod tests {
         let done=ring(0.3,true,"");assert_eq!(arc(&done),91);assert!(!done.iter().any(|p|p.color==0xffaaa5bb));assert!(done.iter().any(|p|p.color==0xff9a92ff&&p.width==1.6));
         // At rest: the plain icon in `ink`, no track and no arc.
         let idle=ring(-1.0,false,"");assert!(!idle.iter().any(|p|p.width==18.0));assert_eq!(arc(&idle),0);
-        assert!(idle.iter().all(|p|p.color==0xffaaa5bb&&p.width==1.6));assert!(idle.iter().any(|p|(p.y+0.8-19.5).abs()<0.01));
+        assert!(idle.iter().all(|p|p.color==0xffaaa5bb&&p.width==1.6));assert!(idle.iter().any(|p|(p.y+0.8-19.0).abs()<0.01));
         // Two files or more: their count, centred in the ring, replaces the arrow.
         let counted=ring(0.5,false,"3");let label=counted.iter().find(|p|p.text=="3").unwrap();assert!(label.center&&label.bold&&label.color==0xffaaa5bb);
         assert_eq!((label.x+label.width/2.0,label.y+label.height/2.0),(14.0,14.0));assert!(!counted.iter().any(|p|p.width==1.6));
@@ -4769,7 +4937,7 @@ mod tests {
     fn pin_input(id:&str,title:&str,folder:bool,collapsed:bool)->ffi::SidebarPinInput{ffi::SidebarPinInput{id:id.into(),parent:String::new(),title:title.encode_utf16().collect(),monogram:vec![b'P' as u16],color:0xff123456,folder,collapsed,revealed:false}}
     fn pin_fixture()->(Box<ActionGraph>,Box<ActionControl>){let mut g=new_action_graph();assert!(g.reconcile_sidebar(vec![pin_input("folder","Dokumenty 日本語 🦀",true,false)],vec![]).admitted);let input=g.acquire(&node_named(2,"folder"));(g,input)}
     #[test] fn pin_model_owns_role_title_monogram_and_collection_parent(){
-        let (g,input)=pin_fixture();assert_eq!(input.node_model_kind(),10);let binding=input.pin_binding();assert!(binding.valid&&binding.folder&&!binding.collapsed);assert_eq!(binding.key,"folder");assert_eq!(input.node_parent_id(),g.nodes[&(11,0,0,"sidebar.pins".into())].borrow().id);let p=input.sidebar_presentation();assert!(p.valid&&p.folder&&!p.tile);assert_eq!(p.height,34);assert_eq!(p.title,"▾ Dokumenty 日本語 🦀".encode_utf16().collect::<Vec<_>>());let scene=input.sidebar_scene(tab_box(),tab_box(),tab_style(),true,true);assert!(scene.valid);assert_eq!(scene.item.monogram,"📁");assert_eq!(scene.item.badge,0);assert!(!scene.item.close&&!scene.item.close_visible);
+        let (g,input)=pin_fixture();assert_eq!(input.node_model_kind(),10);let binding=input.pin_binding();assert!(binding.valid&&binding.folder&&!binding.collapsed);assert_eq!(binding.key,"folder");assert_eq!(input.node_parent_id(),g.nodes[&(11,0,0,"sidebar.pins".into())].borrow().id);let p=input.sidebar_presentation();assert!(p.valid&&p.folder&&!p.tile);assert_eq!(p.height,34);assert_eq!(p.title,"▾ Dokumenty 日本語 🦀".encode_utf16().collect::<Vec<_>>());let scene=input.sidebar_scene(tab_box(),tab_box(),tab_style(),true,true);assert!(scene.valid);assert_eq!(scene.item.monogram,"📁");assert_eq!(scene.item.badge,0xff123456);assert!(!scene.item.close&&!scene.item.close_visible);
     }
     #[test] fn pin_collapse_uses_current_rust_base_title_and_updates_scene_cache(){
         let (mut g,mut input)=pin_fixture();let id=input.action_node_id();input.action_focus(true);input.action_on(true);input.action_pointer(ffi::PointerPhase::Press,1,1,true,true,true);let epoch=input.action_admission_epoch();assert!(g.set_pin_collapsed(&input,true));assert_eq!(input.sidebar_title(),"▸ Dokumenty 日本語 🦀".encode_utf16().collect::<Vec<_>>());assert!(input.pin_binding().collapsed);assert!(input.sidebar_set_title("Renamed folder".encode_utf16().collect()));assert!(g.set_pin_collapsed(&input,false));assert_eq!(input.sidebar_scene(tab_box(),tab_box(),tab_style(),false,false).item.title,"▾ Renamed folder");assert_eq!(input.action_node_id(),id);assert!(input.action_pending()&&input.action_admits(epoch)&&input.action_snapshot().focused&&input.action_snapshot().on);
@@ -4835,7 +5003,7 @@ mod tests {
         let (mut g,input)=projected_tab();assert!(!input.sidebar_scene(tab_box(),tab_box(),tab_style(),false,true).item.close_visible);g.reconcile_sidebar(vec!["folder".into()],vec![sidebar_tab(1,4)]);let single=input.sidebar_scene(tab_box(),tab_box(),tab_style(),true,true);assert!(single.valid);assert!(!single.item.close&&!single.item.close_visible);g.reconcile_sidebar(vec!["folder".into()],vec![sidebar_tab(1,4),sidebar_tab(2,41)]);let multiple=input.sidebar_scene(tab_box(),tab_box(),tab_style(),true,true);assert!(multiple.item.close&&multiple.item.close_visible);
     }
     #[test] fn tab_properties_scene_recipe_uses_stored_title_monogram_and_reserved_close_area(){
-        let (_g,input)=projected_tab();let scene=input.sidebar_scene(tab_box(),tab_box(),tab_style(),true,true);let ops=layout(&[scene.item]);let title=ops.iter().find(|op|op.text=="Żółć 日本語 🦀").unwrap();assert_eq!(title.x,39.0);assert_eq!(title.width,132.0);assert!(ops.iter().any(|op|op.text=="Z"));assert!(ops.iter().any(|op|op.text=="×"));
+        let (_g,input)=projected_tab();let scene=input.sidebar_scene(tab_box(),tab_box(),tab_style(),true,true);let ops=layout(&[scene.item]);let title=ops.iter().find(|op|op.text=="Żółć 日本語 🦀").unwrap();assert_eq!(title.x,39.0);assert_eq!(title.width,132.0);assert!(ops.iter().any(|op|op.text=="Z"));assert!(ops.iter().any(|op|is_close_cross(op)));
     }
     fn sidebar_tab(low:u64,index:usize)->ffi::SidebarTabInput{ffi::SidebarTabInput{high:7,low,index,pin:String::new()}}
     fn tab_scene_fixture()->Box<ActionGraph>{let mut g=new_action_graph();assert!(g.reconcile_sidebar(vec!["folder".into()],vec![sidebar_tab(1,4),sidebar_tab(2,41)]).admitted);g}
@@ -5676,7 +5844,7 @@ mod tests {
         let p=workspace_preview_layout(240,30,4,&[ffi::PreviewRow{index:0,kind:0,depth:0,height:34,members:0}]);
         let mut item=row(240.0);item.title="Zażółć 日本語 مرحبا 🦀".into();item.x=p[0].bounds.x as f32;item.y=p[0].bounds.y as f32;
         let c=&p[0].clip;item.clip=ffi::FloatRect{x:c.x as f32,y:c.y as f32,width:c.width as f32,height:c.height as f32};
-        let ops=layout(&[item]);assert!(ops.iter().any(|p|p.text=="Zażółć 日本語 مرحبا 🦀"));assert!(ops.iter().any(|p|p.text=="×"));
+        let ops=layout(&[item]);assert!(ops.iter().any(|p|p.text=="Zażółć 日本語 مرحبا 🦀"));assert!(ops.iter().any(|p|is_close_cross(p)));
         assert!(ops.iter().all(|p|p.clip.y==0.0&&p.clip.height==30.0));
     }
     #[test] fn workspace_swipe_reverses_skips_and_rearms_at_same_cursor() {
@@ -6078,7 +6246,7 @@ mod tests {
     #[test] fn unicode_and_live_title_are_preserved() {
         let r = layout(&[row(240.0)]);
         assert!(r.iter().any(|p| p.text == "Zażółć 日本語 🦀"));
-        assert!(r.iter().any(|p| p.text == "×"));
+        assert!(r.iter().any(|p| is_close_cross(p)));
         assert_eq!(r.iter().find(|p| p.text.starts_with("Zażółć")).unwrap().width, 172.0);
     }
     #[test] fn narrow_and_invalid_rows_never_emit_negative_geometry() {
@@ -6089,9 +6257,9 @@ mod tests {
     }
     #[test] fn split_close_appears_on_hover() {
         let mut item = row(100.0); item.tile = true; item.close_visible = false;
-        assert!(!layout(&[item]).iter().any(|p| p.text == "×"));
+        assert!(!layout(&[item]).iter().any(|p| is_close_cross(p)));
         let mut item = row(100.0); item.tile = true; item.hovered = true; item.close_visible = true;
-        assert!(layout(&[item]).iter().any(|p| p.text == "×"));
+        assert!(layout(&[item]).iter().any(|p| is_close_cross(p)));
     }
     #[test] fn keyboard_wraps_without_overflow_or_empty_underflow() {
         assert_eq!(cycle_tab(0, 0, true), 0);

@@ -16,6 +16,7 @@
 #include "chromium/prototype/workspace_keyboard_mac.h"
 #endif
 #include "components/vector_icons/vector_icons.h"
+#include "chromium/prototype/zitter_icons.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
@@ -155,7 +156,7 @@ void HistoryPanel::Show(history::HistoryService* history,
   auto* title = MakeLine(heading, 2, static_cast<int>(PanelScene::Tone::kInk)); scene_->SetText(title, T(u"Historia"));
   count_ = MakeLine(heading, 8, static_cast<int>(PanelScene::Tone::kMuted));
   choose_ = scene_->AddIconAction(heading, base::BindRepeating([](base::WeakPtr<HistoryPanel> panel) { if (panel) panel->SetChoosing(true); }, weak),
-                                  T(u"Zaznacz wpisy"), &vector_icons::kChecklistIcon);
+                                  T(u"Zaznacz wpisy"), &zitter_icons::kChecklistIcon);
   choosing_actions_ = heading->AddChildView(scene_->MakeActions(8));
   auto* cancel = scene_->AddAction(choosing_actions_, base::BindRepeating([](base::WeakPtr<HistoryPanel> panel) { if (panel) panel->SetChoosing(false); }, weak), T(u"Anuluj"));
   scene_->SetActionKind(cancel, 2);

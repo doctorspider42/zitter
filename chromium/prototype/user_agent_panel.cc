@@ -39,8 +39,8 @@ constexpr char kChevronIcon[] = "M4 6l4 4 4-4";
 constexpr char kChevronUpIcon[] = "M4 10l4-4 4 4";
 constexpr char kCopyIcon[] =
     "M7 5.5h5a1.5 1.5 0 0 1 1.5 1.5v5a1.5 1.5 0 0 1-1.5 1.5H7A1.5 1.5 0 0 1 5.5 12V7A1.5 1.5 0 0 1 7 5.5z"
-    "M10.5 3.5V3A1.5 1.5 0 0 0 9 1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.5";
-constexpr char kTurnIcon[] = "M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3";
+    "M2.5 10.5V4A1.5 1.5 0 0 1 4 2.5h6.5";
+constexpr char kTurnIcon[] = "M13.33 8A5.33 5.33 0 1 1 11.77 4.23L13.33 5.67M13.33 2.67V5.67H10.33";
 
 std::u16string SourceTag(const UserAgentPanelState& state) {
   if (state.selected != "auto")

@@ -21,6 +21,7 @@
 #include "components/password_manager/core/browser/password_store/password_form_converters.h"
 #include "components/password_manager/core/browser/ui/weak_check_utility.h"
 #include "components/vector_icons/vector_icons.h"
+#include "chromium/prototype/zitter_icons.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
@@ -346,12 +347,12 @@ void PasswordsPanel::Rebuild() {
       };
       auto* login = line(T(u"Login"), credential.username_value.empty() ? T(u"bez loginu") : credential.username_value, PanelScene::Tone::kInk);
       scene_->AddIconAction(login, base::BindRepeating([](std::u16string value) { ui::ScopedClipboardWriter(ui::ClipboardBuffer::kCopyPaste).WriteText(value); },
-                                                       credential.username_value), T(u"Kopiuj login"), &vector_icons::kContentCopyIcon);
+                                                       credential.username_value), T(u"Kopiuj login"), &zitter_icons::kContentCopyIcon);
       auto* password = line(T(u"Hasło"), revealed_ ? credential.password_value.value() : std::u16string(14, u'•'), PanelScene::Tone::kInk);
       auto* reveal = scene_->AddIconAction(password, base::BindRepeating([](base::WeakPtr<PasswordsPanel> panel) { if (panel) panel->RevealPassword(false); }, weak),
-                            revealed_ ? T(u"Ukryj hasło") : T(u"Pokaż hasło"), revealed_ ? &vector_icons::kVisibilityOffIcon : &vector_icons::kVisibilityIcon);
+                            revealed_ ? T(u"Ukryj hasło") : T(u"Pokaż hasło"), revealed_ ? &zitter_icons::kVisibilityOffIcon : &zitter_icons::kVisibilityIcon);
       auto* copy = scene_->AddIconAction(password, base::BindRepeating([](base::WeakPtr<PasswordsPanel> panel) { if (panel) panel->RevealPassword(true); }, weak),
-                            T(u"Kopiuj hasło"), &vector_icons::kContentCopyIcon);
+                            T(u"Kopiuj hasło"), &zitter_icons::kContentCopyIcon);
       reveal->SetEnabled(!authenticator_factory_.is_null());
       copy->SetEnabled(!authenticator_factory_.is_null());
       line(T(u"Witryna"), base::UTF8ToUTF16(credential.url.spec()), PanelScene::Tone::kMuted);

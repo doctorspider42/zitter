@@ -10,7 +10,7 @@ namespace settings_icon {
 
 // Lucide Settings, as used in the assistant preview.
 inline constexpr gfx::PathElement kPath[] = {
-    gfx::CANVAS_DIMENSIONS, 24, gfx::STROKE, 2,
+    gfx::CANVAS_DIMENSIONS, 24, gfx::STROKE, 2.4f,  // 1.6 px at 16 px.
     gfx::MOVE_TO, 9.671f, 4.136f,
     gfx::R_ARC_TO, 2.34f, 2.34f, 0, 0, 1, 4.659f, 0,
     gfx::R_ARC_TO, 2.34f, 2.34f, 0, 0, 0, 3.319f, 1.915f,

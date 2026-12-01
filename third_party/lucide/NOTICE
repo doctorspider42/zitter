@@ -1,0 +1,7 @@
+Lucide icons
+Distributed under the ISC License (see LICENSE).
+
+Zitter's line icons (sidebar folders and the icon set in the "Zitter icons"
+design) are redrawn from Lucide (https://lucide.dev) to Zitter's 16 px grid,
+1.6 px stroke and corner radii. No Lucide source files are bundled; the
+redrawn geometry lives in chromium/prototype/sidebar_scene.rs.

@@ -112,6 +112,16 @@
       "rationale": "Unmodified, pinned Brave rules embedded for clipboard URL cleaning. NOTICE identifies the exact source."
     },
     {
+      "Name": "Lucide (icon geometry)",
+      "dir": "zitter/third_party/lucide",
+      "License": "ISC",
+      "License File": [
+        "@root/third_party/lucide/LICENSE",
+        "@root/third_party/lucide/NOTICE"
+      ],
+      "rationale": "Sidebar line icons (folders first) are redrawn from Lucide to the design system's 16 px grid in sidebar_scene.rs; ISC requires the notice in copies."
+    },
+    {
       "Name": "adblock-rust (Brave)",
       "dir": "third_party/rust/zitter_vendor/adblock",
       "License": "MPL-2.0",

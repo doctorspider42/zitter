@@ -60,9 +60,9 @@ namespace zitter::content_embedder {
 
 namespace {
 
-constexpr char kBackIcon[] = "M10 3.5 5.5 8l4.5 4.5";
-constexpr char kReloadIcon[] = "M12.5 8a4.5 4.5 0 1 1-1.3-3.2M12.5 3v2.3h-2.3";
-constexpr char kOpenInBrowserIcon[] = "M9 3h4v4M13 3 7.5 8.5M11.5 9.5V13H3V4.5h3.5";
+constexpr char kBackIcon[] = "M9.75 4.25 6 8l3.75 3.75";
+constexpr char kReloadIcon[] = "M13.33 8A5.33 5.33 0 1 1 11.77 4.23L13.33 5.67M13.33 2.67V5.67H10.33";
+constexpr char kOpenInBrowserIcon[] = "M9.5 2.5h4v4M13.5 2.5 8 8M12 9.5V12a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 12V5.5A1.5 1.5 0 0 1 4 4h2.5";
 constexpr int kToolbarHeight = 36;
 
 #if BUILDFLAG(IS_MAC)

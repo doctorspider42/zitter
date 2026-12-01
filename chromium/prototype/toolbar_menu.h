@@ -24,8 +24,10 @@ namespace zitter::prototype {
 inline constexpr int kMenuWidth = 296;
 inline constexpr int kFooterHeight = 30;
 inline constexpr char kWarnIcon[] = "M8 2.5 14 13H2zM8 6.5v3M8 11.2v.1";
+// StrokeIcon paints this as the icon set's settings gear (settings_icon.h); the
+// path is the same cog for any other renderer.
 inline constexpr char kGearIcon[] =
-    "M8 2v1.5M8 12.5V14M2 8h1.5M12.5 8H14M3.8 3.8l1 1M11.2 11.2l1 1M3.8 12.2l1-1M11.2 4.8l1-1";
+    "M6.73 3.58L7.05 1.98 8.95 1.98 9.27 3.58 10.23 3.98 11.59 3.06 12.94 4.41 12.02 5.77 12.42 6.73 14.02 7.05 14.02 8.95 12.42 9.27 12.02 10.23 12.94 11.59 11.59 12.94 10.23 12.02 9.27 12.42 8.95 14.02 7.05 14.02 6.73 12.42 5.77 12.02 4.41 12.94 3.06 11.59 3.98 10.23 3.58 9.27 1.98 8.95 1.98 7.05 3.58 6.73 3.98 5.77 3.06 4.41 4.41 3.06 5.77 3.98zM10 8a2 2 0 1 1-4 0a2 2 0 1 1 4 0";
 inline constexpr char kShieldIcon[] =
     "M8 2.5 13 4.5V8a5 6 0 0 1-5 5.5A5 6 0 0 1 3 8V4.5zM5.5 7.5h5";
 inline constexpr char kShieldOffIcon[] =

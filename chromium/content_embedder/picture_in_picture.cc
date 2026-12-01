@@ -23,6 +23,7 @@
 #include "cc/layers/deadline_policy.h"
 #include "chromium/prototype/i18n.h"
 #include "components/vector_icons/vector_icons.h"
+#include "chromium/prototype/zitter_icons.h"
 #include "components/viz/common/surfaces/frame_sink_id.h"
 #include "components/viz/common/surfaces/surface_id.h"
 #include "content/public/browser/browser_context.h"
@@ -445,22 +446,22 @@ class VideoPictureInPictureWindow final : public content::VideoOverlayWindow,
       return base::BindRepeating(method, base::Unretained(this));
     };
     mute_ = controls_->AddChildView(MakeIconButton(
-        bind(&VideoPictureInPictureWindow::ToggleMute), vector_icons::kVolumeUpIcon,
+        bind(&VideoPictureInPictureWindow::ToggleMute), zitter_icons::kVolumeUpIcon,
         kIconSize, kButtonSize, prototype::T(u"Wycisz")));
     back_to_tab_ = controls_->AddChildView(MakeIconButton(
-        bind(&VideoPictureInPictureWindow::BackToTab), vector_icons::kBackToTabIcon,
+        bind(&VideoPictureInPictureWindow::BackToTab), zitter_icons::kBackToTabIcon,
         kIconSize, kButtonSize, prototype::T(u"Wróć do karty")));
     close_ = controls_->AddChildView(MakeIconButton(
-        bind(&VideoPictureInPictureWindow::CloseWindow), vector_icons::kCloseIcon,
+        bind(&VideoPictureInPictureWindow::CloseWindow), zitter_icons::kCloseIcon,
         kIconSize, kButtonSize, prototype::T(u"Zamknij")));
     previous_track_ = controls_->AddChildView(MakeIconButton(
-        bind(&VideoPictureInPictureWindow::PreviousTrack), vector_icons::kSkipPreviousIcon,
+        bind(&VideoPictureInPictureWindow::PreviousTrack), zitter_icons::kSkipPreviousIcon,
         kIconSize, kButtonSize, prototype::T(u"Poprzedni utwór")));
     play_pause_ = controls_->AddChildView(MakeIconButton(
-        bind(&VideoPictureInPictureWindow::TogglePlayPause), vector_icons::kPauseIcon,
+        bind(&VideoPictureInPictureWindow::TogglePlayPause), zitter_icons::kPauseIcon,
         kPlayIconSize, kPlayButtonSize, prototype::T(u"Wstrzymaj")));
     next_track_ = controls_->AddChildView(MakeIconButton(
-        bind(&VideoPictureInPictureWindow::NextTrack), vector_icons::kSkipNextIcon,
+        bind(&VideoPictureInPictureWindow::NextTrack), zitter_icons::kSkipNextIcon,
         kIconSize, kButtonSize, prototype::T(u"Następny utwór")));
     skip_ad_ = controls_->AddChildView(MakeTextButton(
         bind(&VideoPictureInPictureWindow::SkipAd), prototype::T(u"Pomiń reklamę")));
@@ -533,8 +534,8 @@ class VideoPictureInPictureWindow final : public content::VideoOverlayWindow,
 
   void SetPlaybackState(PlaybackState playback_state) override {
     playing_ = playback_state == kPlaying;
-    SetButtonIcon(*play_pause_, playing_ ? vector_icons::kPauseIcon
-                                         : vector_icons::kPlayArrowIcon,
+    SetButtonIcon(*play_pause_, playing_ ? zitter_icons::kPauseIcon
+                                         : zitter_icons::kPlayArrowIcon,
                   kPlayIconSize);
     SetButtonLabel(*play_pause_,
                    playing_ ? prototype::T(u"Wstrzymaj") : prototype::T(u"Odtwórz"));
@@ -566,7 +567,7 @@ class VideoPictureInPictureWindow final : public content::VideoOverlayWindow,
 
   void SetMediaMuted(bool muted) override {
     muted_ = muted;
-    SetButtonIcon(*mute_, muted_ ? vector_icons::kVolumeOffIcon : vector_icons::kVolumeUpIcon,
+    SetButtonIcon(*mute_, muted_ ? zitter_icons::kVolumeOffIcon : zitter_icons::kVolumeUpIcon,
                   kIconSize);
     SetButtonLabel(*mute_, muted_ ? prototype::T(u"Włącz dźwięk") : prototype::T(u"Wycisz"));
   }
@@ -829,13 +830,13 @@ class DocumentPictureInPictureWindow final : public views::WidgetObserver {
     back_to_tab_ = contents->AddChildView(MakeIconButton(
         base::BindRepeating(&DocumentPictureInPictureWindow::Leave, base::Unretained(this),
                             PictureInPicture::CloseReason::kBackToTab),
-        vector_icons::kBackToTabIcon, kIconSize, kHeaderButtonSize,
+        zitter_icons::kBackToTabIcon, kIconSize, kHeaderButtonSize,
         prototype::T(u"Wróć do karty")));
     back_to_tab_->SetVisible(!(options && options->disallow_return_to_opener));
     close_ = contents->AddChildView(MakeIconButton(
         base::BindRepeating(&DocumentPictureInPictureWindow::Leave, base::Unretained(this),
                             PictureInPicture::CloseReason::kCloseAndPause),
-        vector_icons::kCloseIcon, kIconSize, kHeaderButtonSize, prototype::T(u"Zamknij")));
+        zitter_icons::kCloseIcon, kIconSize, kHeaderButtonSize, prototype::T(u"Zamknij")));
     if (offer_setting) {
       prompt_ = contents->AddChildView(std::make_unique<AutomaticSettingPrompt>(
           base::BindRepeating(&DocumentPictureInPictureWindow::OnPromptAnswered,

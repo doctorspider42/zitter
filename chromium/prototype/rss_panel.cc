@@ -24,6 +24,7 @@
 #include "chromium/prototype/sidebar_metal.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "components/vector_icons/vector_icons.h"
+#include "chromium/prototype/zitter_icons.h"
 #include "chromium/prototype/settings_icon.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/events/event.h"
@@ -229,7 +230,7 @@ void RssPanel::Show(RssReader& reader, views::View* parent, base::RepeatingCallb
   back_button_ = Action(back_actions, T(u"Wróć do czytnika"), base::BindRepeating(&RssPanel::BackToReader, weak));
   settings_button_ = scene_->AddIconAction(tools, base::BindRepeating(&RssPanel::OpenSettings, weak, false), T(u"Ustawienia RSS"), &kSettingsGearIcon);
   settings_button_->SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
-  refresh_button_ = scene_->AddIconAction(tools,base::BindRepeating([](base::WeakPtr<RssPanel> p){if(p)p->reader_->Refresh();},weak),T(u"Odśwież źródła"),&vector_icons::kRefreshIcon);
+  refresh_button_ = scene_->AddIconAction(tools,base::BindRepeating([](base::WeakPtr<RssPanel> p){if(p)p->reader_->Refresh();},weak),T(u"Odśwież źródła"),&zitter_icons::kRefreshIcon);
   refresh_button_->SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
   SetSidebarPanelLayout(tools,false,{},4);
   title->SetTooltipText(reader.is_private() ? T(u"Tryb prywatny · tylko w pamięci tego okna") : T(u"Źródła i odczyty są wspólne dla przestrzeni tego profilu."));
@@ -478,7 +479,7 @@ void RssPanel::Update() {
     if (index < urls.size()) { p->source_ = urls[index]; p->ScheduleUpdate(); }
   }, weak, picker, feed_urls));
   auto* source_tools = source_row->AddChildView(std::make_unique<views::View>());
-  scene_->AddIconAction(source_tools,base::BindRepeating([](base::WeakPtr<RssPanel> p){if(p)p->reader_->MarkAll(p->source_);},weak),T(u"Oznacz jako przeczytane"),&vector_icons::kChecklistIcon)->SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
+  scene_->AddIconAction(source_tools,base::BindRepeating([](base::WeakPtr<RssPanel> p){if(p)p->reader_->MarkAll(p->source_);},weak),T(u"Oznacz jako przeczytane"),&zitter_icons::kChecklistIcon)->SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
   SetSidebarPanelLayout(source_tools, false, {}, 8, nullptr, true);
   SetSidebarPanelLayout(source_row, false, {}, 8, picker, true);
   for (const auto& feed : reader_->feeds()) if (!feed.error.empty())

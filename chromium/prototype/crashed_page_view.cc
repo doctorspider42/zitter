@@ -27,7 +27,7 @@ constexpr int kPadding = 32;
 constexpr int kRadius = 20;
 constexpr int kSymbol = 44;
 constexpr int kButtonHeight = 32;
-constexpr char kReloadIcon[] = "M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3";
+constexpr char kReloadIcon[] = "M13.33 8A5.33 5.33 0 1 1 11.77 4.23L13.33 5.67M13.33 2.67V5.67H10.33";
 
 gfx::FontList TitleFont() { return DesignFont(2, 26, 600); }
 gfx::FontList HintFont() { return DesignFont(2, 15, 400); }

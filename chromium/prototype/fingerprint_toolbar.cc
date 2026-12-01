@@ -28,7 +28,7 @@ constexpr int kButton = 28;
 
 // Fingerprint ridges and a turn arrow.
 constexpr char kFingerprintIcon[] = "M4.2 4.2a5.5 5.5 0 0 1 7.6 0M3 11.5V9.5a5 5 0 0 1 10 0v1M5.5 13.5V9.5a2.5 2.5 0 0 1 5 0V12M8 9v5";
-constexpr char kTurnIcon[] = "M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3";
+constexpr char kTurnIcon[] = "M13.33 8A5.33 5.33 0 1 1 11.77 4.23L13.33 5.67M13.33 2.67V5.67H10.33";
 
 // Fingerprint protection in the bar, before the pinned actions: an IconButton
 // like theirs, shown while the profile's protection is on.
