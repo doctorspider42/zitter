@@ -5929,6 +5929,7 @@ void WorkspaceLab::ToggleAdblockShield() {
   adblock_shield_card_->Set(ProfileContext::AdblockCount(*page),
                           base::UTF8ToUTF16(url.host()));
   body->AddChildView(std::make_unique<prototype::MenuSeparator>(palette.line));
+  const size_t first_action = body->children().size();
   auto add_row = [&](const char* glyph, std::u16string title,
                      base::RepeatingClosure callback) {
     auto* row = body->AddChildView(std::make_unique<prototype::MenuRow>(
@@ -6014,7 +6015,10 @@ void WorkspaceLab::ToggleAdblockShield() {
         views::BoxLayout::Orientation::kVertical, gfx::Insets::TLBR(0, 12, 8, 12), 3));
     adblock_shield_requests_->SetVisible(false);
   }
-  body->AddChildView(std::make_unique<prototype::MenuSeparator>(palette.line));
+  // Page actions get their own group; with none (a new tab or an internal page)
+  // a second divider would sit straight under the first.
+  if (body->children().size() > first_action)
+    body->AddChildView(std::make_unique<prototype::MenuSeparator>(palette.line));
   auto* settings = add_row(
       prototype::kGearIcon, prototype::T(u"Ustawienia blokowania"),
       base::BindRepeating([](base::WeakPtr<WorkspaceLab> lab) {
