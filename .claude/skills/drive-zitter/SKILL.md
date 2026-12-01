@@ -35,7 +35,7 @@ python3 .claude/skills/verify-ui/scripts/ui.py launch --fresh    # empty spaces,
   On macOS it runs `build/ZitterContentLab.app`. On Windows it runs the Content
   build on a separate desktop and uses its named pipe for input and screenshots.
 - If you changed code, build first: use the `zitter-dev` build job if this session
-  has it, else `.claude/skills/verify-ui/scripts/build_app.sh`. See CLAUDE.md on
+  has it, else `.claude/skills/verify-ui/scripts/build_app.sh`. See AGENTS.md on
   the shared build directory. An app built before the automation channel (before
   0.9.7) has no socket; rebuild it.
 - `--open-panel <view>` opens a view at start without any clicks (`ui.py launch

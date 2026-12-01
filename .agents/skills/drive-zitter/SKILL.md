@@ -35,7 +35,7 @@ python3 .claude/skills/verify-ui/scripts/ui.py launch --fresh    # empty spaces,
   On macOS it runs `build/ZitterContentLab.app`. On Windows it runs the Content
   build on a separate desktop and uses its named pipe for input and screenshots.
 - If you changed code, build first: use the `zitter-dev` build job if this session
-  has it, else `.claude/skills/verify-ui/scripts/build_app.sh`. See CLAUDE.md on
+  has it, else `.claude/skills/verify-ui/scripts/build_app.sh`. See AGENTS.md on
   the shared build directory. An app built before the automation channel (before
   0.9.7) has no socket; rebuild it.
 - `--open-panel <view>` opens a view at start without any clicks (`ui.py launch
@@ -65,6 +65,12 @@ ui.py tree --window main --all   # unnamed views too
 
 Window names: `main` ("Zitter"), `sidebar` ("Zitter — Karty"), `panel` (space
 settings). Any other window: part of its title (`--window Paleta`) or its id.
+
+On Windows the floating (unpinned) sidebar is a child widget inside the main
+window, not a window of its own. `ui.py windows` lists it with the main
+window's id; `--window sidebar` still finds it by title, and its `shot` is the
+main window's frame cut to the sidebar, blur included. The pinned sidebar is
+its own window.
 
 Prefer acting **by name**. Names are accessible names, so they follow the UI
 language: Polish by default, for example "Adres strony", "Opcje karty",
@@ -128,8 +134,8 @@ ui.py frames build/screens/anim.png --window main --then-name "Dodaj kartę" \
 
 - `frames` runs the `--then-*` action, then takes `--count` frames `--interval` ms
   apart. They land on one contact sheet, each labeled `#n +ms`.
-- Starting actions: `--then-click X Y` (with `--window`, window points),
-  `--then-name N` or `--then-key K` (with `--mod`).
+- Starting actions: `--then-click X Y` or `--then-move X Y` (hover; with
+  `--window`, window points), `--then-name N` or `--then-key K` (with `--mod`).
 - Defaults: `--scale 0.5`, up to 4 columns (`--columns`). `--delay` waits before the
   first frame. `--separate` writes one file per frame.
 - Frames follow the compositor, so 16 ms steps are the floor. Two frames with almost
@@ -168,6 +174,13 @@ answers each with one line. See `automation()` in `ui.py`. Commands: `ping`,
   can also hold commands until it closes.
 - Drag and drop between apps (files from Finder) isn't possible.
 - **Windows:** use `ui.py` for compositor captures and in-app input. Ask before using `--cursor` or `shot --screen`.
+- **Auto-hide reads the real cursor.** The floating sidebar hides about 250 ms
+  after the system cursor leaves it, wherever `ui.py move` put the synthetic
+  one. Act right after revealing it (`move 900 400` then `move 2 400 --window
+  main`, which needs a fresh enter), or open a menu, which keeps it open.
+  `frames --then-move 2 400 --window main` records the slide in.
+- Synthetic `drag` doesn't reorder sidebar rows or open the split-view drop;
+  check those by hand.
 - A clicked control edits the test workspace (selected tab, emoji, a new space).
   `launch --fresh` resets it.
 

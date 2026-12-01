@@ -74,7 +74,7 @@ All in [`tools/remote_build/`](../tools/remote_build/):
    ```
 4. Add `windows-remote.args.gn` to the output directory's `args.gn`, then
    `gn gen` with `DEPOT_TOOLS_WIN_TOOLCHAIN=1`. Use an existing output directory
-   (CLAUDE.md, "Build directories and disk space").
+   (AGENTS.md, "Build directories and disk space").
 
 ### Another PC as a worker
 

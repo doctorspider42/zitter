@@ -15,7 +15,7 @@ against the design, and fixed until it matches.
 ## The loop
 
 1. **Build and package.** Make sure no other session is building in the shared
-   directory (`pgrep -fl "ninja|build.sh"`; see CLAUDE.md), then:
+   directory (`pgrep -fl "ninja|build.sh"`; see AGENTS.md), then:
    ```bash
    zsh .claude/skills/verify-ui/scripts/build_app.sh
    ```

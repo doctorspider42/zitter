@@ -95,7 +95,7 @@ first build after an update recompiles everything. Plan for one or more days.
    Windows and many hours locally on the Mac. On the PC, `fresh_build.py` keeps
    the old `src` aside, which needs about 100 GB free. Check that no build runs
    on either machine (`fire.py --check` does). Agree the window with sessions
-   that use the checkouts (CLAUDE.md, "Shared build directory").
+   that use the checkouts (AGENTS.md, "Shared build directory").
 3. **Pin the revision.** Update `chromium/revision.json` (`revision`, `status`
    with the Chrome version and tag, `verified_on`) on a branch.
 4. **Windows checkout.** If `TOOLCHAIN_HASH` in the new `build/vs_toolchain.py`
@@ -125,7 +125,7 @@ first build after an update recompiles everything. Plan for one or more days.
    its compiles and the scheduler retries them on the others.
 7. **Make it build and pass.** Fix staging patches that no longer apply and
    compile errors on both platforms; commit the fixes on the branch. Then run the
-   tests CLAUDE.md lists (Rust `sidebar_scene_unittests`,
+   tests AGENTS.md lists (Rust `sidebar_scene_unittests`,
    `zitter_network_policy_tests`, `arc_importer_unittests`, the Python suite)
    and the `verify_content_*` checks the update touches, and check the app with
    the `verify-ui` skill on both platforms.
