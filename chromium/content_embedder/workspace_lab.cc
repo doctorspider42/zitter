@@ -5257,8 +5257,10 @@ bool WorkspaceLab::RunShortcut(std::string id, bool show_tab_switcher) {
   if (id == "exit_fullscreen")
     return ExitPageFullscreen();
   if (id == "toggle_window_fullscreen") {
-    if (!ExitPageFullscreen())
+    if (!ExitPageFullscreen()) {
       widget_->SetFullscreen(!widget_->IsFullscreen());
+      shell_->SetWindowFullscreen(widget_->IsFullscreen());
+    }
     return true;
   }
   if (id == "assistant" || id == "assistant_hover")
@@ -11728,6 +11730,7 @@ void WorkspaceLab::SetPageFullscreen(content::WebContents* page, bool enter) {
       view->holder()->SetNativeViewCornerRadii(gfx::RoundedCornersF(10));
     }
     widget_->SetFullscreen(window_was_fullscreen_);
+    shell_->SetWindowFullscreen(widget_->IsFullscreen());
     ShowTab();
     if (from_peek) {
       const auto* workspace = model_.Find(peek_workspace_id_);
@@ -11791,6 +11794,7 @@ void WorkspaceLab::OnWidgetShowStateChanged(views::Widget* widget) {
     window_was_fullscreen_ = false;
     ExitPageFullscreen();
   }
+  if (shell_) shell_->SetWindowFullscreen(widget->IsFullscreen());
   if (!window_placement_at_close_ && model_.active() && !widget->IsMinimized() &&
       CanEditWorkspace()) {
     PersistWorkspaceChanges();

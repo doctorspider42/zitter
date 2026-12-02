@@ -17582,15 +17582,21 @@ void WorkspaceShell::StepSidebarAnimation() {
     if (widget_->IsActive()) RestorePageFocus();
   }
 }
+void WorkspaceShell::SetWindowFullscreen(bool fullscreen) {
+  if (window_fullscreen_ == fullscreen) return;
+  window_fullscreen_ = fullscreen;
+  SetContentFullscreen(content_fullscreen_page_);
+}
 void WorkspaceShell::SetContentFullscreen(views::View* page) {
-  content_fullscreen_ = page != nullptr;
+  content_fullscreen_page_ = page;
+  content_fullscreen_ = page != nullptr || window_fullscreen_;
   auto* root = static_cast<ShellRoot*>(root_.get());
   root->content_fullscreen = content_fullscreen_;
   SetDeveloperPage(developer_url_, developer_allowed_, developer_compare_);
   for (auto* chrome : {root->header.get(), root->caption.get(), root->app_menu.get(), root->trailing.get()})
     if (chrome) chrome->SetVisible(!content_fullscreen_);
   static_cast<PaneHost*>(content_host_.get())->SetFullscreen(page);
-  if (page) {
+  if (content_fullscreen_) {
     CloseOverlays();
     sidebar_hover_timer_.Stop(); sidebar_slide_timer_.Stop();
     sidebar_widget_->Hide();

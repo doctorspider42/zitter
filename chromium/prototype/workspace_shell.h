@@ -442,6 +442,8 @@ class WorkspaceShell final : public ui::EventHandler,
   const std::vector<PaletteResult>& suggestions() const { return suggestions_; }
   void ShowSidebar();
   void SetContentFullscreen(views::View* page);
+  // Window fullscreen (F11) hides the sidebar and window chrome; splits stay.
+  void SetWindowFullscreen(bool fullscreen);
   void AnimateReload();
   bool reload_animating_for_testing() const { return reload_timer_.IsRunning(); }
   views::View* copy_url_button_for_testing() const { return copy_url_button_; }
@@ -2011,6 +2013,8 @@ class WorkspaceShell final : public ui::EventHandler,
   size_t sidebar_slide_generation_ = 0;
   bool sidebar_hover_armed_ = false;
   bool content_fullscreen_ = false;
+  bool window_fullscreen_ = false;
+  raw_ptr<views::View> content_fullscreen_page_ = nullptr;
   base::RepeatingTimer reload_timer_;
   base::TimeTicks reload_started_;
   void StepReloadAnimation();
