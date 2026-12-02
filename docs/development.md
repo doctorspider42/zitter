@@ -66,7 +66,8 @@ each visible half also has a
 header with its title, that menu (⋯) and a close button; the divider between the
 pages is draggable. Rebuild the icon with `python3 tools/build_icon.py`.
 
-Windows uses the separate Original XL source, `assets/icon/zitter-windows.svg`.
+Windows uses the separate source `assets/icon/zitter-windows.svg`: the macOS ket
+on a full-size tile, with a larger z so it reads in the taskbar.
 Rebuild `chromium/app/zitter.ico` with
 `python tools/build_windows_icon.py --chromium "PATH_TO_CHROMIUM_OR_EDGE"`
 (requires Pillow). The ICO includes 16, 20, 24, 32, 40, 48, 64, 128 and 256 px
