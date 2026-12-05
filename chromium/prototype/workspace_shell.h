@@ -568,9 +568,11 @@ class WorkspaceShell final : public ui::EventHandler,
   ui::SimpleMenuModel* app_menu_for_testing() const { return app_menu_.get(); }
   // Preferences on the Privacy category (fingerprint protection).
   void OpenPrivacySettings();
+  // Preferences on the Search category, where search engines are edited.
+  void OpenSearchSettings();
   void OpenExtensionsSettings();
   void RevealProfileFavorite(std::string_view id);
-  void OpenTools(int page, bool return_to_settings = false);  // 0: Time Machine, 1: shortcuts, 2: search providers.
+  void OpenTools(int page, bool return_to_settings = false);  // 0: Time Machine, 1: shortcuts.
   void SyncShortcuts() { RefreshKeyRegistrations(); }
   bool CaptureShortcut(const ui::Accelerator& accelerator);
   std::string ShortcutFor(const ui::Accelerator& accelerator) const;
@@ -723,7 +725,6 @@ class WorkspaceShell final : public ui::EventHandler,
   views::View* clear_checkbox_for_testing(size_t index) const;
   bool clear_choices_metal_visible_for_testing() const;
   views::View* theme_picker() const { return theme_picker_; }
-  views::View* search_engine_picker() const { return search_engine_picker_; }
   views::View* preference_choice_for_testing(std::string_view key) const;
   std::optional<size_t> preference_choice_selection_for_testing(std::string_view key) const;
   size_t preference_choice_count_for_testing(std::string_view key) const;
@@ -1051,9 +1052,6 @@ class WorkspaceShell final : public ui::EventHandler,
   }
   bool HandlePreferenceEditorKey(EditorControl* sender,const ui::KeyEvent& event);
   bool HandleToolsEditorKey(EditorControl* sender,const ui::KeyEvent& event);
-  EditorControl* provider_input(size_t index) const {
-    return std::array<EditorControl*,3>{provider_name_,provider_keyword_,provider_url_}.at(index);
-  }
 
  private:
   using Suggestion = PaletteResult;
@@ -1162,9 +1160,6 @@ class WorkspaceShell final : public ui::EventHandler,
   raw_ptr<views::View> tools_title_ = nullptr;
   raw_ptr<views::View> tools_status_ = nullptr;
   raw_ptr<EditorControl> shortcut_chord_ = nullptr;
-  raw_ptr<EditorControl> provider_name_ = nullptr;
-  raw_ptr<EditorControl> provider_keyword_ = nullptr;
-  raw_ptr<EditorControl> provider_url_ = nullptr;
   raw_ptr<views::View> tools_picker_ = nullptr;
   raw_ptr<PanelViewport> tools_scroll_ = nullptr;
   bool browsing_data_busy_ = false;
@@ -1437,6 +1432,12 @@ class WorkspaceShell final : public ui::EventHandler,
   void SchedulePreferenceChrome();
   bool PreferenceChromeVisible() const;
   views::View* AddPreferenceCopy(views::View* parent,std::u16string text,SkColor tone,int delta,int weight,bool multiline);
+  void BuildSearchEngines(views::View* parent);
+  void RefreshSearchEngines();
+  void RefreshSearchProbe();
+  void EditSearchEngine(std::optional<std::string> keyword);
+  void SyncSearchEngineDraft();
+  std::string DefaultSearchKeyword() const;
   void SetPreferenceCopyTone(views::View* view,SkColor tone);
   void RefreshProfileControls();
   sidebar::ProfileControls CurrentProfileControls();
@@ -1531,7 +1532,25 @@ class WorkspaceShell final : public ui::EventHandler,
   raw_ptr<views::View> general_root_ = nullptr;
   raw_ptr<PanelViewport> general_scroll_ = nullptr;
   raw_ptr<views::View> theme_picker_ = nullptr;
-  raw_ptr<views::View> search_engine_picker_ = nullptr;
+  // The page title: the category's name, or "Preferencje" while searching.
+  raw_ptr<views::View> preferences_title_ = nullptr;
+  // Privacy tiles' icons by preference key; lit while the switch is on.
+  std::map<std::string, raw_ptr<views::View>> preference_tile_icons_;
+  // Preferences › Search: the probe field, the engine tiles and the editor
+  // of the selected engine (design: Search).
+  raw_ptr<EditorControl> search_probe_ = nullptr;
+  raw_ptr<views::View> search_probe_line_ = nullptr;
+  raw_ptr<views::View> search_engines_grid_ = nullptr;
+  raw_ptr<views::View> search_engine_editor_ = nullptr;
+  raw_ptr<EditorControl> search_edit_name_ = nullptr;
+  raw_ptr<EditorControl> search_edit_keyword_ = nullptr;
+  raw_ptr<EditorControl> search_edit_url_ = nullptr;
+  raw_ptr<views::View> search_edit_problem_ = nullptr;
+  raw_ptr<views::View> search_edit_make_default_ = nullptr;
+  raw_ptr<views::View> search_edit_default_ = nullptr;
+  raw_ptr<views::View> search_edit_remove_ = nullptr;
+  // The keyword of the engine in the editor; empty while a new one is unsaved.
+  std::optional<std::string> search_editing_;
   raw_ptr<views::View> sidebar_check_ = nullptr;
   raw_ptr<views::View> workspace_names_check_ = nullptr;
   raw_ptr<views::View> folders_collapsed_check_ = nullptr;
@@ -1556,6 +1575,8 @@ class WorkspaceShell final : public ui::EventHandler,
     raw_ptr<views::View> view;
     raw_ptr<views::View> navigation;
     std::vector<PreferenceRow> rows;
+    raw_ptr<views::View> title = nullptr;
+    std::u16string name;
   };
   std::vector<PreferenceSection> preference_sections_;
   // Rows that share one card (Asystent AI: permissions, safeguards); a card is

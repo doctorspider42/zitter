@@ -2621,6 +2621,269 @@ class ShortcutGlyph final : public views::Button {
 };
 BEGIN_METADATA(ShortcutGlyph)
 END_METADATA
+// Preferences › Search (design: Search). Each search engine is a tile; the
+// selected one opens an editor below the grid, in the same page.
+SkPath SearchStarPath(gfx::PointF center,float outer){
+  SkPathBuilder path;const float inner=outer*0.45f;
+  for(int i=0;i<10;++i){
+    const float radius=i%2?inner:outer;const double angle=-std::numbers::pi/2+i*std::numbers::pi/5;
+    const SkPoint point{center.x()+radius*static_cast<float>(std::cos(angle)),center.y()+radius*static_cast<float>(std::sin(angle))};
+    if(i)path.lineTo(point);else path.moveTo(point);
+  }
+  path.close();return path.detach();
+}
+class SearchEngineTile final : public views::Button {
+  METADATA_HEADER(SearchEngineTile,views::Button)
+ public:
+  struct Model { std::u16string name, keyword, host; bool is_default=false; bool selected=false; };
+  // An empty name with no keyword is the "add" tile.
+  SearchEngineTile(PressedCallback pressed,Model model):views::Button(std::move(pressed)){
+    SetFocusBehavior(views::PlatformStyle::kDefaultFocusBehavior);views::FocusRing::Install(this);
+    views::InstallRoundRectHighlightPathGenerator(this,gfx::Insets(),12);
+    Update(std::move(model));
+  }
+  void Update(Model model){
+    model_=std::move(model);const bool add=model_.keyword.empty();
+    std::u16string name=add?T(u"Dodaj wyszukiwarkę"):model_.name+u", "+model_.keyword;
+    if(model_.is_default)name+=u", "+T(u"Domyślna");
+    GetViewAccessibility().SetName(name);
+    if(!add)GetViewAccessibility().SetCheckedState(model_.selected?ax::mojom::CheckedState::kTrue:ax::mojom::CheckedState::kFalse);
+    SetTooltipText(add?T(u"Dodaj wyszukiwarkę"):model_.host);SchedulePaint();
+  }
+  const std::u16string& keyword() const{return model_.keyword;}
+  gfx::Size CalculatePreferredSize(const views::SizeBounds&) const override{return gfx::Size(168,88);}
+  void OnMouseEntered(const ui::MouseEvent& event) override{views::Button::OnMouseEntered(event);SchedulePaint();}
+  void OnMouseExited(const ui::MouseEvent& event) override{views::Button::OnMouseExited(event);SchedulePaint();}
+  void PaintButtonContents(gfx::Canvas* canvas) override{
+    const auto p=Palette(this);const auto bounds=GetLocalBounds();
+    const bool hot=IsMouseHovered()||GetState()==STATE_PRESSED;
+    if(model_.keyword.empty()){
+      if(hot)FillRound(canvas,bounds,12,p.bg_hover);
+      cc::PaintFlags dash;dash.setAntiAlias(true);dash.setStyle(cc::PaintFlags::kStroke_Style);dash.setStrokeWidth(1.5f);dash.setColor(p.line_strong);
+      const SkScalar intervals[]={5,4};dash.setPathEffect(cc::PathEffect::MakeDash(intervals,2,0));
+      auto edge=gfx::RectF(bounds);edge.Inset(0.75f);canvas->DrawRoundRect(edge,12,dash);
+      const gfx::Point c=bounds.CenterPoint();
+      FillRound(canvas,gfx::Rect(c.x()-16,c.y()-16,32,32),16,hot?p.bg_raised:p.bg_hover);
+      cc::PaintFlags plus;plus.setAntiAlias(true);plus.setStyle(cc::PaintFlags::kStroke_Style);plus.setStrokeWidth(1.6f);plus.setStrokeCap(cc::PaintFlags::kRound_Cap);plus.setColor(p.ink);
+      SkPathBuilder path;path.moveTo(c.x(),c.y()-5.5f);path.lineTo(c.x(),c.y()+5.5f);path.moveTo(c.x()-5.5f,c.y());path.lineTo(c.x()+5.5f,c.y());
+      canvas->DrawPath(path.detach(),plus);return;
+    }
+    FillRound(canvas,bounds,12,hot&&!model_.selected?Mix(p.bg_hover,p.bg_raised,55):p.bg_raised);
+    if(model_.selected){
+      cc::PaintFlags ring;ring.setAntiAlias(true);ring.setStyle(cc::PaintFlags::kStroke_Style);ring.setStrokeWidth(2);ring.setColor(p.accent);
+      auto edge=gfx::RectF(bounds);edge.Inset(1);canvas->DrawRoundRect(edge,11,ring);
+    }else{StrokeRound(canvas,bounds,12,p.line);}
+    const gfx::Rect monogram(14,14,32,32);
+    FillRound(canvas,monogram,8,model_.selected?p.accent:p.bg_hover);
+    const std::u16string letter=model_.name.empty()?u"?":base::i18n::ToUpper(model_.name.substr(0,1));
+    canvas->DrawStringRectWithFlags(letter,DesignFont(2,14,700,false),model_.selected?p.on_accent:p.ink,monogram,gfx::Canvas::TEXT_ALIGN_CENTER);
+    const int cap_width=std::max(24,gfx::GetStringWidth(model_.keyword,KeycapFont())+14);
+    const gfx::Rect cap(bounds.width()-14-cap_width,18,cap_width,22);
+    FillRound(canvas,cap,5,p.bg_void);
+    FillRound(canvas,gfx::Rect(cap.x(),cap.y(),cap.width(),cap.height()-2),5,p.bg_hover);
+    StrokeRound(canvas,cap,5,p.line);
+    canvas->DrawStringRectWithFlags(model_.keyword,KeycapFont(),p.ink,gfx::Rect(cap.x(),cap.y(),cap.width(),cap.height()-2),gfx::Canvas::TEXT_ALIGN_CENTER);
+    const auto font=DesignFont(2,13,600,false);
+    const int star=model_.is_default?18:0;
+    const int name_width=std::min(gfx::GetStringWidth(model_.name,font),bounds.width()-28-star);
+    const gfx::Rect name(14,bounds.height()-14-18,name_width,18);
+    canvas->DrawStringRect(model_.name,font,p.ink,name);
+    if(model_.is_default){
+      cc::PaintFlags fill;fill.setAntiAlias(true);fill.setColor(p.accent_ink);
+      canvas->DrawPath(SearchStarPath(gfx::PointF(name.right()+11,name.CenterPoint().y()),6),fill);
+    }
+  }
+ private:
+  Model model_;
+};
+BEGIN_METADATA(SearchEngineTile)
+END_METADATA
+// Equal tiles in as many columns as fit, 12 px apart.
+class SearchEngineGrid final : public views::View {
+  METADATA_HEADER(SearchEngineGrid,views::View)
+ public:
+  static constexpr int kGap=12;static constexpr int kTile=88;static constexpr int kMinWidth=168;
+  gfx::Size CalculatePreferredSize(const views::SizeBounds& available) const override{
+    const int width=available.width().is_bounded()?available.width().value():width_or(4*kMinWidth+3*kGap);
+    return gfx::Size(width,HeightFor(width));
+  }
+  void Layout(PassKey) override{
+    const int columns=Columns(width());const int tile_width=(width()-(columns-1)*kGap)/columns;
+    for(size_t i=0;i<children().size();++i){
+      const int column=static_cast<int>(i)%columns;const int row=static_cast<int>(i)/columns;
+      children()[i]->SetBounds(column*(tile_width+kGap),row*(kTile+kGap),tile_width,kTile);
+    }
+  }
+ private:
+  int width_or(int fallback) const{return width()>0?width():fallback;}
+  static int Columns(int width){return std::max(1,(width+kGap)/(kMinWidth+kGap));}
+  int HeightFor(int width) const{
+    if(children().empty())return 0;
+    const int rows=(static_cast<int>(children().size())+Columns(width)-1)/Columns(width);
+    return rows*kTile+(rows-1)*kGap;
+  }
+};
+BEGIN_METADATA(SearchEngineGrid)
+END_METADATA
+// The editor's 36 px round icon buttons: make default, the default mark, remove.
+class SearchEngineGlyph final : public views::Button {
+  METADATA_HEADER(SearchEngineGlyph,views::Button)
+ public:
+  enum class Kind { kMakeDefault, kDefault, kRemove };
+  SearchEngineGlyph(PressedCallback pressed,Kind kind,std::u16string name):views::Button(std::move(pressed)),kind_(kind){
+    GetViewAccessibility().SetName(name);SetTooltipText(name);
+    if(kind_==Kind::kDefault){SetFocusBehavior(FocusBehavior::NEVER);GetViewAccessibility().SetRole(ax::mojom::Role::kImage);}
+    else{SetFocusBehavior(views::PlatformStyle::kDefaultFocusBehavior);views::FocusRing::Install(this);views::InstallCircleHighlightPathGenerator(this);}
+  }
+  gfx::Size CalculatePreferredSize(const views::SizeBounds&) const override{return gfx::Size(36,36);}
+  void OnMouseEntered(const ui::MouseEvent& event) override{views::Button::OnMouseEntered(event);SchedulePaint();}
+  void OnMouseExited(const ui::MouseEvent& event) override{views::Button::OnMouseExited(event);SchedulePaint();}
+  void PaintButtonContents(gfx::Canvas* canvas) override{
+    const auto p=Palette(this);const auto bounds=GetLocalBounds();const gfx::PointF c(bounds.CenterPoint());
+    const bool hot=kind_!=Kind::kDefault&&(IsMouseHovered()||GetState()==STATE_PRESSED);
+    if(kind_==Kind::kDefault)FillRound(canvas,bounds,18,p.accent_soft);
+    else if(hot)FillRound(canvas,bounds,18,kind_==Kind::kRemove?Mix(p.danger,p.bg_raised,16):p.bg_hover);
+    cc::PaintFlags stroke;stroke.setAntiAlias(true);stroke.setStyle(cc::PaintFlags::kStroke_Style);stroke.setStrokeWidth(1.6f);
+    stroke.setStrokeCap(cc::PaintFlags::kRound_Cap);stroke.setStrokeJoin(cc::PaintFlags::kRound_Join);
+    if(kind_==Kind::kRemove){
+      stroke.setColor(p.danger);SkPathBuilder path;
+      path.moveTo(c.x()-6,c.y()-4);path.lineTo(c.x()+6,c.y()-4);
+      path.moveTo(c.x()-2.5f,c.y()-4);path.lineTo(c.x()-2.5f,c.y()-6.5f);path.lineTo(c.x()+2.5f,c.y()-6.5f);path.lineTo(c.x()+2.5f,c.y()-4);
+      path.moveTo(c.x()-4.5f,c.y()-4);path.lineTo(c.x()-3.7f,c.y()+6.5f);path.lineTo(c.x()+3.7f,c.y()+6.5f);path.lineTo(c.x()+4.5f,c.y()-4);
+      canvas->DrawPath(path.detach(),stroke);return;
+    }
+    const auto star=SearchStarPath(c,7);
+    if(kind_==Kind::kDefault){cc::PaintFlags fill;fill.setAntiAlias(true);fill.setColor(p.accent_ink);canvas->DrawPath(star,fill);return;}
+    stroke.setColor(hot?p.ink:p.ink_muted);canvas->DrawPath(star,stroke);
+  }
+ private:
+  Kind kind_;
+};
+BEGIN_METADATA(SearchEngineGlyph)
+END_METADATA
+// Where the typed probe goes: host in ink, path muted, the query in accent ink.
+class SearchProbeLine final : public views::View {
+  METADATA_HEADER(SearchProbeLine,views::View)
+ public:
+  SearchProbeLine(){SetCanProcessEventsWithinSubtree(false);}
+  void SetParts(std::u16string engine,std::u16string host,std::u16string path,std::u16string query,std::u16string tail){
+    engine_=std::move(engine);host_=std::move(host);path_=std::move(path);query_=std::move(query);tail_=std::move(tail);
+    GetViewAccessibility().SetName(engine_.empty()?std::u16string():engine_+u" · "+host_+path_+query_+tail_);
+    SchedulePaint();
+  }
+  gfx::Size CalculatePreferredSize(const views::SizeBounds&) const override{return gfx::Size(1,32);}
+  void OnPaint(gfx::Canvas* canvas) override{
+    if(engine_.empty())return;
+    const auto p=Palette(this);const int h=height();
+    const auto chip_font=DesignFont(2,12,600,false);
+    const int chip_width=std::min(width(),h+gfx::GetStringWidth(engine_,chip_font)+12);
+    FillRound(canvas,gfx::Rect(0,0,chip_width,h),h/2,p.accent_soft);
+    const gfx::Rect dot(4,4,h-8,h-8);FillRound(canvas,dot,dot.height()/2,p.accent);
+    canvas->DrawStringRectWithFlags(base::i18n::ToUpper(engine_.substr(0,1)),DesignFont(2,11,700,false),p.on_accent,dot,gfx::Canvas::TEXT_ALIGN_CENTER);
+    canvas->DrawStringRect(engine_,chip_font,p.accent_ink,gfx::Rect(h,0,std::max(0,chip_width-h-8),h));
+    const auto mono=DesignFont(3,12,400,false);const auto mono_strong=DesignFont(3,12,500,false);
+    int x=chip_width+12;
+    // An arrow from the engine to the address.
+    cc::PaintFlags stroke;stroke.setAntiAlias(true);stroke.setStyle(cc::PaintFlags::kStroke_Style);stroke.setStrokeWidth(1.6f);
+    stroke.setStrokeCap(cc::PaintFlags::kRound_Cap);stroke.setStrokeJoin(cc::PaintFlags::kRound_Join);stroke.setColor(p.ink_muted);
+    SkPathBuilder arrow;const float y=h/2.f;arrow.moveTo(x,y);arrow.lineTo(x+12,y);arrow.moveTo(x+8,y-4);arrow.lineTo(x+12,y);arrow.lineTo(x+8,y+4);
+    canvas->DrawPath(arrow.detach(),stroke);x+=22;
+    for(const auto& [text,font,ink]:{std::tuple{host_,mono_strong,p.ink},std::tuple{path_,mono,p.ink_muted},std::tuple{query_,mono_strong,p.accent_ink},std::tuple{tail_,mono,p.ink_muted}}){
+      if(text.empty()||x>=width())continue;
+      const int w=std::min(gfx::GetStringWidth(text,font),width()-x);
+      canvas->DrawStringRect(text,font,ink,gfx::Rect(x,0,w,h));x+=w;
+    }
+  }
+ private:
+  std::u16string engine_,host_,path_,query_,tail_;
+};
+BEGIN_METADATA(SearchProbeLine)
+END_METADATA
+// A muted (i) after a preference's title. The explanation lives in its tooltip
+// and in the control's accessible description, so the page stays short.
+class PreferenceInfoGlyph final : public views::View {
+  METADATA_HEADER(PreferenceInfoGlyph,views::View)
+ public:
+  explicit PreferenceInfoGlyph(std::u16string text){SetTooltipText(std::move(text));GetViewAccessibility().SetIsIgnored(true);}
+  gfx::Size CalculatePreferredSize(const views::SizeBounds&) const override{return gfx::Size(16,16);}
+  void OnPaint(gfx::Canvas* canvas) override{
+    const auto p=Palette(this);
+    cc::PaintFlags stroke;stroke.setAntiAlias(true);stroke.setStyle(cc::PaintFlags::kStroke_Style);stroke.setStrokeWidth(1.4f);
+    stroke.setStrokeCap(cc::PaintFlags::kRound_Cap);stroke.setColor(p.ink_muted);
+    canvas->DrawCircle(gfx::PointF(8,8),6.2f,stroke);
+    SkPathBuilder path;path.moveTo(8,7.4f);path.lineTo(8,11);path.moveTo(8,5.1f);path.lineTo(8,5.11f);
+    canvas->DrawPath(path.detach(),stroke);
+  }
+};
+BEGIN_METADATA(PreferenceInfoGlyph)
+END_METADATA
+// Preference tiles (design: Privacy): as many equal columns as fit, each grid
+// row as tall as its tallest tile. Hidden tiles (a search) leave no hole.
+class PreferenceTileGrid final : public views::View {
+  METADATA_HEADER(PreferenceTileGrid,views::View)
+ public:
+  static constexpr int kGap=12;static constexpr int kMinWidth=200;
+  gfx::Size CalculatePreferredSize(const views::SizeBounds& available) const override{
+    const int width=available.width().is_bounded()?available.width().value():(this->width()>0?this->width():3*kMinWidth+2*kGap);
+    return gfx::Size(width,Place(width,false));
+  }
+  void Layout(PassKey) override{Place(width(),true);}
+ private:
+  int Place(int width,bool apply) const{
+    std::vector<views::View*> tiles;
+    for(const auto& child:children())if(child->GetVisible())tiles.push_back(child.get());
+    if(tiles.empty()||width<=0)return 0;
+    const int columns=std::max(1,(width+kGap)/(kMinWidth+kGap));
+    const int tile_width=(width-(columns-1)*kGap)/columns;
+    int y=0;
+    for(size_t start=0;start<tiles.size();start+=columns){
+      const size_t end=std::min(tiles.size(),start+columns);
+      int height=0;
+      for(size_t i=start;i<end;++i)height=std::max(height,tiles[i]->GetPreferredSize(views::SizeBounds(tile_width,{})).height());
+      if(apply)for(size_t i=start;i<end;++i)tiles[i]->SetBounds(static_cast<int>(i-start)*(tile_width+kGap),y,tile_width,height);
+      y+=height+kGap;
+    }
+    return y-kGap;
+  }
+};
+BEGIN_METADATA(PreferenceTileGrid)
+END_METADATA
+// A tile's 40 px icon: a line glyph (24-unit grid, 1.6 px at 16 px) on a
+// `bg-hover` square, chosen by the preference key.
+class PreferenceTileIcon final : public views::View {
+  METADATA_HEADER(PreferenceTileIcon,views::View)
+ public:
+  explicit PreferenceTileIcon(std::string key):key_(std::move(key)){SetCanProcessEventsWithinSubtree(false);GetViewAccessibility().SetIsIgnored(true);}
+  // On: the icon sits on `accent-soft` in `accent-ink`, like the design's
+  // active protections.
+  void SetOn(bool on){if(on_==on)return;on_=on;SchedulePaint();}
+  gfx::Size CalculatePreferredSize(const views::SizeBounds&) const override{return gfx::Size(40,40);}
+  void OnPaint(gfx::Canvas* canvas) override{
+    const auto p=Palette(this);
+    FillRound(canvas,GetLocalBounds(),12,on_?p.accent_soft:p.bg_hover);
+    gfx::ScopedCanvas scoped(canvas);
+    canvas->Translate(gfx::Vector2d(10,10));
+    canvas->sk_canvas()->scale(20.f/24.f,20.f/24.f);
+    cc::PaintFlags stroke;stroke.setAntiAlias(true);stroke.setStyle(cc::PaintFlags::kStroke_Style);stroke.setStrokeWidth(2.1f);
+    stroke.setStrokeCap(cc::PaintFlags::kRound_Cap);stroke.setStrokeJoin(cc::PaintFlags::kRound_Join);stroke.setColor(on_?p.accent_ink:p.ink);
+    SkPathBuilder path;
+    if(key_=="https_only"){path.addRRect(SkRRect::MakeRectXY(SkRect::MakeXYWH(4,11,16,10),2,2));path.moveTo(8,11);path.lineTo(8,7);path.arcTo(SkRect::MakeXYWH(8,3,8,8),180,180,false);path.lineTo(16,11);}
+    else if(key_=="third_party_cookies"){path.addCircle(12,12,9);path.moveTo(8.5f,9);path.lineTo(8.51f,9);path.moveTo(14,15.5f);path.lineTo(14.01f,15.5f);path.moveTo(15.5f,8.5f);path.lineTo(15.51f,8.5f);path.moveTo(9,15);path.lineTo(9.01f,15);}
+    else if(key_=="do_not_track"){path.moveTo(2,12);path.cubicTo(5,6,9,5,12,5);path.cubicTo(15,5,19,6,22,12);path.cubicTo(19,18,15,19,12,19);path.cubicTo(9,19,5,18,2,12);path.close();path.addCircle(12,12,3);path.moveTo(4,20);path.lineTo(20,4);}
+    else if(key_=="fingerprint_protection"){path.moveTo(7,4.8f);path.arcTo(SkRect::MakeXYWH(3,3,18,18),-125,215,false);path.moveTo(6,12);path.arcTo(SkRect::MakeXYWH(6,6,12,12),180,180,false);path.cubicTo(18,14.5f,17.7f,17,17,19);path.moveTo(9,13);path.cubicTo(9,16,8.5f,18.5f,7.5f,20.5f);path.moveTo(12,12);path.cubicTo(12,15.5f,11.6f,18.5f,10.7f,21);path.moveTo(15,15);path.cubicTo(15,17,14.8f,19,14.3f,21);}
+    else if(key_=="referrers"){path.moveTo(14,4);path.lineTo(20,4);path.lineTo(20,10);path.moveTo(20,4);path.lineTo(11,13);path.moveTo(18,14);path.lineTo(18,19);path.lineTo(5,19);path.lineTo(5,6);path.lineTo(10,6);}
+    else if(key_=="clean_address_copies"){path.moveTo(10,14);path.cubicTo(11.6f,15.6f,14.1f,15.6f,15.7f,14);path.lineTo(18.7f,11);path.cubicTo(20.3f,9.4f,20.3f,6.9f,18.7f,5.3f);path.cubicTo(17.1f,3.7f,14.6f,3.7f,13,5.3f);path.lineTo(12,6.3f);path.moveTo(14,10);path.cubicTo(12.4f,8.4f,9.9f,8.4f,8.3f,10);path.lineTo(5.3f,13);path.cubicTo(3.7f,14.6f,3.7f,17.1f,5.3f,18.7f);path.cubicTo(6.9f,20.3f,9.4f,20.3f,11,18.7f);path.lineTo(12,17.7f);}
+    else if(key_=="preconnect"){path.moveTo(13,2);path.lineTo(4,14);path.lineTo(12,14);path.lineTo(11,22);path.lineTo(20,10);path.lineTo(12,10);path.close();}
+    else if(key_=="link_auditing"){path.moveTo(9,9);path.lineTo(20,13);path.lineTo(15,15);path.lineTo(13,20);path.close();path.moveTo(4,4);path.lineTo(5.5f,5.5f);path.moveTo(9,2.5f);path.lineTo(9,4.5f);path.moveTo(2.5f,9);path.lineTo(4.5f,9);}
+    else{path.addCircle(12,12,9);}
+    canvas->DrawPath(path.detach(),stroke);
+  }
+ private:
+  std::string key_;
+  bool on_=false;
+};
+BEGIN_METADATA(PreferenceTileIcon)
+END_METADATA
 // A shortcut row's surface: a wash under the pointer at rest, the accent wash
 // while recording, a warning edge around a conflict.
 class ShortcutRowView final : public views::View {
@@ -3753,10 +4016,19 @@ class ThemePreview final : public views::View {
   METADATA_HEADER(ThemePreview, views::View)
 
  public:
-  explicit ThemePreview(ThemeMode mode) : mode_(mode) {
-    SetPreferredSize(gfx::Size(98, 44));
-    SetCanProcessEventsWithinSubtree(false);
+  // A miniature window in the theme's colors (design: Appearance). The whole
+  // tile picks the theme; its label below is the keyboard and screen reader
+  // control.
+  ThemePreview(ThemeMode mode, base::RepeatingClosure pressed)
+      : mode_(mode), pressed_(std::move(pressed)) {
+    SetPreferredSize(gfx::Size(176, 104));
     GetViewAccessibility().SetIsIgnored(true);
+  }
+  bool OnMousePressed(const ui::MouseEvent& event) override {
+    return event.IsOnlyLeftMouseButton();
+  }
+  void OnMouseReleased(const ui::MouseEvent& event) override {
+    if (pressed_ && HitTestPoint(event.location())) pressed_.Run();
   }
 
   void SetSelected(bool selected) {
@@ -3773,21 +4045,56 @@ class ThemePreview final : public views::View {
         : mode_ == ThemeMode::kDark;
     const auto colors = sidebar::design_palette(dark, WindowWorkspaceColor(this));
     const auto frame = GetLocalBounds();
-    FillRound(canvas, frame, 7, colors.bg_void);
-    gfx::Rect rail(6, 6, 20, std::max(0, height() - 12));
-    FillRound(canvas, rail, 3, colors.bg_base);
-    gfx::Rect page(30, 6, std::max(0, width() - 36), rail.height());
-    FillRound(canvas, page, 3, colors.bg_raised);
-    if (page.width() > 16) {
-      FillRound(canvas, gfx::Rect(38, 14, (page.width() - 16) * 7 / 10, 3), 1, colors.accent);
-      FillRound(canvas, gfx::Rect(38, 22, page.width() - 16, 2), 1, colors.line_strong);
-      FillRound(canvas, gfx::Rect(38, 28, (page.width() - 16) * 11 / 20, 2), 1, colors.line_strong);
+    // The system tile is split: dark on the left, light on the right.
+    if (mode_ == ThemeMode::kSystem) {
+      const auto night = sidebar::design_palette(true, WindowWorkspaceColor(this));
+      const auto paper = sidebar::design_palette(false, WindowWorkspaceColor(this));
+      gfx::ScopedCanvas clip(canvas);
+      canvas->ClipPath(SkPath::RRect(gfx::RectToSkRect(frame), 12, 12), true);
+      PaintWindow(canvas, frame, night);
+      canvas->ClipRect(gfx::Rect(frame.width() / 2, 0, frame.width() - frame.width() / 2, frame.height()));
+      PaintWindow(canvas, frame, paper);
+    } else {
+      PaintWindow(canvas, frame, colors);
     }
-    StrokeRound(canvas, frame, 7, selected_ ? Palette(this).accent : Hairline(this));
+    const auto p = Palette(this);
+    if (selected_) {
+      cc::PaintFlags ring;
+      ring.setAntiAlias(true);
+      ring.setStyle(cc::PaintFlags::kStroke_Style);
+      ring.setStrokeWidth(2);
+      ring.setColor(p.accent);
+      auto edge = gfx::RectF(frame);
+      edge.Inset(1);
+      canvas->DrawRoundRect(edge, 11, ring);
+    } else {
+      StrokeRound(canvas, frame, 12, p.line);
+    }
+  }
+  // A window: the frame, the tab rail with a few tabs and the page card.
+  static void PaintWindow(gfx::Canvas* canvas, const gfx::Rect& frame,
+                          const sidebar::DesignPalette& c) {
+    FillRound(canvas, frame, 12, c.bg_void);
+    const int inset = 7;
+    const int inner_h = std::max(0, frame.height() - 2 * inset);
+    gfx::Rect rail(inset, inset, frame.width() * 30 / 100, inner_h);
+    FillRound(canvas, rail, 6, c.bg_base);
+    FillRound(canvas, gfx::Rect(rail.x() + 6, rail.y() + 7, rail.width() - 12, 9), 4, c.bg_raised);
+    for (int i = 0; i < 3; ++i)
+      FillRound(canvas, gfx::Rect(rail.x() + 6, rail.y() + 24 + i * 12, (rail.width() - 12) * (8 - i) / 10, 6), 3, c.bg_hover);
+    gfx::Rect page(rail.right() + 6, inset, std::max(0, frame.width() - rail.right() - 6 - inset), inner_h);
+    FillRound(canvas, page, 6, c.bg_raised);
+    if (page.width() > 24) {
+      FillRound(canvas, gfx::Rect(page.x() + 10, page.y() + 12, page.width() * 55 / 100, 7), 3, c.ink_muted);
+      FillRound(canvas, gfx::Rect(page.x() + 10, page.y() + 27, page.width() - 20, 4), 2, c.line);
+      FillRound(canvas, gfx::Rect(page.x() + 10, page.y() + 36, (page.width() - 20) * 7 / 10, 4), 2, c.line);
+      FillRound(canvas, gfx::Rect(page.x() + 10, page.bottom() - 20, 30, 11), 6, c.accent);
+    }
   }
 
  private:
   const ThemeMode mode_;
+  base::RepeatingClosure pressed_;
   bool selected_ = false;
 };
 
@@ -6428,6 +6735,7 @@ void WorkspaceShell::Attach(views::Widget* widget, ui::AcceleratorTarget* target
                 else if (panel == "address") shell->OpenAddress(false);
                 else if (panel == "settings") shell->OpenGeneralSettings();
                 else if (panel == "assistant-settings") shell->OpenAssistantSettings();
+                else if (panel == "search") shell->OpenSearchSettings();
                 else if (panel == "fingerprint") shell->callbacks_.run_shortcut.Run("fingerprint");
                 else if (panel == "shield") shell->callbacks_.run_shortcut.Run("shield");
                 // After the restored page has loaded: the panel shows its site.
@@ -6581,7 +6889,7 @@ void WorkspaceShell::Detach() {
 #endif
   search_timer_.Stop();
   ResetOnlineSuggestions();
-  for(auto* field:{shortcut_chord_.get(),shortcut_search_.get(),provider_name_.get(),provider_keyword_.get(),provider_url_.get()})
+  for(auto* field:{shortcut_chord_.get(),shortcut_search_.get()})
     if(field)field->SetCallbacks({},{});
   address_->SetCallbacks({},{});
   emoji_input_->SetCallbacks({},{});
@@ -6651,7 +6959,7 @@ void WorkspaceShell::Detach() {
   clear_data_period_ = nullptr; clear_history_ = nullptr; clear_cookies_ = nullptr; clear_cache_ = nullptr; clear_data_button_ = nullptr;
   site_preference_rules_.clear();
   preference_sections_.clear(); preference_groups_.clear();
-  preference_toggles_.clear(); preference_pickers_.clear();
+  preference_toggles_.clear(); preference_pickers_.clear(); preference_tile_icons_.clear();
   unavailable_preferences_.clear();
   extension_remove_buttons_.clear();
   extension_options_buttons_.clear();
@@ -6682,14 +6990,19 @@ void WorkspaceShell::Detach() {
   user_agent_snapshot_.clear();
   preferences_navigation_ = nullptr; preferences_category_picker_ = nullptr;preferences_close_=nullptr;
   install_extension_button_ = nullptr;
-  preferences_search_ = nullptr; preferences_profile_ = nullptr; preferences_empty_ = nullptr; preferences_body_ = nullptr;
+  preferences_search_ = nullptr; preferences_title_ = nullptr; preferences_profile_ = nullptr; preferences_empty_ = nullptr; preferences_body_ = nullptr;
   spelling_rows_ = nullptr; spelling_library_ = nullptr; spelling_results_ = nullptr;
   spelling_feedback_ = nullptr; spelling_preview_ = nullptr; spelling_preview_mode_ = nullptr;
   spelling_preview_initialized_ = false; spelling_add_ = nullptr;
   spelling_search_ = nullptr;
   general_root_ = nullptr; general_scroll_ = nullptr; general_status_ = nullptr;
   theme_previews_.clear(); theme_preview_row_ = nullptr;
-  theme_picker_ = nullptr; search_engine_picker_ = nullptr;
+  theme_picker_ = nullptr;
+  search_probe_ = nullptr; search_probe_line_ = nullptr; search_engines_grid_ = nullptr;
+  search_engine_editor_ = nullptr; search_edit_name_ = nullptr;
+  search_edit_keyword_ = nullptr; search_edit_url_ = nullptr; search_edit_problem_ = nullptr;
+  search_edit_make_default_ = nullptr; search_edit_default_ = nullptr; search_edit_remove_ = nullptr;
+  search_editing_.reset();
   time_machine_check_ = nullptr; time_machine_days_picker_ = nullptr; time_machine_ = nullptr;
   time_machine_widget_.reset(); time_machine_delegate_.reset();
   tab_switcher_ = nullptr; tab_switcher_widget_.reset(); tab_switcher_delegate_.reset();
@@ -6699,7 +7012,6 @@ void WorkspaceShell::Detach() {
   tools_root_ = nullptr; tools_body_ = nullptr; tools_close_=nullptr; tools_title_ = nullptr; tools_status_ = nullptr;
   tools_scroll_ = nullptr; tools_picker_ = nullptr;
   shortcut_chord_ = nullptr;
-  provider_name_ = nullptr; provider_keyword_ = nullptr; provider_url_ = nullptr;
   tools_widget_.reset(); tools_delegate_.reset(); tools_form_.reset();
   toast_timer_.Stop(); toast_tremor_timer_.Stop(); toast_undo_.Reset(); toast_ = nullptr; toast_widget_.reset(); toast_delegate_.reset();
   HideWebNotifications();
@@ -11435,7 +11747,7 @@ void WorkspaceShell::ApplyTheme(bool refresh_controls) {
       else surface->SetBorder(views::CreateRoundedRectBorder(1,radius,Hairline(surface)));}
     surface->SchedulePaint();
   }
-  for (auto* field : {shortcut_chord_.get(), shortcut_search_.get(), provider_name_.get(), provider_keyword_.get(), provider_url_.get()})
+  for (auto* field : {shortcut_chord_.get(), shortcut_search_.get()})
     if (field) field->SetPresentation(gfx::FontList().GetFontSize(),8,true,Tone(root_, kChip));
   content_host_->SetBackground(views::CreateRoundedRectBackground(Tone(root_, kCard), 10));
   // The tools viewport owns a separate composited contents layer. Repaint it
@@ -11445,6 +11757,9 @@ void WorkspaceShell::ApplyTheme(bool refresh_controls) {
   if (preferences_search_) preferences_search_->SetPresentation(gfx::FontList().GetFontSize(),8,true,Tone(root_, kChip));
   for (const auto& [key, field] : preference_textfields_) field->SetPresentation(gfx::FontList().GetFontSize(),8,true,Tone(root_, kChip));
   if (site_origin_) site_origin_->SetPresentation(gfx::FontList().GetFontSize(),8,true,Tone(root_, kChip));
+  for (auto* field : {search_edit_name_.get(), search_edit_keyword_.get(), search_edit_url_.get()})
+    if (field) field->SetPresentation(DesignFont(2,13,400,false).GetFontSize(),12,true,Tone(root_, kChip));
+  if (search_probe_) search_probe_->SetPresentation(DesignFont(3,15,400,false).GetFontSize(),18,true,Tone(root_, kChip));
   if (address_) address_->SetPresentation(17,0,false,Tone(root_,kCard));
   for(auto* editor:{emoji_input_.get()})if(editor)
     if(auto* native=views::AsViewClass<views::Textfield>(editor->view())){
@@ -11570,7 +11885,7 @@ bool WorkspaceShell::clear_choices_metal_visible_for_testing() const {
   return group&&group->metal_visible();
 }
 views::View* WorkspaceShell::preference_choice_for_testing(std::string_view key) const {
-  if(key=="theme")return theme_picker_;if(key=="search")return search_engine_picker_;
+  if(key=="theme")return theme_picker_;
   if(key=="category")return preferences_category_picker_;if(key=="site_type")return site_type_;
   if(key=="site_policy")return site_policy_;if(key=="clear_period")return clear_data_period_;
   const auto it=preference_pickers_.find(std::string(key));return it==preference_pickers_.end()?nullptr:it->second.get();
@@ -11626,6 +11941,43 @@ void WorkspaceShell::BuildRustPreferenceRows(const sidebar::PreferenceCatalogue&
     return -1;
   };
   std::array<views::View*,3> group_cards{};
+  // A row shows its title; the longer explanation sits behind an (i) glyph.
+  // The keyboard cheat sheet is the one row whose detail is its content.
+  auto title_line=[&](views::View* labels,const sidebar::PreferenceSpec& spec,bool wrap=false){
+    const auto detail=text(spec.detail);
+    if(spec.kind==Kind::ShortcutHint||detail.empty()){
+      copy(labels,text(spec.title),kInk,0,gfx::Font::Weight::MEDIUM,true);
+      if(!detail.empty())copy(labels,detail,kMuted,-1,gfx::Font::Weight::NORMAL,true);
+      return;
+    }
+    auto* line=labels->AddChildView(std::make_unique<views::View>());
+    auto* title=copy(line,text(spec.title),kInk,wrap?1:0,wrap?gfx::Font::Weight::SEMIBOLD:gfx::Font::Weight::MEDIUM,wrap);
+    title->GetViewAccessibility().SetDescription(detail);
+    line->AddChildView(std::make_unique<PreferenceInfoGlyph>(detail));
+    SetSidebarPanelLayout(line,false,gfx::Insets(),6,wrap?title:nullptr,true);
+  };
+  // Privacy's switches are tiles: icon and switch on top, the title below.
+  views::View* privacy_tiles=nullptr;
+  std::map<views::View*,views::View*> tile_tops;
+  auto make_tile=[&](const sidebar::PreferenceSpec& spec)->views::View*{
+    if(!privacy_tiles){
+      privacy_tiles=preference_sections_[spec.category].view->AddChildView(std::make_unique<PreferenceTileGrid>());
+      preference_groups_.push_back({privacy_tiles,{}});
+    }
+    auto* row=privacy_tiles->AddChildView(std::make_unique<PreferenceSurface>(false,base::BindRepeating(&WorkspaceShell::SchedulePreferenceChrome,weak),base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell){return shell&&shell->PreferenceChromeVisible();},weak)));
+    auto* labels=row->AddChildView(std::make_unique<views::View>());
+    auto* top=labels->AddChildView(std::make_unique<views::View>());
+    preference_tile_icons_[std::string(spec.key)]=top->AddChildView(std::make_unique<PreferenceTileIcon>(std::string(spec.key)));
+    auto* spacer=top->AddChildView(std::make_unique<views::View>());
+    SetSidebarPanelLayout(top,false,gfx::Insets(),8,spacer,false);
+    SetSidebarPanelLayout(labels,true,gfx::Insets(),24);
+    title_line(labels,spec,true);
+    SetSidebarPanelLayout(row,true,gfx::Insets(18),0,labels);
+    tile_tops[row]=top;
+    for(auto& entry:preference_groups_)if(entry.card==privacy_tiles)entry.rows.push_back(row);
+    preference_sections_[spec.category].rows.push_back({row,base::i18n::ToLower(text(catalogue.categories[spec.category])+u" "+text(spec.title)+u" "+text(spec.detail))});
+    return row;
+  };
   auto make_row=[&](const sidebar::PreferenceSpec& spec)->views::View*{
     CHECK_LT(spec.category,preference_sections_.size());
     if(const int group=group_of(spec);group>=0){
@@ -11634,23 +11986,23 @@ void WorkspaceShell::BuildRustPreferenceRows(const sidebar::PreferenceCatalogue&
         card=preference_sections_[spec.category].view->AddChildView(std::make_unique<PreferenceSurface>(false,base::BindRepeating(&WorkspaceShell::SchedulePreferenceChrome,weak),base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell){return shell&&shell->PreferenceChromeVisible();},weak)));
         SetSidebarPanelLayout(card,true,gfx::Insets(16),16);
         if (group < 2) {
-          auto* heading=card->AddChildView(std::make_unique<views::View>());SetSidebarPanelLayout(heading,true,gfx::Insets(),5);
-          copy(heading,group?T(u"Zabezpieczenia"):T(u"Uprawnienia nowych sesji"),kInk,1,gfx::Font::Weight::SEMIBOLD,true);
-          copy(heading,group?T(u"Nie dają asystentowi dostępu. Dokładają blokadę do tego, co już może."):T(u"Każda nowa sesja startuje z tymi uprawnieniami. Ograniczenie działa od razu, także w trwającej sesji; szerszy dostęp obowiązuje od nowej sesji."),kMuted,-1,gfx::Font::Weight::NORMAL,true);
+          auto* heading=card->AddChildView(std::make_unique<views::View>());
+          copy(heading,group?T(u"Zabezpieczenia"):T(u"Uprawnienia nowych sesji"),kInk,1,gfx::Font::Weight::SEMIBOLD,false);
+          heading->AddChildView(std::make_unique<PreferenceInfoGlyph>(group?T(u"Nie dają asystentowi dostępu. Dokładają blokadę do tego, co już może."):T(u"Każda nowa sesja startuje z tymi uprawnieniami. Ograniczenie działa od razu, także w trwającej sesji; szerszy dostęp obowiązuje od nowej sesji.")));
+          SetSidebarPanelLayout(heading,false,gfx::Insets(),6,nullptr,true);
         }
         preference_groups_.push_back({card,{}});
       }
       auto* row=card->AddChildView(std::make_unique<views::View>());
       auto* labels=row->AddChildView(std::make_unique<views::View>());SetSidebarPanelLayout(labels,true,gfx::Insets(),3);
-      copy(labels,text(spec.title),kInk,0,gfx::Font::Weight::MEDIUM,true);
-      copy(labels,text(spec.detail),kMuted,-1,gfx::Font::Weight::NORMAL,true);
+      title_line(labels,spec);
       SetSidebarPanelLayout(row,false,gfx::Insets(),20,labels,true);
       for(auto& entry:preference_groups_)if(entry.card==card)entry.rows.push_back(row);
       preference_sections_[spec.category].rows.push_back({row,base::i18n::ToLower(text(catalogue.categories[spec.category])+u" "+text(spec.title)+u" "+text(spec.detail))});return row;
     }
     auto* row=preference_sections_[spec.category].view->AddChildView(std::make_unique<PreferenceSurface>(false,base::BindRepeating(&WorkspaceShell::SchedulePreferenceChrome,weak),base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell){return shell&&shell->PreferenceChromeVisible();},weak)));
     auto* labels=row->AddChildView(std::make_unique<views::View>());SetSidebarPanelLayout(labels,true,gfx::Insets(),5);
-    copy(labels,text(spec.title),kInk,0,gfx::Font::Weight::MEDIUM,true);copy(labels,text(spec.detail),kMuted,-1,gfx::Font::Weight::NORMAL,true);SetSidebarPanelLayout(row,false,gfx::Insets(16),20,labels,true);
+    title_line(labels,spec);SetSidebarPanelLayout(row,false,gfx::Insets(16),20,labels,true);
     preference_sections_[spec.category].rows.push_back({row,base::i18n::ToLower(text(catalogue.categories[spec.category])+u" "+text(spec.title)+u" "+text(spec.detail))});return row;
   };
   if (callbacks_.bookmark_sync_action) {
@@ -11722,7 +12074,13 @@ void WorkspaceShell::BuildRustPreferenceRows(const sidebar::PreferenceCatalogue&
     if ((spec.kind == Kind::SiteEditor || spec.kind == Kind::SiteRules) &&
         !callbacks_.write_site_preference)
       continue;
-    auto* row=make_row(spec);const auto title=text(spec.title);
+    if(spec.kind==Kind::Search){
+      auto& section=preference_sections_[spec.category];
+      BuildSearchEngines(section.view);
+      section.rows.push_back({section.view->children().back().get(),base::i18n::ToLower(text(catalogue.categories[spec.category])+u" "+text(spec.title)+u" "+text(spec.detail)+u" google duckduckgo bing")});
+      continue;
+    }
+    auto* row=spec.category==2&&spec.kind==Kind::Toggle?make_tile(spec):make_row(spec);const auto title=text(spec.title);
     if (key == "referrers" || key == "https_only" || key == "third_party_cookies" ||
         key == "do_not_track" || key == "assistant_background" ||
         key == "assistant_confirm_background" || key == "assistant_concurrency") {
@@ -11731,18 +12089,19 @@ void WorkspaceShell::BuildRustPreferenceRows(const sidebar::PreferenceCatalogue&
       unavailable->SetVisible(false);
       unavailable_preferences_[key] = unavailable;
     }
-    if(spec.kind==Kind::Theme||spec.kind==Kind::Search||spec.kind==Kind::Picker||spec.kind==Kind::Language||spec.kind==Kind::TimeMachineDays){
+    if(spec.kind==Kind::Theme||spec.kind==Kind::Picker||spec.kind==Kind::Language||spec.kind==Kind::TimeMachineDays){
       views::View* picker_parent = row;
       if (spec.kind == Kind::Theme) {
         picker_parent = row->children().front().get();
         auto* previews = picker_parent->AddChildView(std::make_unique<views::View>());
         theme_preview_row_ = previews;
-        SetSidebarPanelLayout(previews, false, gfx::Insets::VH(4, 0), 8);
+        SetSidebarPanelLayout(previews, false, gfx::Insets::VH(8, 0), 16);
         size_t index = 0;
         for (const auto& label : strings(spec.choices)) {
           const auto mode = static_cast<ThemeMode>(index++);
           auto* tile = previews->AddChildView(std::make_unique<views::View>());
-          auto* preview = tile->AddChildView(std::make_unique<ThemePreview>(mode));
+          auto* preview = tile->AddChildView(std::make_unique<ThemePreview>(
+              mode, base::BindRepeating(&WorkspaceShell::SetThemeMode, weak, mode)));
           auto* actions = tile->AddChildView(std::make_unique<SceneActionGroup>(false, 0));
           actions->Share(base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell) {
             return shell && shell->PreferenceChromeVisible();
@@ -11751,26 +12110,29 @@ void WorkspaceShell::BuildRustPreferenceRows(const sidebar::PreferenceCatalogue&
                                    label, ui::ButtonStyle::kText);
           action->GetViewAccessibility().SetRole(ax::mojom::Role::kRadioButton);
           theme_previews_.push_back({preview, action});
-          SetSidebarPanelLayout(tile, true, gfx::Insets(), 2);
+          SetSidebarPanelLayout(tile, true, gfx::Insets(), 6);
         }
       }
       auto* control=ChoicePicker(picker_parent,title,strings(spec.choices));
 
       if(spec.kind==Kind::TimeMachineDays){time_machine_days_picker_=control;SetPickerCallback(control,base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell){if(shell)shell->SetTimeMachine(shell->time_machine_enabled_,std::array{7,30,90}[std::min<size_t>(2,PickerIndex(shell->time_machine_days_picker_).value_or(1))]);},weak));}
       else if(spec.kind==Kind::Language){language_picker_=control;SetPickerCallback(control,base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell){if(shell)shell->SetUiLanguageChoice(PickerIndex(shell->language_picker_).value_or(0));},weak));}
-      else if(spec.kind==Kind::Theme){theme_picker_=control;SetPickerCallback(control,base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell){if(shell)shell->SetThemeMode(static_cast<ThemeMode>(PickerIndex(shell->theme_picker_).value_or(0)));},weak));}
-      else if(spec.kind==Kind::Search){search_engine_picker_=control;SetPickerCallback(control,base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell){if(!shell)return;const size_t index=PickerIndex(shell->search_engine_picker_).value_or(0);if(index<shell->tools_.providers.size())shell->SetDefaultSearchProvider(shell->tools_.providers[index].keyword);},weak));}
+      else if(spec.kind==Kind::Theme){theme_picker_=control;control->SetVisible(false);SetPickerCallback(control,base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell){if(shell)shell->SetThemeMode(static_cast<ThemeMode>(PickerIndex(shell->theme_picker_).value_or(0)));},weak));}
       else{preference_pickers_[key]=control;SetPickerCallback(control,base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell,std::string key){if(shell){auto index=PickerIndex(shell->preference_pickers_.at(key));if(index)shell->WritePreference(key,static_cast<int>(*index));}},weak,key));}
       continue;
     }
     if(spec.kind==Kind::Pinned||spec.kind==Kind::Animations||spec.kind==Kind::WorkspaceNames||spec.kind==Kind::FoldersCollapsed||spec.kind==Kind::Toggle||spec.kind==Kind::TimeMachine){
-      auto* control=PreferenceToggle(row,title);
+      // A scene control binds to its parent's scene when it is made, so a
+      // tile's switch is made in the tile's top line, never moved there.
+      const auto tile=tile_tops.find(row);
+      auto* control=PreferenceToggle(tile!=tile_tops.end()?tile->second:row,title);
+      if(!spec.detail.empty())control->GetViewAccessibility().SetDescription(text(spec.detail));
       if(spec.kind==Kind::TimeMachine){time_machine_check_=control;SetActionCallback(control,base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell){if(shell)shell->SetTimeMachine(ToggleOn(shell->time_machine_check_),shell->time_machine_days_);},weak));}
       else if(spec.kind==Kind::Pinned){sidebar_check_=control;SetActionCallback(control,base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell){if(shell)shell->SetPinned(ToggleOn(shell->sidebar_check_));},weak));}
       else if(spec.kind==Kind::Animations){animations_check_=control;SetActionCallback(control,base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell){if(shell)shell->SetWorkspaceAnimations(ToggleOn(shell->animations_check_));},weak));}
       else if(spec.kind==Kind::FoldersCollapsed){folders_collapsed_check_=control;SetActionCallback(control,base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell){if(shell)shell->SetPinnedFoldersCollapsed(ToggleOn(shell->folders_collapsed_check_));},weak));}
       else if(spec.kind==Kind::WorkspaceNames){workspace_names_check_=control;SetActionCallback(control,base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell){if(shell)shell->SetWorkspaceNames(ToggleOn(shell->workspace_names_check_));},weak));}
-      else{preference_toggles_[key]=control;SetActionCallback(control,base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell,std::string key){if(shell)shell->WritePreference(key,ToggleOn(shell->preference_toggles_.at(key)));},weak,key));}
+      else{preference_toggles_[key]=control;SetActionCallback(control,base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell,std::string key){if(!shell)return;const bool on=ToggleOn(shell->preference_toggles_.at(key));shell->WritePreference(key,on);if(const auto icon=shell->preference_tile_icons_.find(key);icon!=shell->preference_tile_icons_.end())views::AsViewClass<PreferenceTileIcon>(icon->second.get())->SetOn(on);},weak,key));}
       // A longer explanation on hover (the client hints switch).
       if(!spec.tooltip.empty()){row->SetTooltipText(base::UTF8ToUTF16(std::string(spec.tooltip)));control->SetTooltipText(base::UTF8ToUTF16(std::string(spec.tooltip)));}
       if (key == "spellcheck" && callbacks_.read_spelling)
@@ -12207,16 +12569,7 @@ void WorkspaceShell::RefreshGeneralControls() {
     action->GetViewAccessibility().SetCheckedState(
         active ? ax::mojom::CheckedState::kTrue : ax::mojom::CheckedState::kFalse);
   }
-  std::vector<std::pair<std::string,std::u16string>> provider_choices;
-  size_t provider_index=0;
-  const std::string implicit=search_engine_==SearchEngine::kGoogle?"g":search_engine_==SearchEngine::kBing?"b":"d";
-  const std::string selected=tools_.default_keyword.empty()?implicit:tools_.default_keyword;
-  for(size_t i=0;i<tools_.providers.size();++i){
-    provider_choices.emplace_back(tools_.providers[i].keyword,base::UTF8ToUTF16(tools_.providers[i].name));
-    if(tools_.providers[i].keyword==selected)provider_index=i;
-  }
-  ReplacePickerOptions(search_engine_picker_,provider_choices);
-  SyncPickerIndex(search_engine_picker_,provider_choices.empty()?std::nullopt:std::optional<size_t>(provider_index));
+  RefreshSearchEngines();
   SetToggleOn(sidebar_check_,pinned_);
   SetToggleOn(animations_check_,workspace_animations_);
   SetToggleOn(time_machine_check_,time_machine_enabled_);
@@ -12240,7 +12593,9 @@ void WorkspaceShell::RefreshGeneralControls() {
   };
   if (rust_copy) SetPanelText(preferences_profile_,base::UTF8ToUTF16(std::string(sidebar::preferences_profile_banner(base::UTF16ToUTF8(state_.profile_name)))));
   else
-  SetPanelText(preferences_profile_,TF(u"Profil: {} · Ustawienia wspólne dla aplikacji są oznaczone w opisach.", {state_.profile_name}));
+  SetPanelText(preferences_profile_,TF(u"Profil: {}", {state_.profile_name}));
+  // With one profile there is nothing to tell apart.
+  preferences_profile_->SetVisible(state_.profiles.size() > 1);
   auto values = callbacks_.read_preferences ? callbacks_.read_preferences.Run() : BrowserPreferences();
   if (callbacks_.search_context && !callbacks_.private_mode)
     values["online_search_suggestions"] = {.value = online_search_suggestions_, .editable = true};
@@ -12266,6 +12621,8 @@ void WorkspaceShell::RefreshGeneralControls() {
     if (it != values.end() || key.starts_with("extension_enabled") ||
         key.starts_with("extension_user_scripts."))
       SetToggleOn(control, it != values.end() && it->second.value != 0);
+    if (const auto icon = preference_tile_icons_.find(key); icon != preference_tile_icons_.end())
+      views::AsViewClass<PreferenceTileIcon>(icon->second.get())->SetOn(it != values.end() && it->second.value != 0);
     const bool editable = it != values.end() && it->second.editable;
     if (key == "notifications_menu_visible" && editable) {
       control->SetTooltipText(T(u"Powiadomienia w panelu kart"));
@@ -13711,7 +14068,16 @@ void WorkspaceShell::FilterPreferences() {
   auto visible=preferences_form_->form->preference_filter(std::move(normalized),rust::Slice<const sidebar::PreferenceRow>(rows.data(),rows.size()));
   size_t cursor=0;for(size_t i=0;i<preference_sections_.size();++i){auto& section=preference_sections_[i];for(auto& row:section.rows)row.view->SetVisible(visible.rows[cursor++]);section.view->SetVisible(visible.sections[i]);SetPreferenceNavigationSelected(section.navigation,visible.navigation[i]);}
   for(auto& group:preference_groups_)group.card->SetVisible(std::any_of(group.rows.begin(),group.rows.end(),[](const auto& row){return row->GetVisible();}));
-  preferences_empty_->SetVisible(!visible.any);preferences_body_->InvalidateLayout();general_scroll_->ScrollTo(0);
+  preferences_empty_->SetVisible(!visible.any);
+  const bool searching=!query.empty();
+  for(auto& section:preference_sections_)if(section.title)section.title->SetVisible(searching);
+  const size_t current=preferences_form_->form->preference_current();
+  if(preferences_title_&&current<preference_sections_.size())
+    SetPanelText(preferences_title_,searching?T(u"Preferencje"):preference_sections_[current].name);
+  // The category picker is drawn by the scene: repaint it with the new value.
+  if(preferences_category_picker_)preferences_category_picker_->SchedulePaint();
+  SchedulePreferenceChrome();
+  preferences_body_->InvalidateLayout();general_scroll_->ScrollTo(0);
 }
 void WorkspaceShell::SetBrowsingDataBusy(bool busy) {
   browsing_data_busy_ = busy;
@@ -13726,11 +14092,12 @@ void WorkspaceShell::ReportPreferenceOutcome(int outcome, const std::string& key
     native = base::UTF8ToUTF16(std::string(status.text)); error = status.error;
   }
   if (outcome != 4) { SetPreferencesStatus(std::move(native), error); return; }
-  if (!general_status_) return;
-  SetPanelText(general_status_, native); SetPreferenceCopyTone(general_status_, error ? kError : kMuted);
+  SetPreferencesStatus(std::move(native), error);
 }
 void WorkspaceShell::SetPreferencesStatus(std::u16string text, bool error) {
   if (!general_status_) return;
+  // The footer only speaks when something happened: no idle hint.
+  general_status_->SetVisible(!text.empty());
   SetPanelText(general_status_,text);SetPreferenceCopyTone(general_status_,error?kError:kMuted);
 }
 void WorkspaceShell::PreferenceTextEdited(const std::string& key){
@@ -13911,6 +14278,7 @@ void WorkspaceShell::EnsurePreferencesTab() {
   auto* page_title = copy(preferences_heading, T(u"Preferencje"), kInk, 9,
                      gfx::Font::Weight::SEMIBOLD);
   views::AsViewClass<PreferenceCopy>(page_title)->SetDisplay();
+  preferences_title_ = page_title;
   preferences_search_ = AddEditor(preferences_heading);
   auto* controls = preferences_heading->AddChildView(std::make_unique<ScenePreferenceControls>(true));
   preferences_close_ = controls->AddControl({}, T(u"Zamknij preferencje (Escape)"));
@@ -13996,9 +14364,10 @@ void WorkspaceShell::EnsurePreferencesTab() {
     auto* button=category_controls->AddControl({},categories[i]);BindPreferenceCategory(button,i);
     auto* section = body->AddChildView(std::make_unique<views::View>());
     SetSidebarPanelLayout(section,true,gfx::Insets(),12);
-    copy(section, categories[i],kInk,4,gfx::Font::Weight::SEMIBOLD);
-    copy(section,descriptions[i],kMuted,-1,gfx::Font::Weight::NORMAL,true);
-    preference_sections_.push_back({section, button, {}});
+    // The page title names the category; a section's own title shows only
+    // while a search lists several categories at once.
+    auto* section_title = copy(section, categories[i],kInk,4,gfx::Font::Weight::SEMIBOLD);
+    preference_sections_.push_back({section, button, {}, section_title, categories[i]});
   }
   SetSidebarPanelLayout(navigation, true, gfx::Insets(6), 0);
   BuildRustPreferenceRows(*preference_catalogue);
@@ -14006,7 +14375,8 @@ void WorkspaceShell::EnsurePreferencesTab() {
   general_scroll_->SetPanelContents(std::move(body));
   auto* main_scroll=main->AddChildView(std::move(general_scroll));
   SetSidebarPanelLayout(main,true,gfx::Insets::VH(16,20),12,main_scroll);
-  general_status_ = copy(main, T(u"Przełączniki zapisują się automatycznie. Pola tekstowe zatwierdź przyciskiem Zapisz lub Enter."), kMuted,-2,gfx::Font::Weight::NORMAL,true);
+  general_status_ = copy(main, u"", kMuted,-2,gfx::Font::Weight::NORMAL,true);
+  general_status_->SetVisible(false);
   FilterPreferences();
   // The preferences tab uses a child widget for native input and scene layers.
   CreatePanelWidget(std::move(general), general_delegate_, general_widget_, T(u"Zitter — Ustawienia"));
@@ -14172,7 +14542,7 @@ void WorkspaceShell::SaveGeneralPatch(std::optional<ThemeMode> theme, std::optio
       base::BindOnce([](base::WeakPtr<WorkspaceShell> shell, bool ok) {
         if (!shell) return;
         --shell->pending_writes_;
-        shell->ReportPreferenceOutcome(4, "", ok, ok ? T(u"Przełączniki zapisują się automatycznie. Pola tekstowe zatwierdź przyciskiem Zapisz lub Enter.") : T(u"Nie udało się zapisać ustawień. Spróbuj ponownie."));
+        shell->ReportPreferenceOutcome(4, "", ok, ok ? std::u16string() : T(u"Nie udało się zapisać ustawień. Spróbuj ponownie."));
       }, weak_factory_.GetWeakPtr()));
 }
 
@@ -16159,6 +16529,226 @@ bool WorkspaceShell::SetDefaultSearchProvider(std::string keyword) {
   if (std::none_of(tools_.providers.begin(), tools_.providers.end(), [&](const auto& item) { return item.keyword == keyword; })) return false;
   tools_.default_keyword = std::move(keyword); engines_dirty_ = true; RefreshGeneralControls(); SaveTools(); return true;
 }
+std::string WorkspaceShell::DefaultSearchKeyword() const {
+  if (!tools_.default_keyword.empty()) return tools_.default_keyword;
+  return search_engine_ == SearchEngine::kGoogle ? "g" : search_engine_ == SearchEngine::kBing ? "b" : "d";
+}
+void WorkspaceShell::OpenSearchSettings() {
+  OpenGeneralSettings();
+  if (general_widget_ && general_widget_->IsVisible()) SelectPreferenceCategory(1);
+}
+void WorkspaceShell::BuildSearchEngines(views::View* parent) {
+  auto weak = weak_factory_.GetWeakPtr();
+  auto* root = parent->AddChildView(std::make_unique<views::View>());
+  SetSidebarPanelLayout(root, true, gfx::Insets(), 12);
+  // Esc and Enter close the editor; the fields save as you type.
+  auto editor_keys = base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell, const ui::KeyEvent& event) {
+    if (!shell || event.type() != ui::EventType::kKeyPressed) return false;
+    if (event.key_code() != ui::VKEY_ESCAPE && event.key_code() != ui::VKEY_RETURN) return false;
+    shell->EditSearchEngine(std::nullopt);
+    return true;
+  }, weak);
+
+  search_probe_ = AddEditor(root);
+  search_probe_->SetPlaceholderText(T(u"g koty, w Kraków, yt lo-fi…"));
+  search_probe_->GetViewAccessibility().SetName(T(u"Wypróbuj prefiks"));
+  search_probe_->view()->SetPreferredSize(gfx::Size(1, 48));
+  search_probe_->SetText(u"w zitterbewegung");
+  search_probe_->SetCallbacks(base::BindRepeating(&WorkspaceShell::RefreshSearchProbe, weak),
+      base::BindRepeating([](const ui::KeyEvent&) { return false; }));
+  auto* line = root->AddChildView(std::make_unique<SearchProbeLine>());
+  search_probe_line_ = line;
+
+  search_engines_grid_ = root->AddChildView(std::make_unique<SearchEngineGrid>());
+
+  auto* editor = root->AddChildView(std::make_unique<PreferenceSurface>(
+      false, base::BindRepeating(&WorkspaceShell::SchedulePreferenceChrome, weak),
+      base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell) {
+        return shell && shell->PreferenceChromeVisible();
+      }, weak)));
+  search_engine_editor_ = editor;
+  SetSidebarPanelLayout(editor, true, gfx::Insets(16), 12);
+  auto* names = editor->AddChildView(std::make_unique<views::View>());
+  auto field = [&](views::View* host, std::u16string placeholder, std::u16string name) {
+    auto* input = AddEditor(host);
+    input->SetPlaceholderText(std::move(placeholder));
+    input->GetViewAccessibility().SetName(std::move(name));
+    input->view()->SetPreferredSize(gfx::Size(96, 40));
+    input->SetCallbacks(base::BindRepeating(&WorkspaceShell::SyncSearchEngineDraft, weak), editor_keys);
+    return input;
+  };
+  search_edit_name_ = field(names, T(u"Nazwa"), T(u"Nazwa wyszukiwarki"));
+  search_edit_keyword_ = field(names, u"g", T(u"Prefiks (a–z, 0–9)"));
+  search_edit_keyword_->view()->SetTooltipText(T(u"Prefiks (a–z, 0–9)"));
+  SetSidebarPanelLayout(names, false, gfx::Insets(), 12, search_edit_name_->view());
+  search_edit_url_ = field(editor, u"https://example.com/search?q={query}", T(u"Adres z {query}"));
+  search_edit_problem_ = AddPreferenceCopy(editor, u"", kError, -1, static_cast<int>(gfx::Font::Weight::MEDIUM), true);
+  search_edit_problem_->GetViewAccessibility().SetRole(ax::mojom::Role::kStatus);
+  auto* actions = editor->AddChildView(std::make_unique<views::View>());
+  search_edit_default_ = actions->AddChildView(std::make_unique<SearchEngineGlyph>(
+      views::Button::PressedCallback(), SearchEngineGlyph::Kind::kDefault, T(u"Domyślna")));
+  search_edit_make_default_ = actions->AddChildView(std::make_unique<SearchEngineGlyph>(
+      base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell) {
+        if (shell && shell->search_editing_ && !shell->search_editing_->empty())
+          shell->SetDefaultSearchProvider(*shell->search_editing_);
+      }, weak), SearchEngineGlyph::Kind::kMakeDefault, T(u"Ustaw jako domyślną")));
+  search_edit_remove_ = actions->AddChildView(std::make_unique<SearchEngineGlyph>(
+      base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell) {
+        if (!shell || !shell->search_editing_) return;
+        const std::string keyword = *shell->search_editing_;
+        shell->search_editing_.reset();
+        if (!keyword.empty()) shell->RemoveSearchProvider(keyword);
+        shell->RefreshSearchEngines();
+      }, weak), SearchEngineGlyph::Kind::kRemove, T(u"Usuń wyszukiwarkę")));
+  auto* spacer = actions->AddChildView(std::make_unique<views::View>());
+  auto* done = actions->AddChildView(std::make_unique<SceneActionGroup>(false, 0));
+  done->Share(base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell) {
+    return shell && shell->PreferenceChromeVisible();
+  }, weak), base::BindRepeating(&WorkspaceShell::SchedulePreferenceChrome, weak));
+  AddAction(done, base::BindRepeating(&WorkspaceShell::EditSearchEngine, weak, std::nullopt),
+            T(u"Gotowe"), ui::ButtonStyle::kProminent);
+  SetSidebarPanelLayout(actions, false, gfx::Insets(), 4, spacer, true);
+  RefreshSearchEngines();
+}
+void WorkspaceShell::RefreshSearchEngines() {
+  if (!search_engines_grid_) return;
+  auto weak = weak_factory_.GetWeakPtr();
+  // An engine renamed elsewhere (or removed) leaves the editor.
+  if (search_editing_ && !search_editing_->empty() &&
+      std::ranges::none_of(tools_.providers, [&](const auto& item) { return item.keyword == *search_editing_; }))
+    search_editing_.reset();
+  const std::string selected_default = DefaultSearchKeyword();
+  auto host_of = [](const std::string& url) {
+    const GURL parsed(url);
+    std::string host = parsed.is_valid() ? std::string(parsed.host()) : std::string();
+    if (host.starts_with("www.")) host.erase(0, 4);
+    return base::UTF8ToUTF16(host);
+  };
+  std::vector<SearchEngineTile::Model> models;
+  for (const auto& provider : tools_.providers) {
+    models.push_back({base::UTF8ToUTF16(provider.name), base::UTF8ToUTF16(provider.keyword), host_of(provider.url),
+                      provider.keyword == selected_default,
+                      search_editing_ && *search_editing_ == provider.keyword});
+  }
+  models.push_back({});  // The add tile.
+  auto& tiles = search_engines_grid_->children();
+  const bool same_shape = tiles.size() == models.size() &&
+      std::ranges::equal(tiles, models, [](const auto& view, const auto& model) {
+        return views::AsViewClass<SearchEngineTile>(view.get())->keyword() == model.keyword;
+      });
+  if (same_shape) {
+    for (size_t i = 0; i < models.size(); ++i)
+      views::AsViewClass<SearchEngineTile>(tiles[i].get())->Update(models[i]);
+  } else {
+    search_engines_grid_->RemoveAllChildViews();
+    for (auto& model : models) {
+      const std::string keyword = base::UTF16ToUTF8(model.keyword);
+      search_engines_grid_->AddChildView(std::make_unique<SearchEngineTile>(
+          base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell, std::string keyword) {
+            if (!shell) return;
+            if (keyword.empty()) { shell->EditSearchEngine(std::string()); return; }
+            const bool open = shell->search_editing_ && *shell->search_editing_ == keyword;
+            shell->EditSearchEngine(open ? std::nullopt : std::optional<std::string>(keyword));
+          }, weak, keyword), std::move(model)));
+    }
+    search_engines_grid_->InvalidateLayout();
+  }
+  if (search_engine_editor_) {
+    search_engine_editor_->SetVisible(search_editing_.has_value());
+    if (search_editing_) {
+      const bool saved = !search_editing_->empty();
+      const bool is_default = saved && *search_editing_ == selected_default;
+      search_edit_default_->SetVisible(is_default);
+      search_edit_make_default_->SetVisible(saved && !is_default);
+      search_edit_remove_->SetVisible(saved && !is_default && tools_.providers.size() > 1);
+    }
+  }
+  RefreshSearchProbe();
+  if (preferences_body_) preferences_body_->InvalidateLayout();
+  SchedulePreferenceChrome();
+}
+void WorkspaceShell::EditSearchEngine(std::optional<std::string> keyword) {
+  if (!search_engine_editor_) return;
+  search_editing_ = std::move(keyword);
+  if (search_editing_) {
+    const auto found = std::ranges::find(tools_.providers, *search_editing_, &SearchProvider::keyword);
+    const SearchProvider provider = found == tools_.providers.end() ? SearchProvider{} : *found;
+    search_edit_name_->SetText(base::UTF8ToUTF16(provider.name));
+    search_edit_keyword_->SetText(base::UTF8ToUTF16(provider.keyword));
+    search_edit_url_->SetText(base::UTF8ToUTF16(provider.url));
+    SetPanelText(search_edit_problem_, u"");
+    search_edit_problem_->SetVisible(false);
+  }
+  RefreshSearchEngines();
+  if (search_editing_) {
+    if (general_widget_) general_widget_->LayoutRootViewIfNecessary();
+    search_engine_editor_->ScrollViewToVisible();
+    if (search_editing_->empty()) search_edit_name_->view()->RequestFocus();
+  }
+}
+void WorkspaceShell::SyncSearchEngineDraft() {
+  if (!search_editing_ || !search_edit_name_) return;
+  for (auto* field : {search_edit_name_.get(), search_edit_keyword_.get(), search_edit_url_.get()})
+    if (field->IsIMEComposing()) return;
+  SearchProvider draft{base::UTF16ToUTF8(base::TrimWhitespace(search_edit_name_->GetText(), base::TRIM_ALL)),
+                       base::ToLowerASCII(base::UTF16ToUTF8(search_edit_keyword_->GetText())),
+                       base::UTF16ToUTF8(base::TrimWhitespace(search_edit_url_->GetText(), base::TRIM_ALL))};
+  const bool taken = std::ranges::any_of(tools_.providers, [&](const auto& item) {
+    return item.keyword == draft.keyword && item.keyword != *search_editing_;
+  });
+  std::u16string problem;
+  if (draft.name.empty()) problem = T(u"Nadaj nazwę");
+  else if (draft.keyword.empty()) problem = T(u"Dodaj prefiks");
+  else if (std::ranges::any_of(draft.keyword, [](char c) { return !base::IsAsciiLower(c) && !base::IsAsciiDigit(c); }) ||
+           draft.keyword.size() > 16) problem = T(u"Prefiks: tylko a–z i 0–9");
+  else if (taken) problem = base::ReplaceStringPlaceholders(T(u"Prefiks „$1” jest już zajęty"), std::vector<std::u16string>{base::UTF8ToUTF16(draft.keyword)}, nullptr);
+  else if (!ValidSearchProvider(draft)) problem = T(u"Adres HTTP(S) z jednym {query}");
+  // A new engine says nothing until every field has something in it.
+  const bool untouched_new = search_editing_->empty() &&
+      (draft.name.empty() || draft.keyword.empty() || draft.url.empty());
+  SetPanelText(search_edit_problem_, untouched_new ? std::u16string() : problem);
+  search_edit_problem_->SetVisible(!untouched_new && !problem.empty());
+  if (problem.empty()) {
+    const std::string keyword = draft.keyword;
+    if (UpsertSearchProvider(std::move(draft), *search_editing_)) search_editing_ = keyword;
+  }
+  RefreshSearchEngines();
+  if (general_widget_) general_widget_->LayoutRootViewIfNecessary();
+  search_engine_editor_->ScrollViewToVisible();
+}
+void WorkspaceShell::RefreshSearchProbe() {
+  if (!search_probe_ || !search_probe_line_) return;
+  if (search_probe_->IsIMEComposing()) return;
+  const std::string text(base::TrimWhitespaceASCII(base::UTF16ToUTF8(search_probe_->GetText()), base::TRIM_ALL));
+  auto* line = views::AsViewClass<SearchProbeLine>(search_probe_line_.get());
+  const SearchProvider* provider = nullptr;
+  std::string query = text;
+  if (const auto separator = text.find(' '); separator != std::string::npos) {
+    const auto keyword = base::ToLowerASCII(text.substr(0, separator));
+    const auto found = std::ranges::find(tools_.providers, keyword, &SearchProvider::keyword);
+    if (found != tools_.providers.end()) {
+      provider = &*found;
+      query = std::string(base::TrimWhitespaceASCII(std::string_view(text).substr(separator + 1), base::TRIM_ALL));
+    }
+  }
+  if (!provider) {
+    const auto found = std::ranges::find(tools_.providers, DefaultSearchKeyword(), &SearchProvider::keyword);
+    if (found != tools_.providers.end()) provider = &*found;
+  }
+  if (!provider || text.empty()) { line->SetParts({}, {}, {}, {}, {}); return; }
+  std::string address = provider->url;
+  for (std::string_view scheme : {"https://", "http://"})
+    if (address.starts_with(scheme)) { address.erase(0, scheme.size()); break; }
+  if (address.starts_with("www.")) address.erase(0, 4);
+  const auto marker = address.find("{query}");
+  const std::string before = marker == std::string::npos ? address : address.substr(0, marker);
+  const auto slash = before.find('/');
+  line->SetParts(base::UTF8ToUTF16(provider->name),
+                 base::UTF8ToUTF16(before.substr(0, slash)),
+                 base::UTF8ToUTF16(slash == std::string::npos ? std::string() : before.substr(slash)),
+                 marker == std::string::npos ? std::u16string() : base::UTF8ToUTF16(base::EscapeQueryParamValue(query, true)),
+                 marker == std::string::npos ? std::u16string() : base::UTF8ToUTF16(address.substr(marker + 7)));
+}
 GURL WorkspaceShell::ResolveInput(std::string text, std::u16string* provider_name,
                                  std::string* search_terms,
                                  SearchProvider* search_provider) const {
@@ -16525,7 +17115,7 @@ void WorkspaceShell::OpenTools(int page, bool return_to_settings) {
   CloseOverlays(true);
   if (!tools_widget_) CreateToolsPanel();
   tools_return_to_settings_ = return_to_settings;
-  if(tools_form_)tools_form_->form->tools_select(std::clamp(page,1,2));
+  if(tools_form_)tools_form_->form->tools_select(1);
   tools_gestures_ = false; shortcut_filter_ = "all"; shortcut_query_.clear(); shortcut_key_search_ = false;
   shortcut_recording_.clear(); shortcut_conflict_.reset(); shortcut_error_.clear(); shortcut_focus_.clear();
   gesture_tried_ = false; gesture_hit_.clear();
@@ -16587,7 +17177,7 @@ bool WorkspaceShell::tools_close_metal_visible_for_testing() const{
 void WorkspaceShell::RefreshToolsViewport(){ScheduleToolsChrome();if(tools_body_){RefreshChoiceViewports(tools_body_);
   // Scrolling uses a layer transform, which does not notify descendant editors.
   // Reapply their presentation to refresh the native Metal frame and clip too.
-  for(auto* field:{shortcut_search_.get(),shortcut_chord_.get(),provider_name_.get(),provider_keyword_.get(),provider_url_.get()})
+  for(auto* field:{shortcut_search_.get(),shortcut_chord_.get()})
     if(field)field->SetPresentation(gfx::FontList().GetFontSize(),8,true,Tone(root_,kChip));
   SyncSceneRowInput();
 }}
@@ -16609,14 +17199,13 @@ void WorkspaceShell::BuildRustToolsForm(){
       case Kind::Heading:control=AddToolsCopy(parent,label,kSubtle,0,static_cast<int>(gfx::Font::Weight::SEMIBOLD),false);break;
       case Kind::Editor:{
         auto* field=AddEditor(parent);field->GetViewAccessibility().SetName(label);field->SetPlaceholderText(label);field->view()->SetPreferredSize(gfx::Size(200,36));field->SetPresentation(gfx::FontList().GetFontSize(),8,true,Tone(root_,kChip));field->SetCallbacks(base::RepeatingClosure(),base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell,EditorControl* editor,const ui::KeyEvent& event){return shell&&shell->HandleToolsEditorKey(editor,event);},weak,base::Unretained(field)));control=field->view();
-        switch(node.role){case Role::ShortcutChord:shortcut_chord_=field;break;case Role::ProviderName:provider_name_=field;break;case Role::ProviderKeyword:provider_keyword_=field;break;case Role::ProviderUrl:provider_url_=field;break;default:CHECK(false);}
+        switch(node.role){case Role::ShortcutChord:shortcut_chord_=field;break;default:CHECK(false);}
         break;
       }
       case Kind::Choice:{
         if(node.role==Role::ShortcutChoice){rust::Vec<sidebar::ToolsShortcutItem> metadata;for(const auto& item:tools_.shortcuts)metadata.push_back({item.id,units(item.title),units(base::UTF8ToUTF16(FormatShortcut(item.accelerator)))});const auto projection=tools_form_->form->tools_shortcut_choices(std::move(metadata));control=form_picker(parent,label,projection);}
-        else if(node.role==Role::ProviderChoice){rust::Vec<sidebar::ToolsProviderItem> metadata;for(const auto& item:tools_.providers)metadata.push_back({item.keyword,units(base::UTF8ToUTF16(item.name)),units(base::UTF8ToUTF16(item.keyword)),units(base::UTF8ToUTF16(item.url)),item.keyword==tools_.default_keyword});const auto projection=tools_form_->form->tools_provider_choices(std::move(metadata));control=form_picker(parent,label,projection);}
         else{std::vector<std::u16string> choices;for(const auto& value:node.choices)choices.push_back(base::UTF8ToUTF16(std::string(value)));control=ChoicePicker(parent,label,std::move(choices));SetPickerIndex(control,0);}
-        switch(node.role){case Role::ShortcutChoice:case Role::ProviderChoice:tools_picker_=control;SetPickerCallback(control,base::BindRepeating(&WorkspaceShell::RefreshToolsChoiceFields,weak));break;default:CHECK(false);}
+        switch(node.role){case Role::ShortcutChoice:tools_picker_=control;SetPickerCallback(control,base::BindRepeating(&WorkspaceShell::RefreshToolsChoiceFields,weak));break;default:CHECK(false);}
         break;
       }
       case Kind::Action:{
@@ -16642,11 +17231,11 @@ void WorkspaceShell::RefreshTools() {
   ++tools_generation_;
   if(tools_root_)CancelChoiceInteractions(tools_root_);
   SetShortcutRecording(false);
-  for(auto* field:{shortcut_chord_.get(),shortcut_search_.get(),provider_name_.get(),provider_keyword_.get(),provider_url_.get()})
+  for(auto* field:{shortcut_chord_.get(),shortcut_search_.get()})
     if(field)field->SetCallbacks({},{});
   ResetToolsForm();
   shortcut_chord_ = nullptr; shortcut_search_ = nullptr;
-  provider_name_ = nullptr; provider_keyword_ = nullptr; provider_url_ = nullptr; tools_picker_ = nullptr;
+  tools_picker_ = nullptr;
   shortcut_keycaps_.clear();
   gesture_pickers_.clear();
   shortcut_list_ = nullptr;
@@ -16689,7 +17278,7 @@ void WorkspaceShell::RefreshTools() {
     return tools_body_;
   };
   auto button = [&](std::u16string_view native, int action) {
-    const size_t index=ToolsPage()==1?action-10:action-20;
+    const size_t index=action-10;
     auto title=text(actions,index,native);
     return AddAction(action_parent(),base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell, int action) {
       if (shell) shell->PostToolsAction(action);
@@ -16731,29 +17320,6 @@ void WorkspaceShell::RefreshTools() {
     }, weak));
     button(T(u"Nagraj kombinację…"), 10); button(T(u"Zapisz skrót"), 11);
     button(T(u"Wyłącz wybrany skrót"), 12); button(T(u"Przywróć schemat Arc"), 13);
-  } else if (ToolsPage() == 2) {
-    SetPanelText(tools_title_,workspace_form_?form_title:T(u"Wyszukiwarki i prefiksy"));
-    hint(workspace_form_?form_intro:T(u"W pasku adresu wpisz prefiks i zapytanie, np. g koty lub w Warszawa. Szablon musi być adresem HTTP(S) z jednym znacznikiem {query}. Zapytania są kodowane automatycznie."));
-    if(tools_form_){
-      rust::Vec<sidebar::ToolsProviderItem> metadata;for(const auto& provider:tools_.providers)metadata.push_back({provider.keyword,units(base::UTF8ToUTF16(provider.name)),units(base::UTF8ToUTF16(provider.keyword)),units(base::UTF8ToUTF16(provider.url)),provider.keyword==tools_.default_keyword});
-      const auto projection=tools_form_->form->tools_provider_choices(std::move(metadata));tools_picker_=form_picker(text(pickers,0,T(u"Wyszukiwarka do edycji")),projection);
-      provider_name_=input(text(fields,0,T(u"Nazwa wyszukiwarki")));provider_keyword_=input(text(fields,1,T(u"Prefiks (a–z, 0–9)")));provider_url_=input(text(fields,2,T(u"Adres z {query}")));RefreshToolsChoiceFields();
-    }else
-    {
-    std::vector<std::u16string> provider_choices{workspace_form_?std::move(form_choices.at(0)):T(u"Dodaj nową wyszukiwarkę…")};
-    for (const auto& provider : tools_.providers) {const auto choice = base::UTF8ToUTF16(provider.keyword + " · " + provider.name); provider_choices.push_back(provider.keyword == tools_.default_keyword ? TF(u"{} · domyślna", {choice}) : choice);}
-    tools_picker_ = picker(text(pickers,0,T(u"Wyszukiwarka do edycji")), provider_choices);
-    provider_name_ = input(text(fields,0,T(u"Nazwa wyszukiwarki"))); provider_keyword_ = input(text(fields,1,T(u"Prefiks (a–z, 0–9)"))); provider_url_ = input(text(fields,2,T(u"Adres z {query}")));
-    }
-    SetPickerCallback(tools_picker_,base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell) {
-      if (!shell || !shell->provider_name_) return;
-      if(shell->tools_form_){shell->RefreshToolsChoiceFields();return;}
-      const size_t i = PickerIndex(shell->tools_picker_).value_or(0);
-      SearchProvider provider;
-      if (i > 0 && i <= shell->tools_.providers.size()) provider = shell->tools_.providers[i - 1];
-      shell->provider_name_->SetText(base::UTF8ToUTF16(provider.name)); shell->provider_keyword_->SetText(base::UTF8ToUTF16(provider.keyword)); shell->provider_url_->SetText(base::UTF8ToUTF16(provider.url));
-    }, weak));
-    button(T(u"Zapisz wyszukiwarkę"), 20); button(T(u"Ustaw jako domyślną"), 21); button(T(u"Usuń wyszukiwarkę"), 22);
   }
   PreparePanelText(tools_widget_->GetRootView()); tools_body_->InvalidateLayout();
 }
@@ -17295,12 +17861,11 @@ void WorkspaceShell::RefreshToolsChoiceFields(){
   const auto draft=tools_form_->form->tools_choice_select(scene->SelectedKey());if(!draft.valid)return;
   auto text=[](const auto& units){return std::u16string(units.begin(),units.end());};
   if(draft.page==1&&shortcut_chord_)shortcut_chord_->SetText(text(draft.chord));
-  if(draft.page==2&&provider_name_&&provider_keyword_&&provider_url_){provider_name_->SetText(text(draft.name));provider_keyword_->SetText(text(draft.keyword));provider_url_->SetText(text(draft.url));}
   if(draft.stop_recording){SetShortcutRecording(false);RefreshKeyRegistrations();}
 }
 void WorkspaceShell::PostToolsAction(int action) {
   std::optional<std::string> choice_key;
-  if(tools_form_&&(action==11||action==12||(action>=20&&action<=22))){
+  if(tools_form_&&(action==11||action==12)){
     auto* scene=views::AsViewClass<SceneSelect>(tools_picker_.get());
     choice_key=scene?scene->SelectedKey():std::string();
   }
@@ -17320,16 +17885,15 @@ void WorkspaceShell::ToolsAction(int action,std::optional<std::string> choice_ke
   std::u16string record_status;
   bool valid_form_choice=false;std::string form_target;
   {
-    if(ToolsPage()==1||ToolsPage()==2){
+    if(ToolsPage()==1){
       if(auto* scene=views::AsViewClass<SceneSelect>(tools_picker_)){
         const auto draft=tools_form_->form->tools_choice_draft(choice_key?*choice_key:scene->SelectedKey());valid_form_choice=draft.valid;form_target=std::string(draft.target);
       }
     }
     sidebar::ToolsActionContext context{};
-    context.shortcut_field=shortcut_chord_&&shortcut_chord_->view()->GetEnabledInViewsSubtree();context.provider_field=bool(provider_name_);
+    context.shortcut_field=shortcut_chord_&&shortcut_chord_->view()->GetEnabledInViewsSubtree();
     context.shortcut_composing=shortcut_chord_&&shortcut_chord_->IsIMEComposing();
-    for(auto* field:{provider_name_.get(),provider_keyword_.get(),provider_url_.get()})if(field&&field->IsIMEComposing())context.provider_composing=true;
-    context.shortcut_selected=ToolsPage()==1&&valid_form_choice;context.provider_selected=ToolsPage()==2&&valid_form_choice;
+    context.shortcut_selected=ToolsPage()==1&&valid_form_choice;
     const auto plan=tools_form_->form->tools_dispatch(action,context);if(!plan.admitted)return;
     if(plan.sync_recording){SetShortcutRecording(plan.recording);RefreshKeyRegistrations();}
     action=plan.action;record_status=base::UTF8ToUTF16(std::string(plan.record_status));
@@ -17350,11 +17914,6 @@ void WorkspaceShell::ToolsAction(int action,std::optional<std::string> choice_ke
     ok = SetShortcut(form_target, chord);
   } else if (action == 13) {
     tools_.shortcuts = ArcShortcuts(); keys_dirty_ = true; RefreshKeyRegistrations(); SaveTools(); ok = true;
-  } else if (action >= 20 && action <= 22 && provider_name_) {
-    const std::string& previous=form_target;
-    if (action == 20) ok = UpsertSearchProvider({base::UTF16ToUTF8(provider_name_->GetText()), base::UTF16ToUTF8(provider_keyword_->GetText()), base::UTF16ToUTF8(provider_url_->GetText())}, previous);
-    if (action == 21) ok = SetDefaultSearchProvider(previous);
-    if (action == 22) ok = RemoveSearchProvider(previous);
   }
   auto outcome=tools_form_->form->tools_outcome(ok,false);
   if(outcome.refresh){if(ToolsPage()==1)BuildShortcutsPage();else RefreshTools();if(callbacks_.operation_pending&&callbacks_.operation_pending.Run())outcome=tools_form_->form->tools_outcome(true,true);}
@@ -20598,7 +21157,7 @@ void WorkspaceShell::DispatchFormCommand(views::View* source,const sidebar::Form
     case C::WorkspaceProfiles:case C::Profiles:OpenProfiles({},{});break;
     case C::WorkspaceImport:case C::Import:OpenImport();break;
     case C::Proxy:case C::Certificates:if(callbacks_.system_settings)callbacks_.system_settings.Run(command==C::Certificates);break;
-    case C::Providers:OpenTools(2, true);break;
+    case C::Providers:OpenSearchSettings();break;
     case C::Shortcuts:OpenTools(1, true);break;
     case C::TimeMachine:OpenTimeMachine();break;
     default:break;
@@ -21404,8 +21963,7 @@ bool WorkspaceShell::HandleToolsEditorKey(EditorControl* sender,const ui::KeyEve
   if(sender->IsIMEComposing())return false;
   if(event.key_code()==ui::VKEY_ESCAPE){CloseOverlays();RestorePageFocus();return true;}
   if(event.key_code()==ui::VKEY_RETURN){
-    const int action=sender==shortcut_chord_?11:
-        (sender==provider_name_||sender==provider_keyword_||sender==provider_url_)?20:0;
+    const int action=sender==shortcut_chord_?11:0;
     if(action){PostToolsAction(action);return true;}
   }
   return false;

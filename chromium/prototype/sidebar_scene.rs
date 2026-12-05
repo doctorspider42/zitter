@@ -33,7 +33,7 @@ mod ffi {
     struct SelectOption { key: String, label: String, search: String }
     struct ToolsCopy { title: String, intro: String, tail: String, initial_status: String, fields: Vec<String>, pickers: Vec<String>, headings: Vec<String>, actions: Vec<String>, choices: Vec<String> }
     struct PageDialogCopy { title: String, identity: String, message: Vec<u16>, accept: String, cancel: String, show_cancel: bool, default_cancel: bool, prompt: bool }
-    struct ToolsActionContext { shortcut_field: bool, provider_field: bool, provider_selected: bool, shortcut_composing: bool, provider_composing: bool, shortcut_selected: bool }
+    struct ToolsActionContext { shortcut_field: bool, shortcut_composing: bool, shortcut_selected: bool }
     struct ToolsDispatch { admitted: bool, action: i32, recording: bool, sync_recording: bool, record_status: String }
     struct ToolsOutcome { refresh: bool, status: String }
     enum ToolsCapture { Escape, Invalid, Valid }
@@ -55,14 +55,13 @@ mod ffi {
     struct PreferenceControlView { enabled: bool, tooltip: String }
     struct PreferenceStatus { text: String, error: bool }
     enum ToolsNodeKind { Hint, Heading, Editor, Choice, Action, BeginActions, EndActions }
-    enum ToolsNodeRole { None, ShortcutChoice, ShortcutChord, ProviderChoice, ProviderName, ProviderKeyword, ProviderUrl }
+    enum ToolsNodeRole { None, ShortcutChoice, ShortcutChord }
     struct ToolsFormNode { kind: ToolsNodeKind, role: ToolsNodeRole, text: Vec<u16>, action: i32, choices: Vec<String>, enabled: bool, visible: bool, flex: bool, spacing: i32 }
     struct ToolsFormPlan { title: Vec<u16>, status: Vec<u16>, nodes: Vec<ToolsFormNode> }
     struct ToolsShortcutItem { id: String, title: Vec<u16>, chord: Vec<u16> }
-    struct ToolsProviderItem { id: String, name: Vec<u16>, keyword: Vec<u16>, url: Vec<u16>, default_provider: bool }
     struct ToolsFormChoice { key: String, label: Vec<u16> }
     struct ToolsFormChoices { choices: Vec<ToolsFormChoice>, enabled: bool }
-    struct ToolsChoiceDraft { valid: bool, page: usize, create: bool, target: String, chord: Vec<u16>, name: Vec<u16>, keyword: Vec<u16>, url: Vec<u16>, stop_recording: bool }
+    struct ToolsChoiceDraft { valid: bool, page: usize, target: String, chord: Vec<u16>, stop_recording: bool }
     enum PreferenceRowKind { Theme, Pinned, Animations, Search, Toggle, Text, Picker, Action, Directory, SiteEditor, SiteRules, ClearData, ShortcutHint, WorkspaceNames, FoldersCollapsed, Language, TimeMachine, TimeMachineDays, AssistantBackends, AssistantModels, AdBlocking, AdBlockingSites, AdBlockingRules, UserAgentMode, UserAgentCatalog, UserAgentSites, UserAgentCustom, Updates, AutoUpdateCheck, AutoUpdateDownload }
     #[repr(u32)]
     #[derive(Debug)]
@@ -340,7 +339,6 @@ mod ffi {
         fn tools_outcome(self: &ToolsForm, ok: bool, pending: bool) -> ToolsOutcome;
         fn tools_form_plan(self: &ToolsForm) -> ToolsFormPlan;
         fn tools_shortcut_choices(self: &mut ToolsForm, items: Vec<ToolsShortcutItem>) -> ToolsFormChoices;
-        fn tools_provider_choices(self: &mut ToolsForm, items: Vec<ToolsProviderItem>) -> ToolsFormChoices;
         fn tools_choice_select(self: &mut ToolsForm, key: &str) -> ToolsChoiceDraft;
         fn tools_choice_draft(self: &ToolsForm, key: &str) -> ToolsChoiceDraft;
         fn preference_catalogue(system_certificates: bool) -> PreferenceCatalogue;
@@ -972,30 +970,23 @@ fn page_dialog_copy(kind:u32,unload:bool,origin:&str,profile:&str,message:&[u16]
     ffi::PageDialogCopy{title:if unload{tf("Opuścić stronę? · {}",&[origin])}else{tf("Strona: {}",&[origin])},identity:tf("Profil: {}",&[profile]),message:message.iter().copied().take(8192).collect(),accept:if unload{t("Opuść stronę")}else{"OK"}.into(),cancel:if unload{t("Zostań")}else{t("Anuluj")}.into(),show_cancel:kind!=0,default_cancel:unload,prompt:kind==2}
 }
 
-// Page copy is UI data only. Page 1 is shortcuts, page 2 search providers
-// (page 0, snapshots, became the Time Machine view).
-fn tools_copy(page:usize)->ffi::ToolsCopy{
-    match page.clamp(1,2){
-        1=>ffi::ToolsCopy{title:t("Skróty klawiszowe").into(),intro:t("Schemat inspirowany Arc. Wybierz akcję, nagraj kombinację lub wpisz np. Cmd+Shift+J. Puste pole wyłącza skrót. Escape, skróty edycji tekstu i systemowe pozostają zarezerwowane.").into(),tail:"".into(),initial_status:t("Użyj przycisków poniżej pól lub Enter, aby zatwierdzić zmiany. Dane są zapisywane lokalnie.").into(),fields:vec![t("Kombinacja, np. Cmd+Shift+J").into()],pickers:vec![t("Akcja skrótu").into()],headings:vec![],actions:vec![t("Nagraj kombinację…").into(),t("Zapisz skrót").into(),t("Wyłącz wybrany skrót").into(),t("Przywróć schemat Arc").into()],choices:vec![]},
-        2=>ffi::ToolsCopy{title:t("Wyszukiwarki i prefiksy").into(),intro:t("W pasku adresu wpisz prefiks i zapytanie, np. g koty lub w Warszawa. Szablon musi być adresem HTTP(S) z jednym znacznikiem {query}. Zapytania są kodowane automatycznie.").into(),tail:"".into(),initial_status:t("Użyj przycisków poniżej pól lub Enter, aby zatwierdzić zmiany. Dane są zapisywane lokalnie.").into(),fields:vec![t("Nazwa wyszukiwarki").into(),t("Prefiks (a–z, 0–9)").into(),t("Adres z {query}").into()],pickers:vec![t("Wyszukiwarka do edycji").into()],headings:vec![],actions:vec![t("Zapisz wyszukiwarkę").into(),t("Ustaw jako domyślną").into(),t("Usuń wyszukiwarkę").into()],choices:vec![tools_new_provider().into()]},
-        _=>unreachable!(),
-    }
+// Page copy is UI data only. Shortcuts are the only Tools page left: page 0
+// became the Time Machine view and search engines moved to Preferences.
+fn tools_copy(_page:usize)->ffi::ToolsCopy{
+    ffi::ToolsCopy{title:t("Skróty klawiszowe").into(),intro:t("Schemat inspirowany Arc. Wybierz akcję, nagraj kombinację lub wpisz np. Cmd+Shift+J. Puste pole wyłącza skrót. Escape, skróty edycji tekstu i systemowe pozostają zarezerwowane.").into(),tail:"".into(),initial_status:t("Użyj przycisków poniżej pól lub Enter, aby zatwierdzić zmiany. Dane są zapisywane lokalnie.").into(),fields:vec![t("Kombinacja, np. Cmd+Shift+J").into()],pickers:vec![t("Akcja skrótu").into()],headings:vec![],actions:vec![t("Nagraj kombinację…").into(),t("Zapisz skrót").into(),t("Wyłącz wybrany skrót").into(),t("Przywróć schemat Arc").into()],choices:vec![]}
 }
 
 // UI state only. Native code supplies committed, normalized UTF-16 and retains
 // visibility/profile authorization, timers, IME and all browser-service calls.
 // Reconstructing a page clears its transient query/recording state.
 struct ToolShortcutChoice { key:String, id:String, chord:Vec<u16> }
-struct ToolProviderChoice { key:String, item:Option<ffi::ToolsProviderItem> }
-fn tools_invalid_choice()->ffi::ToolsChoiceDraft {ffi::ToolsChoiceDraft{valid:false,page:0,create:false,target:String::new(),chord:vec![],name:vec![],keyword:vec![],url:vec![],stop_recording:false}}
-fn tools_new_provider()->&'static str{t("Dodaj nową wyszukiwarkę…")}
+fn tools_invalid_choice()->ffi::ToolsChoiceDraft {ffi::ToolsChoiceDraft{valid:false,page:0,target:String::new(),chord:vec![],stop_recording:false}}
 pub struct ToolsForm {
     page: usize,
     recording: bool,
     choice_epoch: u64,
     active_choice: String,
     shortcut_choices: Vec<ToolShortcutChoice>,
-    provider_choices: Vec<ToolProviderChoice>,
 }
 fn tools_status(status: ffi::ToolsStatus) -> String {
     use ffi::ToolsStatus as S;
@@ -1003,7 +994,7 @@ fn tools_status(status: ffi::ToolsStatus) -> String {
 }
 fn new_tools_form() -> Box<ToolsForm> {
     Box::new(ToolsForm { page: 1, recording: false,
-        choice_epoch: 0, active_choice:String::new(), shortcut_choices:vec![], provider_choices:vec![] })
+        choice_epoch: 0, active_choice:String::new(), shortcut_choices:vec![] })
 }
 fn tools_form_node(kind:ffi::ToolsNodeKind,role:ffi::ToolsNodeRole,text:&str,action:i32)->ffi::ToolsFormNode {ffi::ToolsFormNode{kind,role,text:text.encode_utf16().collect(),action,choices:vec![],enabled:true,visible:true,flex:false,spacing:0}}
 fn tools_group_actions(nodes:Vec<ffi::ToolsFormNode>)->Vec<ffi::ToolsFormNode>{
@@ -1016,15 +1007,11 @@ fn tools_group_actions(nodes:Vec<ffi::ToolsFormNode>)->Vec<ffi::ToolsFormNode>{
     if group{out.push(tools_form_node(ffi::ToolsNodeKind::EndActions,ffi::ToolsNodeRole::None,"",0));}out
 }
 impl ToolsForm {
-    fn tools_select(&mut self, page: usize) {
-        let page=page.clamp(1,2);
-        if self.page!=page{self.shortcut_choices.clear();self.provider_choices.clear();self.active_choice.clear();}
-        self.page=page;
-    }
+    fn tools_select(&mut self, _page: usize) { self.page=1; }
     fn tools_page(&self) -> usize { self.page }
     fn tools_reset(&mut self) {
         self.recording = false;
-        self.shortcut_choices.clear();self.provider_choices.clear();self.active_choice.clear();
+        self.shortcut_choices.clear();self.active_choice.clear();
     }
     fn tools_record(&mut self, recording: bool) { self.recording = recording; }
     fn tools_recording(&self) -> bool { self.recording }
@@ -1047,11 +1034,10 @@ impl ToolsForm {
     // Native visibility/profile/workspace/generation checks and bounds checks
     // remain mandatory before applying a command to real browser services.
     fn tools_dispatch(&mut self, action:i32, c:&ffi::ToolsActionContext) -> ffi::ToolsDispatch {
-        let composing=match action {11|12=>c.shortcut_composing,20..=22=>c.provider_composing,_=>false};
+        let composing=matches!(action,11|12)&&c.shortcut_composing;
         if composing {return ffi::ToolsDispatch{admitted:false,action:0,recording:self.recording,sync_recording:false,record_status:String::new()};}
         let allowed=match action {
-            13=>true,10=>c.shortcut_field,11|12=>c.shortcut_field&&c.shortcut_selected,
-            20..=22=>c.provider_field&&c.provider_selected,_=>false,
+            13=>true,10=>c.shortcut_field,11|12=>c.shortcut_field&&c.shortcut_selected,_=>false,
         };
         let command=if allowed{action}else{0};
         let sync_recording=(action!=10&&self.recording)||command==10;
@@ -1061,16 +1047,13 @@ impl ToolsForm {
     }
     fn tools_outcome(&self,ok:bool,pending:bool)->ffi::ToolsOutcome {
         let status=if ok {if pending{t("Oczekiwanie na zgodę na opuszczenie strony…")}else{t("Gotowe. Zmiany zostały zastosowane.")}}
-            else {match self.page {1=>t("Nieprawidłowa lub zajęta kombinacja. Zmień ją albo wyłącz skrót drugiej akcji."),_=>t("Sprawdź unikalny prefiks, nazwę i adres z {query}. Musi pozostać co najmniej jedna wyszukiwarka.")}};
+            else {t("Nieprawidłowa lub zajęta kombinacja. Zmień ją albo wyłącz skrót drugiej akcji.")};
         ffi::ToolsOutcome{refresh:ok,status:status.into()}
     }
     fn tools_form_plan(&self)->ffi::ToolsFormPlan {
         use ffi::ToolsNodeKind as K;use ffi::ToolsNodeRole as R;
         let copy=tools_copy(self.page);let mut nodes=vec![tools_form_node(K::Hint,R::None,&copy.intro,0)];
-        match self.page {
-            1=>{nodes.push(tools_form_node(K::Choice,R::ShortcutChoice,&copy.pickers[0],0));nodes.push(tools_form_node(K::Editor,R::ShortcutChord,&copy.fields[0],0));for (i,text) in copy.actions.iter().enumerate(){nodes.push(tools_form_node(K::Action,R::None,text,10+i as i32));}}
-            _=>{nodes.push(tools_form_node(K::Choice,R::ProviderChoice,&copy.pickers[0],0));for (i,role) in [R::ProviderName,R::ProviderKeyword,R::ProviderUrl].into_iter().enumerate(){nodes.push(tools_form_node(K::Editor,role,&copy.fields[i],0));}for (i,text) in copy.actions.iter().enumerate(){nodes.push(tools_form_node(K::Action,R::None,text,20+i as i32));}}
-        }
+        nodes.push(tools_form_node(K::Choice,R::ShortcutChoice,&copy.pickers[0],0));nodes.push(tools_form_node(K::Editor,R::ShortcutChord,&copy.fields[0],0));for (i,text) in copy.actions.iter().enumerate(){nodes.push(tools_form_node(K::Action,R::None,text,10+i as i32));}
         ffi::ToolsFormPlan{title:copy.title.encode_utf16().collect(),status:copy.initial_status.encode_utf16().collect(),nodes:tools_group_actions(nodes)}
     }
     fn tools_shortcut_choices(&mut self,items:Vec<ffi::ToolsShortcutItem>)->ffi::ToolsFormChoices {
@@ -1081,24 +1064,14 @@ impl ToolsForm {
         let enabled=!choices.is_empty();if enabled{self.active_choice=choices[0].key.clone();}else{choices.push(ffi::ToolsFormChoice{key:"empty".into(),label:t("Brak pozycji").encode_utf16().collect()});}
         ffi::ToolsFormChoices{choices,enabled}
     }
-    fn tools_provider_choices(&mut self,items:Vec<ffi::ToolsProviderItem>)->ffi::ToolsFormChoices {
-        self.provider_choices.clear();self.active_choice.clear();let mut choices=vec![];
-        if let Some(epoch)=self.choice_epoch.checked_add(1){self.choice_epoch=epoch;
-            let key=format!("form:{}:2:0",epoch);self.provider_choices.push(ToolProviderChoice{key:key.clone(),item:None});choices.push(ffi::ToolsFormChoice{key,label:tools_new_provider().encode_utf16().collect()});
-            for item in items {let key=format!("form:{}:2:{}",epoch,choices.len());let mut label=item.keyword.clone();label.extend(" · ".encode_utf16());label.extend_from_slice(&item.name);if item.default_provider{label.extend(t(" · domyślna").encode_utf16());}self.provider_choices.push(ToolProviderChoice{key:key.clone(),item:Some(item)});choices.push(ffi::ToolsFormChoice{key,label});}
-        }
-        let enabled=!choices.is_empty();if enabled{self.active_choice=choices[0].key.clone();}else{choices.push(ffi::ToolsFormChoice{key:"empty".into(),label:t("Brak pozycji").encode_utf16().collect()});}
-        ffi::ToolsFormChoices{choices,enabled}
-    }
     fn tools_choice_select(&mut self,key:&str)->ffi::ToolsChoiceDraft {
-        let known=match self.page{1=>self.shortcut_choices.iter().any(|row|row.key==key),2=>self.provider_choices.iter().any(|row|row.key==key),_=>false};
+        let known=self.shortcut_choices.iter().any(|row|row.key==key);
         if !known{return tools_invalid_choice();}self.active_choice=key.into();
         let draft=self.tools_choice_draft(key);if draft.stop_recording{self.recording=false;}draft
     }
     fn tools_choice_draft(&self,key:&str)->ffi::ToolsChoiceDraft {
         if key.is_empty()||self.active_choice!=key{return tools_invalid_choice();}
-        if self.page==1 {if let Some(row)=self.shortcut_choices.iter().find(|row|row.key==key&&!row.id.is_empty()) {return ffi::ToolsChoiceDraft{valid:true,page:1,create:false,target:row.id.clone(),chord:row.chord.clone(),name:vec![],keyword:vec![],url:vec![],stop_recording:true};}}
-        if self.page==2 {if let Some(row)=self.provider_choices.iter().find(|row|row.key==key) {return match &row.item{None=>ffi::ToolsChoiceDraft{valid:true,page:2,create:true,..tools_invalid_choice()},Some(item) if !item.id.is_empty()=>ffi::ToolsChoiceDraft{valid:true,page:2,create:false,target:item.id.clone(),name:item.name.clone(),keyword:item.keyword.clone(),url:item.url.clone(),chord:vec![],stop_recording:false},_=>tools_invalid_choice()};}}
+        if self.page==1 {if let Some(row)=self.shortcut_choices.iter().find(|row|row.key==key&&!row.id.is_empty()) {return ffi::ToolsChoiceDraft{valid:true,page:1,target:row.id.clone(),chord:row.chord.clone(),stop_recording:true};}}
         tools_invalid_choice()
     }
 }
@@ -1113,7 +1086,7 @@ impl ToolsForm {
 fn preference_spec(category:usize,kind:ffi::PreferenceRowKind,key:&str,title:&str,detail:&str,choices:Vec<String>,placeholder:&str,action:ffi::PreferenceActionKind)->ffi::PreferenceSpec {
     use ffi::PreferenceRowKind as K;
     let (button,button_ax)=match kind {K::Text=>(t("Zapisz"),tf("Zapisz: {}",&[title])),K::Action=>(t("Otwórz →"),title.into()),K::Directory=>(t("Zmień…"),t("Zmień folder pobierania").into()),_=>("",String::new())};
-    ffi::PreferenceSpec{category,kind,key:key.into(),title:title.into(),detail:detail.into(),choices,placeholder:placeholder.into(),action,button:button.into(),button_ax,tooltip:if kind==K::ShortcutHint{t("Skróty klawiaturowe Zitter").into()}else if key=="user_agent_client_hints"{t("Strony pytają o przeglądarkę na dwa sposoby: nagłówkiem User-Agent i przez Client Hints (Sec-CH-UA, navigator.userAgentData). Włączone: oba mówią to samo, więc strona nie zauważy podmiany. Wyłączone: Client Hints zawsze zdradzają prawdziwego Zittera.").into()}else{String::new()}}
+    ffi::PreferenceSpec{category,kind,key:key.into(),title:title.into(),detail:detail.into(),choices,placeholder:placeholder.into(),action,button:button.into(),button_ax,tooltip:if kind==K::ShortcutHint{t("Skróty klawiaturowe Zitter").into()}else if key=="online_search_suggestions"{t("Wysyłaj wpisywaną frazę do DuckDuckGo po podpowiedzi. Dotyczy całej aplikacji.").into()}else if key=="user_agent_client_hints"{t("Strony pytają o przeglądarkę na dwa sposoby: nagłówkiem User-Agent i przez Client Hints (Sec-CH-UA, navigator.userAgentData). Włączone: oba mówią to samo, więc strona nie zauważy podmiany. Wyłączone: Client Hints zawsze zdradzają prawdziwego Zittera.").into()}else{String::new()}}
 }
 fn preference_site_policies(index:usize)->Vec<String> {
     let mut choices=vec![t("Użyj domyślnej").into(),t("Zezwalaj").into(),t("Blokuj").into()];if index>=4{choices.push(t("Pytaj").into());}choices
@@ -1134,8 +1107,8 @@ fn preference_catalogue(system_certificates:bool)->ffi::PreferenceCatalogue {
     rows.push(preference_spec(0,K::FoldersCollapsed,"",t("Zwinięte foldery przypiętych"),t("Foldery startują zwinięte. Karta otwarta z Command Center pokazuje się pod folderem bez rozwijania reszty."),vec![],"",A::None));
     rows.push(preference_spec(0,K::Toggle,"image_link_previews",t("Magiczny podgląd obrazków"),t("Po najechaniu na link do obrazka pokaż jego podgląd. Może pobrać obraz bez kliknięcia. Domyślnie wyłączone. Dotyczy całej aplikacji."),vec![],"",A::None));
     rows.push(preference_spec(0,K::Toggle,"shift_click_peek",t("Shift + klik otwiera Peek"),t("Otwieraj linki w małym oknie z możliwością przeniesienia do zwykłej karty. Escape zamyka Peek. Dotyczy całej aplikacji."),vec![],"",A::None));
-    rows.push(preference_spec(1,K::Search,"",t("Domyślna wyszukiwarka"),t("Używana, gdy wpiszesz zapytanie w pasku adresu."),vec!["DuckDuckGo".into(),"Google".into(),"Bing".into()],"",A::None));
-    rows.push(preference_spec(1,K::Toggle,"online_search_suggestions",t("Podpowiedzi wyszukiwania online"),t("Wysyłaj wpisywaną frazę do DuckDuckGo po podpowiedzi. Wyniki otwiera wybrana wyszukiwarka. Ustawienie dotyczy całej aplikacji."),vec![],"",A::None));
+    rows.push(preference_spec(1,K::Search,"",t("Wyszukiwarki"),t("Domyślna wyszukiwarka"),vec![],"",A::None));
+    rows.push(preference_spec(1,K::Toggle,"online_search_suggestions",t("Podpowiedzi online"),"",vec![],"",A::None));
     rows.push(preference_spec(2,K::Toggle,"clean_address_copies",t("Kopiuj adres bez trackerów"),t("Usuwaj znane parametry śledzące przy kopiowaniu z paska adresu."),vec![],"",A::None));
     rows.push(preference_spec(2,K::Toggle,"referrers",t("Przekazuj adres strony odsyłającej"),t("Nagłówek Referer pomaga witrynie rozpoznać, skąd pochodzi wejście. Wyłączenie może zmienić działanie niektórych serwisów."),vec![],"",A::None));
     rows.push(preference_spec(2,K::Toggle,"https_only",t("Zawsze używaj HTTPS"),t("Wymagaj bezpiecznego połączenia. Witryny bez HTTPS mogą wyświetlić ostrzeżenie."),vec![],"",A::None));
@@ -1189,8 +1162,7 @@ fn preference_catalogue(system_certificates:bool)->ffi::PreferenceCatalogue {
     rows.push(preference_spec(3,K::SiteEditor,"",t("Wyjątek dla witryny"),t("Wpisz pełny adres witryny bez ścieżki, np. https://example.com. Wyjątek zastępuje politykę domyślną w tym profilu."),vec![],"",A::None));
     rows.push(preference_spec(3,K::SiteRules,"",t("Zapisane wyjątki"),t("Własne reguły możesz usunąć, aby wrócić do ustawień domyślnych. Reguły zarządzane pozostają tylko do odczytu."),vec![],"",A::None));
     rows.push(preference_spec(8,K::ClearData,"",t("Wyczyść dane przeglądania"),t("Dotyczy wyłącznie aktywnego profilu. Pobrane pliki, zapisane hasła i przypięte karty pozostaną zachowane. Przed usunięciem zobaczysz potwierdzenie."),vec![],"",A::None));
-    rows.push(preference_spec(1,K::Action,"",t("Wyszukiwarki i prefiksy"),t("Własne wyszukiwarki: g zapytanie, w hasło, yt film…"),vec![],"",A::Providers));
-    rows.push(preference_spec(1,K::Action,"",t("Skróty klawiszowe"),t("Własne kombinacje, konflikty i gesty myszy z Alt."),vec![],"",A::Shortcuts));
+        rows.push(preference_spec(1,K::Action,"",t("Skróty klawiszowe"),t("Własne kombinacje, konflikty i gesty myszy z Alt."),vec![],"",A::Shortcuts));
     rows.push(preference_spec(0,K::TimeMachine,"",t("Zapisuj historię kart"),t("Time Machine pamięta, jakie karty były otwarte w każdej przestrzeni. Tylko adresy, tytuły i układ, nigdy treść stron. Okna prywatne nie są zapisywane."),vec![],"",A::None));
     rows.push(preference_spec(0,K::TimeMachineDays,"",t("Przechowuj historię kart"),t("Starsze zmiany znikają same."),vec![t("7 dni").into(),t("30 dni").into(),t("90 dni").into()],"",A::None));
     rows.push(preference_spec(0,K::Action,"",t("Time Machine przestrzeni"),t("Cofnij przestrzeń do dowolnej chwili z historii kart."),vec![],"",A::TimeMachine));
@@ -1312,13 +1284,14 @@ fn profile_status_copy(event:ffi::ProfileStatusEvent)->String{
         _=>"",
     }.into()
 }
-fn preferences_profile_banner(profile:&str)->String{tf("Profil: {} · Ustawienia wspólne dla aplikacji są oznaczone w opisach.",&[profile])}
+fn preferences_profile_banner(profile:&str)->String{tf("Profil: {}",&[profile])}
 fn site_rule_detail(primary:&str,name:&str,setting:i32,secondary:&str,editable:bool)->String{
     let policy=match setting{1=>t("Zezwalaj"),2=>t("Blokuj"),3=>t("Pytaj"),_=>t("Inna polityka")};let mut detail=format!("{primary} · {name} · {policy}");
     if secondary!="*"{detail.push_str(t(" · Osadzenie: "));detail.push_str(secondary);}if !editable{detail.push_str(t(" · Zarządzane"));}detail
 }
 fn site_rules_empty(saved:bool)->String{if saved{t("Brak wyjątków pasujących do wyszukiwania.")}else{t("Nie masz jeszcze zapisanych wyjątków.")}.into()}
-const PREFERENCE_IDLE:&str="Przełączniki zapisują się automatycznie. Pola tekstowe zatwierdź przyciskiem Zapisz lub Enter.";
+// Settings save as they change; the footer stays empty until something happens.
+const PREFERENCE_IDLE:&str="";
 // Outcome copy is keyed by the semantic write and its backend result; native
 // code only reports what it attempted and projects the returned text/tone.
 fn preference_outcome_text(outcome:ffi::PreferenceOutcome,key:&str,ok:bool)->&'static str {
@@ -1353,7 +1326,8 @@ impl PreferencesForm {
     }
     fn preference_can_save(&self,enabled:bool,composing:bool)->bool{enabled&&!composing}
     fn preference_outcome(&mut self,outcome:ffi::PreferenceOutcome,key:&str,ok:bool)->ffi::PreferenceStatus{
-        let text=preference_outcome_text(outcome,key,ok);if !text.is_empty(){self.status=(text,!ok);}self.preference_status()
+        // A general save that worked clears the footer; other empty texts keep it.
+        let text=preference_outcome_text(outcome,key,ok);if !text.is_empty()||(outcome==ffi::PreferenceOutcome::General&&ok){self.status=(text,!ok);}self.preference_status()
     }
     fn preference_status(&self)->ffi::PreferenceStatus{ffi::PreferenceStatus{text:self.status.0.into(),error:self.status.1}}
     fn preference_reset_rules(&mut self){self.rule_limit=50;}
@@ -4385,20 +4359,14 @@ mod tests {
         let mut empty=new_preferences_form(0);assert!(!empty.preference_select(0));assert!(!empty.preference_filter(vec![],&rows).any);
     }
     fn form_shortcut(id:&str,title:&str,chord:&str)->ffi::ToolsShortcutItem{ffi::ToolsShortcutItem{id:id.into(),title:title.encode_utf16().collect(),chord:chord.encode_utf16().collect()}}
-    fn form_provider(id:&str,name:&str,default_provider:bool)->ffi::ToolsProviderItem{ffi::ToolsProviderItem{id:id.into(),name:name.encode_utf16().collect(),keyword:id.encode_utf16().collect(),url:format!("https://{}.test/?q={{query}}",id).encode_utf16().collect(),default_provider}}
     #[test] fn tools_shortcut_projection_and_selection_own_labels_chords_and_record_cancellation(){
         let mut f=new_tools_form();f.tools_select(1);let p=f.tools_shortcut_choices(vec![form_shortcut("a","Same 🦀","Cmd+J"),form_shortcut("b","Same 🦀","")]);assert!(p.enabled);assert_eq!(String::from_utf16(&p.choices[0].label).unwrap(),"Same 🦀 — Cmd+J");assert_ne!(p.choices[0].key,p.choices[1].key);
         let first=f.tools_choice_draft(&p.choices[0].key);assert!(first.valid&&first.stop_recording);assert_eq!(first.target,"a");assert_eq!(String::from_utf16(&first.chord).unwrap(),"Cmd+J");
         f.tools_record(true);let draft=f.tools_choice_select(&p.choices[1].key);assert!(draft.valid);assert_eq!(draft.target,"b");assert!(draft.chord.is_empty());assert!(!f.tools_recording());assert!(!f.tools_choice_draft(&p.choices[0].key).valid);
     }
-    #[test] fn tools_provider_projection_create_and_default_markers_preserve_native_fields(){
-        let mut f=new_tools_form();f.tools_select(2);let p=f.tools_provider_choices(vec![form_provider("a","Same 🦀",false),form_provider("b","Same 🦀",true)]);assert!(p.enabled);assert_eq!(p.choices.len(),3);assert_eq!(String::from_utf16(&p.choices[0].label).unwrap(),tools_copy(2).choices[0]);assert_eq!(String::from_utf16(&p.choices[2].label).unwrap(),"b · Same 🦀 · domyślna");
-        let create=f.tools_choice_draft(&p.choices[0].key);assert!(create.valid&&create.create);assert!(create.target.is_empty()&&create.name.is_empty()&&create.keyword.is_empty()&&create.url.is_empty());
-        let draft=f.tools_choice_select(&p.choices[2].key);assert!(draft.valid&&!draft.create&&!draft.stop_recording);assert_eq!(draft.target,"b");assert_eq!(String::from_utf16(&draft.name).unwrap(),"Same 🦀");assert_eq!(String::from_utf16(&draft.keyword).unwrap(),"b");assert_eq!(String::from_utf16(&draft.url).unwrap(),"https://b.test/?q={query}");assert!(!f.tools_choice_draft(&p.choices[0].key).valid);
-    }
     #[test] fn tools_choice_reprojection_reset_page_and_wrong_role_invalidate_old_drafts(){
         let mut f=new_tools_form();f.tools_select(1);let p=f.tools_shortcut_choices(vec![form_shortcut("a","A","Cmd+J")]);let key=p.choices[0].key.clone();let p=f.tools_shortcut_choices(vec![form_shortcut("a","Renamed","Cmd+K")]);assert!(!f.tools_choice_draft(&key).valid);assert!(f.tools_choice_draft(&p.choices[0].key).valid);let key=p.choices[0].key.clone();f.tools_reset();assert!(!f.tools_choice_draft(&key).valid);
-        let p=f.tools_shortcut_choices(vec![form_shortcut("a","A","")]);let key=p.choices[0].key.clone();f.tools_select(2);let p=f.tools_provider_choices(vec![]);assert!(!f.tools_choice_select(&key).valid);assert!(f.tools_choice_draft(&p.choices[0].key).valid);f.tools_select(1);assert!(!f.tools_choice_select(&key).valid);
+        let p=f.tools_shortcut_choices(vec![form_shortcut("a","A","")]);let key=p.choices[0].key.clone();let p=f.tools_shortcut_choices(vec![form_shortcut("b","B","")]);assert!(!f.tools_choice_select(&key).valid);assert!(f.tools_choice_draft(&p.choices[0].key).valid);
     }
     #[test] fn tools_choice_raw_utf16_empty_ids_and_duplicate_ids_are_not_control_keys(){
         let mut f=new_tools_form();f.tools_select(1);let p=f.tools_shortcut_choices(vec![ffi::ToolsShortcutItem{id:"a".into(),title:vec![0xd800],chord:vec![0xdfff]}]);assert_eq!(p.choices[0].label,vec![0xd800,0x20,0x2014,0x20,0xdfff]);assert_eq!(f.tools_choice_draft(&p.choices[0].key).chord,vec![0xdfff]);
@@ -4406,23 +4374,20 @@ mod tests {
         let p=f.tools_shortcut_choices(vec![form_shortcut("","Invalid","")]);assert!(!f.tools_choice_draft(&p.choices[0].key).valid);let p=f.tools_shortcut_choices(vec![]);assert!(!p.enabled);assert!(!f.tools_choice_select(&p.choices[0].key).valid);
     }
     #[test] fn tools_choice_epoch_exhaustion_does_not_resurrect_old_or_create_targets(){
-        let mut f=new_tools_form();f.tools_select(2);let p=f.tools_provider_choices(vec![]);let key=p.choices[0].key.clone();f.choice_epoch=u64::MAX;let p=f.tools_provider_choices(vec![form_provider("a","A",false)]);assert!(!p.enabled);assert!(!f.tools_choice_draft(&key).valid);f.tools_reset();let p=f.tools_provider_choices(vec![]);assert!(!p.enabled);assert!(!f.tools_choice_select(&p.choices[0].key).valid);
+        let mut f=new_tools_form();f.tools_select(1);let p=f.tools_shortcut_choices(vec![form_shortcut("a","A","")]);let key=p.choices[0].key.clone();f.choice_epoch=u64::MAX;let p=f.tools_shortcut_choices(vec![form_shortcut("a","A","")]);assert!(!p.enabled);assert!(!f.tools_choice_draft(&key).valid);f.tools_reset();let p=f.tools_shortcut_choices(vec![]);assert!(!p.enabled);assert!(!f.tools_choice_select(&p.choices[0].key).valid);
     }
-    #[test] fn tools_provider_dispatch_requires_current_choice_as_well_as_native_fields(){
-        let mut f=new_tools_form();let mut c=tools_context();c.provider_selected=false;for action in [20,21,22]{assert_eq!(f.tools_dispatch(action,&c).action,0);}c.provider_selected=true;for action in [20,21,22]{assert_eq!(f.tools_dispatch(action,&c).action,action);}c.provider_composing=true;assert!(!f.tools_dispatch(20,&c).admitted);
-    }
-    fn tools_context()->ffi::ToolsActionContext {ffi::ToolsActionContext{shortcut_field:true,provider_field:true,provider_selected:true,shortcut_composing:false,provider_composing:false,shortcut_selected:true}}
+    fn tools_context()->ffi::ToolsActionContext {ffi::ToolsActionContext{shortcut_field:true,shortcut_composing:false,shortcut_selected:true}}
     #[test] fn tools_dispatch_preserves_command_and_composition_admission() {
         let mut form=new_tools_form();let mut c=tools_context();
-        for action in [10,11,12,13,20,21,22] {let p=form.tools_dispatch(action,&c);assert!(p.admitted);assert_eq!(p.action,action);}
-        // The snapshot form's actions (1–5) left with page 0.
-        for action in [1,2,3,4,5] {assert_eq!(form.tools_dispatch(action,&c).action,0);}
-        form.tools_record(true);c.shortcut_composing=true;c.provider_composing=true;
-        for action in [11,12,20,21,22] {let p=form.tools_dispatch(action,&c);assert!(!p.admitted);assert!(!p.sync_recording);assert!(form.tools_recording());}
+        for action in [10,11,12,13] {let p=form.tools_dispatch(action,&c);assert!(p.admitted);assert_eq!(p.action,action);}
+        // The snapshot form's actions (1–5) left with page 0, the search form's (20–22) with page 2.
+        for action in [1,2,3,4,5,20,21,22] {assert_eq!(form.tools_dispatch(action,&c).action,0);}
+        form.tools_record(true);c.shortcut_composing=true;
+        for action in [11,12] {let p=form.tools_dispatch(action,&c);assert!(!p.admitted);assert!(!p.sync_recording);assert!(form.tools_recording());}
         // Record cancels preedit natively; reset remains admitted as in Views.
         for action in [10,13] {assert!(form.tools_dispatch(action,&c).admitted);}
-        c=tools_context();c.shortcut_field=false;c.provider_field=false;c.shortcut_selected=false;
-        for action in [10,11,12,20,21,22,-1,99] {assert_eq!(form.tools_dispatch(action,&c).action,0);}
+        c=tools_context();c.shortcut_field=false;c.shortcut_selected=false;
+        for action in [10,11,12,-1,99] {assert_eq!(form.tools_dispatch(action,&c).action,0);}
     }
     #[test] fn tools_capture_owns_recording_transitions_and_status_copy() {
         let mut f=new_tools_form();f.tools_select(1);assert!(!f.tools_capture(ffi::ToolsCapture::Valid).admitted);
@@ -4466,7 +4431,7 @@ mod tests {
     #[test] fn preference_control_views_cover_missing_managed_and_editable_states() {
         use ffi::PreferenceControlKind as K;
         for (kind,present,editable,enabled,tooltip) in [(K::Text,false,false,false,"Ustawienie jest niedostępne"),(K::Text,true,false,false,"To ustawienie jest zarządzane"),(K::Text,true,true,true,"Zapisz przyciskiem lub klawiszem Enter"),(K::Toggle,false,true,false,"Profil nie jest jeszcze gotowy"),(K::Toggle,true,false,false,"To ustawienie jest zarządzane"),(K::Toggle,true,true,true,"Dotyczy aktywnego profilu")]{let v=preference_control_view(kind,present,editable);assert_eq!((v.enabled,v.tooltip.as_str()),(enabled,tooltip));}
-        assert_eq!(preferences_profile_banner("Żółć 🦀"),"Profil: Żółć 🦀 · Ustawienia wspólne dla aplikacji są oznaczone w opisach.");
+        assert_eq!(preferences_profile_banner("Żółć 🦀"),"Profil: Żółć 🦀");
     }
     #[test] fn site_rule_detail_and_empty_copy_preserve_policy_embedding_and_managed_state() {
         assert_eq!(site_rule_detail("https://a.test","JavaScript",1,"*",true),"https://a.test · JavaScript · Zezwalaj");
@@ -4486,8 +4451,8 @@ mod tests {
         for _ in 0..2 {let p=form.tools_dispatch(10,&c);assert!(p.recording&&p.sync_recording);assert!(!p.record_status.is_empty());}
         let p=form.tools_dispatch(99,&c);assert!(p.admitted&&p.sync_recording);assert!(!p.recording);assert_eq!(p.action,0);
         assert!(!form.tools_dispatch(11,&c).sync_recording);
-        for page in 1..3 {form.tools_select(page);let failed=form.tools_outcome(false,true);assert!(!failed.refresh);assert!(!failed.status.is_empty());assert_eq!(form.tools_outcome(true,false).status,"Gotowe. Zmiany zostały zastosowane.");assert!(form.tools_outcome(true,true).refresh);assert!(form.tools_outcome(true,true).status.contains("Oczekiwanie"));}
-        form.tools_select(2);assert!(form.tools_outcome(false,false).status.contains("{query}"));form.tools_select(1);assert!(form.tools_outcome(false,false).status.contains("kombinacja"));
+        for page in 1..3 {form.tools_select(page);assert_eq!(form.tools_page(),1);let failed=form.tools_outcome(false,true);assert!(!failed.refresh);assert!(!failed.status.is_empty());assert_eq!(form.tools_outcome(true,false).status,"Gotowe. Zmiany zostały zastosowane.");assert!(form.tools_outcome(true,true).refresh);assert!(form.tools_outcome(true,true).status.contains("Oczekiwanie"));}
+        assert!(form.tools_outcome(false,false).status.contains("kombinacja"));
     }
     #[test] fn page_dialog_copy_preserves_roles_and_utf16_cap_without_authority() {
         for kind in 0..3 {for unload in [false,true] {let copy=page_dialog_copy(kind,unload,"https://example.test","Profil 🦀 אבג",&[0xd800,0x41]);assert_eq!(copy.show_cancel,kind!=0);assert_eq!(copy.prompt,kind==2);assert_eq!(copy.default_cancel,unload);assert_eq!(copy.identity,"Profil: Profil 🦀 אבג");assert!(copy.title.ends_with("https://example.test"));assert_eq!(copy.message,vec![0xd800,0x41]);assert_eq!(copy.accept,if unload{"Opuść stronę"}else{"OK"});assert_eq!(copy.cancel,if unload{"Zostań"}else{"Anuluj"});}}
@@ -4503,16 +4468,14 @@ mod tests {
         form.tools_select(1); form.tools_record(true);
         form.tools_reset();
         assert_eq!(form.tools_page(), 1); assert!(!form.tools_recording());
-        form.tools_select(usize::MAX); assert_eq!(form.tools_page(), 2);
+        form.tools_select(usize::MAX); assert_eq!(form.tools_page(), 1);
         form.tools_select(0); assert_eq!(form.tools_page(), 1);
     }
     #[test] fn tools_form_order_preserves_native_control_and_command_sequence() {
         use ffi::ToolsNodeKind as K;use ffi::ToolsNodeRole as R;
-        let roles=[vec![R::ShortcutChoice,R::ShortcutChord],vec![R::ProviderChoice,R::ProviderName,R::ProviderKeyword,R::ProviderUrl]];
-        let actions=[vec![10,11,12,13],vec![20,21,22]];
         for page in 1..3 {let mut f=new_tools_form();f.tools_select(page);let plan=f.tools_form_plan();
-            assert!(plan.nodes.iter().filter(|n|n.kind==K::Editor||n.kind==K::Choice).map(|n|n.role).eq(roles[page-1].iter().copied()));
-            assert_eq!(plan.nodes.iter().filter(|n|n.kind==K::Action).map(|n|n.action).collect::<Vec<_>>(),actions[page-1]);
+            assert!(plan.nodes.iter().filter(|n|n.kind==K::Editor||n.kind==K::Choice).map(|n|n.role).eq([R::ShortcutChoice,R::ShortcutChord]));
+            assert_eq!(plan.nodes.iter().filter(|n|n.kind==K::Action).map(|n|n.action).collect::<Vec<_>>(),vec![10,11,12,13]);
             assert!(plan.nodes.iter().filter(|n|n.kind==K::Editor||n.kind==K::Choice||n.kind==K::Action).all(|n|!n.text.is_empty()));
         }
     }
@@ -4529,18 +4492,17 @@ mod tests {
     }
     #[test] fn tools_copy_adapter_roles_are_complete() {
         let shortcut=tools_copy(1);assert_eq!(shortcut.fields.len(),1);assert_eq!(shortcut.actions.len(),4);assert!(shortcut.intro.contains("Escape"));
-        let provider=tools_copy(2);assert_eq!(provider.fields.len(),3);assert_eq!(provider.actions.len(),3);assert!(provider.intro.contains("{query}"));
-        assert_eq!(tools_copy(usize::MAX).title,provider.title);assert_eq!(tools_copy(0).title,shortcut.title);
+        assert_eq!(tools_copy(usize::MAX).title,shortcut.title);assert_eq!(tools_copy(0).title,shortcut.title);
         for page in 1..3{let copy=tools_copy(page);assert!(!copy.title.is_empty());assert!(!copy.initial_status.is_empty());assert!(copy.fields.iter().chain(copy.actions.iter()).all(|s|!s.is_empty()));}
     }
     #[test] fn preference_catalogue_preserves_categories_counts_and_platform_gate() {
         use ffi::PreferenceRowKind as K;use ffi::PreferenceActionKind as A;
         let windows_options = usize::from(cfg!(target_os = "windows"));
         let windows_pickers = usize::from(cfg!(target_os = "windows"));
-        let c=preference_catalogue(true);assert_eq!(c.categories,["Wygląd","Wyszukiwanie","Prywatność","Uprawnienia stron","Treści i czytelność","Hasła i profile","Pobieranie","Języki i pisownia","Dane przeglądania","Zaawansowane","Asystent AI","Blokowanie reklam","User-Agent"]);assert_eq!(c.descriptions.len(),13);assert_eq!(c.rows.len(),90 + windows_options + windows_pickers);
-        let mut counts=[0;13];for row in &c.rows{counts[row.category]+=1;assert!(!row.title.is_empty()&&(!row.detail.is_empty()||row.kind==K::AssistantBackends));}assert_eq!(counts,[14 + windows_options + windows_pickers,5,9,7,12,5,5,3,1,7,12,5,5]);
+        let c=preference_catalogue(true);assert_eq!(c.categories,["Wygląd","Wyszukiwanie","Prywatność","Uprawnienia stron","Treści i czytelność","Hasła i profile","Pobieranie","Języki i pisownia","Dane przeglądania","Zaawansowane","Asystent AI","Blokowanie reklam","User-Agent"]);assert_eq!(c.descriptions.len(),13);assert_eq!(c.rows.len(),89 + windows_options + windows_pickers);
+        let mut counts=[0;13];for row in &c.rows{counts[row.category]+=1;assert!(!row.title.is_empty()&&(!row.detail.is_empty()||row.kind==K::AssistantBackends||!row.tooltip.is_empty()));}assert_eq!(counts,[14 + windows_options + windows_pickers,4,9,7,12,5,5,3,1,7,12,5,5]);
         assert_eq!(c.rows.iter().filter(|r|r.kind==K::Toggle||r.kind==K::Pinned||r.kind==K::Animations||r.kind==K::WorkspaceNames||r.kind==K::FoldersCollapsed||r.kind==K::TimeMachine).count(),45 + windows_options);assert_eq!(c.rows.iter().filter(|r|r.kind==K::Text).count(),6);
-        let no=preference_catalogue(false);assert_eq!(no.rows.len(),89 + windows_options + windows_pickers);assert!(no.rows.iter().all(|r|r.action!=A::Certificates));assert!(c.rows.iter().filter(|r|r.action!=A::Certificates).map(|r|(&r.title,&r.detail,r.category)).eq(no.rows.iter().map(|r|(&r.title,&r.detail,r.category))));
+        let no=preference_catalogue(false);assert_eq!(no.rows.len(),88 + windows_options + windows_pickers);assert!(no.rows.iter().all(|r|r.action!=A::Certificates));assert!(c.rows.iter().filter(|r|r.action!=A::Certificates).map(|r|(&r.title,&r.detail,r.category)).eq(no.rows.iter().map(|r|(&r.title,&r.detail,r.category))));
     }
     #[test] fn preference_catalogue_registered_store_keys_keep_their_control_kinds() {
         use ffi::PreferenceRowKind as K;let c=preference_catalogue(true);let mut keys=std::collections::BTreeSet::new();
@@ -4553,7 +4515,7 @@ mod tests {
     }
     #[test] fn preference_catalogue_editor_and_action_accessibility_retains_native_copy() {
         use ffi::PreferenceRowKind as K;use ffi::PreferenceActionKind as A;let c=preference_catalogue(true);let mut actions=vec![];
-        for row in &c.rows{match row.kind{K::Text=>{assert!(!row.placeholder.is_empty());assert_eq!(row.button,"Zapisz");assert_eq!(row.button_ax,format!("Zapisz: {}",row.title));assert!(row.action==A::None);},K::Action=>{assert_eq!(row.button,match row.action { A::ClearTimeline => "Wyczyść", A::FactoryReset => "Przywróć…", _ => "Otwórz →" });assert_eq!(row.button_ax,row.title);assert!(row.action!=A::None);assert!(!actions.contains(&row.action));actions.push(row.action);},K::Directory=>{assert_eq!(row.button,"Zmień…");assert_eq!(row.button_ax,"Zmień folder pobierania");},_=>{assert!(row.button.is_empty());assert!(row.action==A::None);}}}assert_eq!(actions.len(),12);
+        for row in &c.rows{match row.kind{K::Text=>{assert!(!row.placeholder.is_empty());assert_eq!(row.button,"Zapisz");assert_eq!(row.button_ax,format!("Zapisz: {}",row.title));assert!(row.action==A::None);},K::Action=>{assert_eq!(row.button,match row.action { A::ClearTimeline => "Wyczyść", A::FactoryReset => "Przywróć…", _ => "Otwórz →" });assert_eq!(row.button_ax,row.title);assert!(row.action!=A::None);assert!(!actions.contains(&row.action));actions.push(row.action);},K::Directory=>{assert_eq!(row.button,"Zmień…");assert_eq!(row.button_ax,"Zmień folder pobierania");},_=>{assert!(row.button.is_empty());assert!(row.action==A::None);}}}assert_eq!(actions.len(),11);
         assert_eq!(c.site.origin_ax,"Adres witryny dla wyjątku");assert_eq!(c.site.placeholder,"https://example.com");assert_eq!(c.site.save,"Zapisz wyjątek");assert_eq!(c.clear.checks,["Historia przeglądania","Cookies i dane witryn (może wylogować)","Pamięć podręczna"]);assert_eq!(c.clear.action,"Wyczyść…");
     }
     #[test] fn preference_catalogue_choice_indices_match_native_value_and_permission_order() {

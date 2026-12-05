@@ -121,7 +121,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     l = sub.add_parser("launch")
-    l.add_argument("--open-panel", choices=["assistant", "assistant-activity", "space", "sidebar", "palette", "address", "settings", "assistant-settings", "privacy", "profiles", "downloads",
+    l.add_argument("--open-panel", choices=["assistant", "assistant-activity", "space", "sidebar", "palette", "address", "settings", "assistant-settings", "search", "privacy", "profiles", "downloads",
                                             "history", "time-machine", "extensions", "extension-popup", "fingerprint", "shield", "night-shift", "ad-blocking", "user-agent", "user-agent-settings",
                                             "menu", "app-menu", "dialog", "toast", "update", "update-about", "update-check", "update-none",
                                             "add", "space-end", "space-new", "remove", "drop"],

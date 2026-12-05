@@ -5438,8 +5438,10 @@ bool WorkspaceLab::RunShortcut(std::string id, bool show_tab_switcher) {
     ShowWelcome(/*first_run=*/false);
   } else if (id == "settings") {
     shell_->OpenGeneralSettings();
-  } else if (id == "shortcuts" || id == "engines") {
-    shell_->OpenTools(id == "shortcuts" ? 1 : 2);
+  } else if (id == "shortcuts") {
+    shell_->OpenTools(1);
+  } else if (id == "engines") {
+    shell_->OpenSearchSettings();
   } else if (id == "spaces" || id == "profiles") {
     if (private_owner_ || !CanEditWorkspace())
       return false;
@@ -15443,11 +15445,20 @@ void WorkspaceLab::AdvanceSessionProbe() {
           !shell_->tools_widget()->IsVisible() ||
           !shell_->shortcut_search_for_testing() ||
           !ActivateWorkspaceCommandForProbe(u">search engines", "engines") ||
-          !shell_->tools_widget()->IsVisible() ||
-          shell_->shortcut_search_for_testing()) {
+          shell_->tools_widget()->IsVisible() ||
+          shell_->preference_category_for_testing() != 1 ||
+          !shell_->general_widget() || !shell_->general_widget()->IsVisible()) {
         LOG(ERROR) << "Command Center did not open the requested tools";
         Finish(false);
         return;
+      }
+      // Search engines open the Preferences tab: close it so the saved session
+      // holds only the tabs this probe checks.
+      for (size_t i = 0; i < tabs_[active_index_].size(); ++i) {
+        if (prototype::IsSettingsTabUrl(TabUrl(i, {}))) {
+          CloseTab(i);
+          break;
+        }
       }
       shell_->CloseOverlays(true);
       if (!ActivateWorkspaceCommandForProbe(u">workspace spaces", "spaces") ||
