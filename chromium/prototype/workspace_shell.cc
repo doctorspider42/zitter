@@ -8367,11 +8367,14 @@ void WorkspaceShell::AppendPinnedItems(views::View* root, const std::vector<Pinn
     spec.icon = PinFolderIcon(*pin);
     if(!cache.node_graph){spec.title=base::UTF8ToUTF16(pin->display_title());if(pin->folder){spec.title=(entry.collapsed?u"▸ ":u"▾ ")+spec.title;}}
     if(cache.node_graph)spec.scene_visible=base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell){return shell&&shell->metal_sidebar_visible();},weak_factory_.GetWeakPtr());
-    if (!pin->folder) {
+    spec.drag = base::BindRepeating(&WorkspaceShell::HandleSidebarDrag, weak_factory_.GetWeakPtr());
+    if (pin->folder) {
+      spec.drop = base::BindRepeating(&WorkspaceShell::DropPinnedFolder, weak_factory_.GetWeakPtr(),
+                                      workspace, pin->id);
+    } else {
       spec.drop=base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell,std::string workspace,std::string id,gfx::Point point){
         if(shell)shell->HandleSidebarDrop(std::move(workspace),{},std::move(id),point);
       },weak_factory_.GetWeakPtr(),workspace,pin->id);
-      spec.drag=base::BindRepeating(&WorkspaceShell::HandleSidebarDrag,weak_factory_.GetWeakPtr());
       if(!cache.node_graph){spec.monogram=TabMonogram(pin->url,base::UTF8ToUTF16(pin->title));spec.monogram_color=kMonogramColors[base::FastHash(pin->url.host())%kMonogramColors.size()];}
     }
     views::View* row = nullptr;
@@ -10280,15 +10283,54 @@ void WorkspaceShell::DragHoverSettled() {
     return;
   }
 }
+std::optional<WorkspaceShell::SidebarReorder> WorkspaceShell::FolderReorderAt(
+    gfx::Point point, const std::string& folder) const {
+  if (auto* favorites = ProfileFavoritesView();
+      favorites && favorites->IsDrawn() && favorites->GetBoundsInScreen().Contains(point))
+    return std::nullopt;
+  auto reorder = SidebarReorderAt(point, false);
+  if (!reorder || !reorder->pinned || reorder->before_pin == folder)
+    return std::nullopt;
+  // A folder cannot receive itself through any of its descendants.
+  for (std::string parent = reorder->parent; !parent.empty();) {
+    const auto item = std::ranges::find(state_.pins, parent, &PinnedItem::id);
+    if (parent == folder || item == state_.pins.end() || item->live_folder)
+      return std::nullopt;
+    parent = item->parent_id;
+  }
+  return reorder;
+}
+
+void WorkspaceShell::DropPinnedFolder(std::string workspace, std::string folder, gfx::Point point) {
+  if (workspace != state_.workspace_id)
+    return;
+  auto reorder = FolderReorderAt(point, folder);
+  if (!reorder)
+    return;
+  // Moving the subtree can rebuild the row dispatching this release.
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE, base::BindOnce(
+      [](base::WeakPtr<WorkspaceShell> shell, std::string workspace, std::string folder,
+         SidebarReorder reorder) {
+        if (shell && shell->state_.workspace_id == workspace && shell->state_.configuration_ready &&
+            !shell->state_.profiles_busy)
+          shell->callbacks_.move_pin.Run(folder, reorder.parent, reorder.before_pin);
+      }, weak_factory_.GetWeakPtr(), std::move(workspace), std::move(folder), std::move(*reorder)));
+}
+
 void WorkspaceShell::HandleSidebarDrag(views::View* row,gfx::Point grab,std::optional<gfx::Point> point) {
   const auto* rust_row = views::AsViewClass<RustRowView>(row);
-  const bool allow_profile = !rust_row || !rust_row->PinBinding().folder;
-  SetProfileDropSlotVisible(point && allow_profile && state_.configuration_ready &&
-                            !state_.profiles_busy);
   drag_row_.SetView(point ? row : nullptr);
   drag_grab_ = grab;
   drag_point_ = point;
-  const auto reorder = point ? SidebarReorderAt(*point, allow_profile) : std::nullopt;
+  if (rust_row) {
+    const auto pin = rust_row->PinBinding();
+    if (pin.folder) {
+      SetSidebarReorder(point ? FolderReorderAt(*point, std::string(pin.key)) : std::nullopt);
+      return;
+    }
+  }
+  SetProfileDropSlotVisible(point && state_.configuration_ready && !state_.profiles_busy);
+  const auto reorder = point ? SidebarReorderAt(*point) : std::nullopt;
   // Another tab's row under the pointer: wait, then focus it and preview the split.
   std::optional<std::array<uint64_t,2>> hovered;
   if (point && sidebar_visible() && !(reorder && reorder->parent == "@profile") &&

@@ -1359,6 +1359,8 @@ class WorkspaceShell final : public ui::EventHandler,
   };
   std::optional<SidebarReorder> SidebarReorderAt(gfx::Point screen_point,
                                                bool allow_profile = true) const;
+  std::optional<SidebarReorder> FolderReorderAt(gfx::Point point, const std::string& folder) const;
+  void DropPinnedFolder(std::string workspace, std::string folder, gfx::Point point);
   void SetSidebarReorder(std::optional<SidebarReorder> reorder);
   views::View* ProfileFavoritesView() const;
   void SetProfileDropSlotVisible(bool visible);
