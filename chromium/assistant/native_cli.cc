@@ -5,6 +5,7 @@
 #include <thread>
 #include "base/base64.h"
 #include "base/command_line.h"
+#include "base/containers/span.h"
 #include "base/environment.h"
 #include "base/files/file.h"
 #include "base/files/file_util.h"
@@ -247,7 +248,8 @@ std::string PerformCLI(std::string id, const base::DictValue& request) {
     return Failure("Could not isolate provider process");
   options.job_handle = job.get();
 #endif
-  if (!in.IsValid() || !out.IsValid() || !diagnostics.IsValid())
+  base::File reader(out_path, base::File::FLAG_OPEN | base::File::FLAG_READ);
+  if (!in.IsValid() || !out.IsValid() || !diagnostics.IsValid() || !reader.IsValid())
     return Failure("Could not prepare provider streams");
 #if BUILDFLAG(IS_WIN)
   // CommandLine drops empty Windows arguments. Claude needs them after
@@ -274,16 +276,21 @@ std::string PerformCLI(std::string id, const base::DictValue& request) {
   for (;;) {
     const bool done =
         process.WaitForExitWithTimeout(base::Milliseconds(100), &code);
-    const bool within_limit =
-        base::ReadFileToStringWithMaxSize(out_path, &output, 4 * 1024 * 1024);
-    const auto complete = output.rfind('\n');
-    const bool invalid_utf8 =
-        (complete != std::string::npos &&
-         !base::IsStringUTF8(
-             std::string_view(output).substr(0, complete + 1))) ||
-        (done && !base::IsStringUTF8(output));
+    const size_t previous_size = output.size();
+    const int64_t size = reader.GetLength();
+    bool readable = size >= static_cast<int64_t>(previous_size) && size <= 4 * 1024 * 1024;
+    if (readable && static_cast<size_t>(size) > previous_size) {
+      output.resize(static_cast<size_t>(size));
+      readable = reader.ReadAndCheck(previous_size, base::as_writable_byte_span(output).subspan(previous_size));
+    }
+    const auto appended = std::string_view(output).substr(previous_size);
+    const auto newline = appended.rfind('\n');
+    const size_t complete = newline == std::string_view::npos ? sent : previous_size + newline + 1;
+    const auto chunk = std::string_view(output).substr(sent, complete - sent);
+    const bool invalid_utf8 = !base::IsStringUTF8(chunk) ||
+        (done && !base::IsStringUTF8(std::string_view(output).substr(complete)));
     const auto diagnostics_size = base::GetFileSize(diagnostics_path);
-    if (!within_limit || invalid_utf8 || !diagnostics_size || *diagnostics_size > 512 * 1024 || cancelled(id) ||
+    if (!readable || invalid_utf8 || !diagnostics_size || *diagnostics_size > 512 * 1024 || cancelled(id) ||
         base::TimeTicks::Now() - started > base::Minutes(10)) {
 #if BUILDFLAG(IS_POSIX)
       ::kill(-process.Pid(), SIGKILL);
@@ -294,10 +301,9 @@ std::string PerformCLI(std::string id, const base::DictValue& request) {
       return Failure(
           "Provider CLI stopped, timed out or exceeded its output limit.");
     }
-    const auto newline = output.rfind('\n');
-    if (newline != std::string::npos && newline + 1 > sent) {
-      runtime_stream(id, *provider, output.substr(sent, newline + 1 - sent));
-      sent = newline + 1;
+    if (!chunk.empty()) {
+      runtime_stream(id, *provider, std::string(chunk));
+      sent = complete;
     }
     if (done)
       break;

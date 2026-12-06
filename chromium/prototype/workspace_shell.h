@@ -171,7 +171,7 @@ struct ShellState {
   std::u16string profile_name;
   GURL url;
   std::vector<ShellTab> tabs;
-  std::map<std::string, std::vector<uint32_t>> favicons;
+  std::map<std::string, std::shared_ptr<const std::vector<uint32_t>>> favicons;
   size_t active_tab = 0;
   bool split = false;          // A group exists, even while another tab is shown.
   bool split_visible = false;  // The group is on screen.
@@ -428,9 +428,9 @@ class WorkspaceShell final : public ui::EventHandler,
   void Update(ShellState state);
   std::optional<uint32_t> favicon_pixel_for_testing(const std::string& url) const {
     auto it = state_.favicons.find(url);
-    if (it == state_.favicons.end() || it->second.empty())
+    if (it == state_.favicons.end() || !it->second)
       return std::nullopt;
-    return it->second.front();
+    return it->second->front();
   }
   void OpenAddress(bool new_tab);
   void OpenCommandPalette();
@@ -970,7 +970,7 @@ class WorkspaceShell final : public ui::EventHandler,
   std::pair<SkColor, std::u16string> WorkspaceDraftAppearance() const;
   EditorControl* emoji_input() const { return emoji_input_; }
   bool appearance_ready() const { return appearance_ready_; }
-  bool appearance_saved() const { return pending_writes_ == 0; }
+  bool appearance_saved() const { return pending_writes_ == 0 && !search_save_timer_.IsRunning(); }
   bool browsing_data_busy_for_testing() const { return browsing_data_busy_; }
   views::Widget* address_widget() const { return address_widget_.get(); }
   views::Widget* scrim_widget_for_testing() const { return scrim_widget_.get(); }
@@ -1146,6 +1146,7 @@ class WorkspaceShell final : public ui::EventHandler,
   void BuildRustPreferenceRows(const sidebar::PreferenceCatalogue& catalogue);
   void RefreshToolsViewport();
   void RefreshKeyRegistrations();
+  bool UpdateSearchProvider(SearchProvider provider, std::string previous);
   void SaveTools();
   void ToolsAction(int action,std::optional<std::string> choice_key=std::nullopt);
   BrowserTools tools_;
@@ -2046,6 +2047,7 @@ class WorkspaceShell final : public ui::EventHandler,
   bool pinned_ = true;
   bool new_tab_ = false;
   bool appearance_ready_ = false;
+  base::OneShotTimer search_save_timer_;
   int pending_writes_ = 0;
 #if BUILDFLAG(IS_WIN)
   gfx::ImageSkia sidebar_backdrop_;

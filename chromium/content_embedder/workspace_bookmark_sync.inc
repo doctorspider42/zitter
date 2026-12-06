@@ -360,10 +360,14 @@ std::vector<Workspace> WorkspaceLab::OrderedBookmarkWorkspaces() const {
   auto spaces = model_.workspaces();
   if (!sync_prefs_) return spaces;
   const auto& order = sync_prefs_->GetList("workspace_order");
+  if (order.empty() || spaces.size() < 2) return spaces;
+  std::map<std::string_view, size_t> ranks;
+  for (size_t i = 0; i < order.size(); ++i) {
+    if (const auto* id = order[i].GetIfString()) ranks.try_emplace(*id, i);
+  }
   const auto rank = [&](const Workspace& space) {
-    return std::ranges::find_if(order, [&](const base::Value& id) {
-      return id.GetIfString() && id.GetString() == space.id;
-    }) - order.begin();
+    const auto it = ranks.find(space.id);
+    return it == ranks.end() ? order.size() : it->second;
   };
   std::stable_sort(spaces.begin(), spaces.end(),
                    [&](const Workspace& a, const Workspace& b) { return rank(a) < rank(b); });

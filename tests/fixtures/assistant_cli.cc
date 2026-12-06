@@ -64,6 +64,14 @@ int main(int argc, const char** argv) {
     std::cout << '\n';
     return 0;
   }
+  if (codex && after("--model") == "split-cli") {
+    std::cout << R"({"type":"item.completed","item":{"type":"agent_message","text":"{\"answer\":\")"
+              << "\xc5" << std::flush;
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    // Complete the UTF-8 character and finish the final record without a newline.
+    std::cout << "\xbc" << R"(\",\"actions\":[]}"}})";
+    return 0;
+  }
   if (after("--model") == "slow-cli")
     std::this_thread::sleep_for(std::chrono::seconds(10));
   if (codex)

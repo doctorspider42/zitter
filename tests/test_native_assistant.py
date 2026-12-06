@@ -210,6 +210,11 @@ class NativeAssistantTests(unittest.TestCase):
         self.assertIn('error', self.rpc('/turn', self.request('invalid-utf8'))[1])
         self.assertEqual(self.rpc('/health', method='GET')[1], {'ready': True})
 
+    def test_cli_accepts_utf8_split_between_polls_without_final_newline(self):
+        request = self.request('split-cli')
+        request['config']['provider'] = 'codex'
+        self.assertEqual(self.rpc('/turn', request)[1].get('answer'), '\u017c')
+
     def test_invalid_cli_utf8_does_not_crash_helper(self):
         request = self.request('invalid-utf8')
         request['config']['provider'] = 'codex'

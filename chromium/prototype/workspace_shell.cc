@@ -457,6 +457,7 @@ std::optional<SkColor> ParseColor(std::string_view text) {
       !base::HexStringToUInt(text.substr(1), &value)) return std::nullopt;
   return value | 0xFF000000;
 }
+constexpr size_t kMaxToolsFileBytes = 1024 * 1024;
 struct Appearance {
   std::map<std::string, SkColor> colors = {{"work", kDefaultWorkspaceColor}, {"personal", 0xFF4FAC8F}};  // Violet, mint.
   // Tabs live in a visible sidebar by default; auto-hide is opt-in.
@@ -2635,7 +2636,19 @@ SkPath SearchStarPath(gfx::PointF center,float outer){
 class SearchEngineTile final : public views::Button {
   METADATA_HEADER(SearchEngineTile,views::Button)
  public:
-  struct Model { std::u16string name, keyword, host; bool is_default=false; bool selected=false; };
+  struct Model {
+    std::u16string name, keyword, host;
+    bool is_default=false;
+    bool selected=false;
+    bool operator==(const Model&) const = default;
+  };
+  static Model FromProvider(const SearchProvider& provider, bool is_default, bool selected) {
+    const GURL url(provider.url);
+    std::string host(url.host());
+    if (host.starts_with("www.")) host.erase(0, 4);
+    return {base::UTF8ToUTF16(provider.name), base::UTF8ToUTF16(provider.keyword),
+            base::UTF8ToUTF16(host), is_default, selected};
+  }
   // An empty name with no keyword is the "add" tile.
   SearchEngineTile(PressedCallback pressed,Model model):views::Button(std::move(pressed)){
     SetFocusBehavior(views::PlatformStyle::kDefaultFocusBehavior);views::FocusRing::Install(this);
@@ -2650,6 +2663,7 @@ class SearchEngineTile final : public views::Button {
     if(!add)GetViewAccessibility().SetCheckedState(model_.selected?ax::mojom::CheckedState::kTrue:ax::mojom::CheckedState::kFalse);
     SetTooltipText(add?T(u"Dodaj wyszukiwarkę"):model_.host);SchedulePaint();
   }
+  const Model& model() const { return model_; }
   const std::u16string& keyword() const{return model_.keyword;}
   gfx::Size CalculatePreferredSize(const views::SizeBounds&) const override{return gfx::Size(168,88);}
   void OnMouseEntered(const ui::MouseEvent& event) override{views::Button::OnMouseEntered(event);SchedulePaint();}
@@ -3389,7 +3403,14 @@ class RustRowView final : public views::View {
       items.push_back(ActionSceneItem(action, bounds, clip));
     }
   }
-  void SetFavicon(const std::vector<uint32_t>& pixels,bool favorite){if(spec_.favicon==pixels&&spec_.favorite==favorite)return;spec_.favicon=pixels;spec_.favorite=favorite;SchedulePaint();}
+  void SetFavicon(const std::vector<uint32_t>* pixels, bool favorite) {
+    if (spec_.favorite == favorite && (pixels ? spec_.favicon == *pixels : spec_.favicon.empty()))
+      return;
+    if (pixels) spec_.favicon = *pixels;
+    else spec_.favicon.clear();
+    spec_.favorite = favorite;
+    SchedulePaint();
+  }
   void SetFolderIcon(const gfx::VectorIcon* icon) {
     if (spec_.icon == icon) return;
     spec_.icon = icon;
@@ -6657,8 +6678,10 @@ void WorkspaceShell::Attach(views::Widget* widget, ui::AcceleratorTarget* target
   PositionPanels();
   ApplyAppearance();
   io_runner_->PostTaskAndReplyWithResult(FROM_HERE, base::BindOnce([](base::FilePath path) {
-    std::string data; base::ReadFileToString(path, &data);
-    auto dict = data.size() <= 1024 * 1024 ? base::JSONReader::ReadDict(data, base::JSON_PARSE_RFC) : std::nullopt;
+    std::string data;
+    if (!base::ReadFileToStringWithMaxSize(path, &data, kMaxToolsFileBytes))
+      return BrowserTools();
+    auto dict = base::JSONReader::ReadDict(data, base::JSON_PARSE_RFC);
     return dict ? BrowserTools::FromValue(*dict) : BrowserTools();
   }, settings_path_.DirName().AppendASCII("ZitterTools.json")), base::BindOnce([](base::WeakPtr<WorkspaceShell> shell, BrowserTools loaded) {
     if (!shell) return;
@@ -6835,6 +6858,7 @@ void WorkspaceShell::Attach(views::Widget* widget, ui::AcceleratorTarget* target
 }
 
 void WorkspaceShell::Detach() {
+  if (search_save_timer_.IsRunning()) SaveTools();
   zoom_feedback_timer_.Stop();
   zoom_feedback_label_ = nullptr;
   zoom_feedback_widget_.reset();
@@ -7131,7 +7155,7 @@ void WorkspaceShell::Update(ShellState state) {
   const bool workspace_settings_changed = changed || profiles_changed || selected;
   if (workspace_settings_changed && profiles_widget_ && profiles_widget_->IsVisible())
     RebuildProfileRows();
-  if(import_form_){RefreshRustImportControls();if(ready_changed&&import_visible()&&import_form_->form->should_resume(state_.configuration_ready,state_.profiles_busy))ImportSelectionChanged();}
+  if(import_form_ && ready_changed){RefreshRustImportControls();if(import_visible()&&import_form_->form->should_resume(state_.configuration_ready,state_.profiles_busy))ImportSelectionChanged();}
   profile_picker_->SetEnabled(state_.configuration_ready && !state_.profiles_busy);
   if (changed || profiles_changed || ready_changed) RefreshProfileControls();
   add_workspace_->SetEnabled(state_.configuration_ready && !state_.profiles_busy);
@@ -7644,7 +7668,7 @@ void WorkspaceShell::RebuildTabs(std::string_view previous_workspace, bool catal
   for (const auto& tab : state_.tabs) if (auto found=cache.tab_buttons.find(tab.index);found!=cache.tab_buttons.end()) {
     if (auto* row=views::AsViewClass<RustRowView>(found->second.get())) {
       const auto icon=state_.favicons.find(tab.url.spec());
-      row->SetFavicon(icon==state_.favicons.end()?std::vector<uint32_t>{}:icon->second,false);
+      row->SetFavicon(icon==state_.favicons.end()?nullptr:icon->second.get(),false);
       ConfigureSidebarTabActions(row, tab.pin_id, false);
       configure_audio(row, &tab);
     }
@@ -7653,7 +7677,7 @@ void WorkspaceShell::RebuildTabs(std::string_view previous_workspace, bool catal
     if (auto* row=views::AsViewClass<RustRowView>(found->second.get())) {
       row->SetFolderIcon(PinFolderIcon(pin));
       const auto icon=state_.favicons.find(pin.url.spec());
-      row->SetFavicon(icon==state_.favicons.end()?std::vector<uint32_t>{}:icon->second,pin.profile_pin);
+      row->SetFavicon(icon==state_.favicons.end()?nullptr:icon->second.get(),pin.profile_pin);
       if (!pin.folder) {
         const auto page_title = state_.pin_page_titles.find(pin.id);
         auto title = page_title == state_.pin_page_titles.end()
@@ -8309,7 +8333,7 @@ std::vector<sidebar::Item> WorkspaceShell::CaptureWorkspaceScene(
     item.title = base::UTF16ToUTF8(title);
     item.monogram = base::UTF16ToUTF8(folder ? u"📁" : TabMonogram(url, title));
     if (const auto icon = model.favicons.find(url.spec()); icon != model.favicons.end()) {
-      for (auto pixel : icon->second) item.favicon.push_back(pixel);
+      for (auto pixel : *icon->second) item.favicon.push_back(pixel);
     }
     item.badge = folder ? SK_ColorTRANSPARENT
                         : kMonogramColors[base::FastHash(base::UTF16ToUTF8(HostLabel(url))) % kMonogramColors.size()];
@@ -12555,7 +12579,7 @@ void WorkspaceShell::RefreshSpellingPreview() {
 
 void WorkspaceShell::RefreshGeneralControls() {
   if (!general_widget_) return;
-  RefreshSpellingPreferences();
+  if (spelling_rows_ && spelling_rows_->IsDrawn()) RefreshSpellingPreferences();
   bool profile_changed=false;
   if(preferences_form_)profile_changed=preferences_form_->form->preference_profile(state_.profile_id);
   if(profile_changed){CancelChoiceInteractions(general_widget_->GetContentsView());
@@ -14066,8 +14090,11 @@ void WorkspaceShell::FilterPreferences() {
   for(size_t i=0;i<preference_sections_.size();++i)for(const auto& row:preference_sections_[i].rows){sidebar::PreferenceRow input{};input.category=i;for(auto unit:row.keywords)input.keywords.push_back(unit);rows.push_back(std::move(input));}
   rust::Vec<uint16_t> normalized;for(auto unit:query)normalized.push_back(unit);
   auto visible=preferences_form_->form->preference_filter(std::move(normalized),rust::Slice<const sidebar::PreferenceRow>(rows.data(),rows.size()));
+  const bool spelling_was_drawn = spelling_rows_ && spelling_rows_->IsDrawn();
   size_t cursor=0;for(size_t i=0;i<preference_sections_.size();++i){auto& section=preference_sections_[i];for(auto& row:section.rows)row.view->SetVisible(visible.rows[cursor++]);section.view->SetVisible(visible.sections[i]);SetPreferenceNavigationSelected(section.navigation,visible.navigation[i]);}
   for(auto& group:preference_groups_)group.card->SetVisible(std::any_of(group.rows.begin(),group.rows.end(),[](const auto& row){return row->GetVisible();}));
+  if (!spelling_was_drawn && spelling_rows_ && spelling_rows_->IsDrawn())
+    RefreshSpellingPreferences();
   preferences_empty_->SetVisible(!visible.any);
   const bool searching=!query.empty();
   for(auto& section:preference_sections_)if(section.title)section.title->SetVisible(searching);
@@ -16509,12 +16536,19 @@ bool WorkspaceShell::CaptureShortcut(const ui::Accelerator& accelerator) {
   SetPanelText(tools_status_,T(u"Kombinacja przechwycona. Wybierz Zapisz skrót.")); return true;
 }
 bool WorkspaceShell::UpsertSearchProvider(SearchProvider provider, std::string previous) {
+  if (!UpdateSearchProvider(std::move(provider), std::move(previous))) return false;
+  RefreshSearchEngines();
+  SaveTools();
+  return true;
+}
+bool WorkspaceShell::UpdateSearchProvider(SearchProvider provider, std::string previous) {
   if (!ValidSearchProvider(provider)) return false;
   for (const auto& item : tools_.providers) if (item.keyword == provider.keyword && item.keyword != previous) return false;
   auto found = std::find_if(tools_.providers.begin(), tools_.providers.end(), [&](const auto& item) { return item.keyword == previous; });
   if (found != tools_.providers.end()) { if (tools_.default_keyword == previous) tools_.default_keyword = provider.keyword; *found = std::move(provider); }
   else { if (!previous.empty() || tools_.providers.size() >= 50) return false; tools_.providers.push_back(std::move(provider)); }
-  engines_dirty_ = true; RefreshGeneralControls(); SaveTools(); return true;
+  engines_dirty_ = true;
+  return true;
 }
 bool WorkspaceShell::RemoveSearchProvider(std::string keyword) {
   if (tools_.providers.size() <= 1) return false;
@@ -16618,17 +16652,10 @@ void WorkspaceShell::RefreshSearchEngines() {
       std::ranges::none_of(tools_.providers, [&](const auto& item) { return item.keyword == *search_editing_; }))
     search_editing_.reset();
   const std::string selected_default = DefaultSearchKeyword();
-  auto host_of = [](const std::string& url) {
-    const GURL parsed(url);
-    std::string host = parsed.is_valid() ? std::string(parsed.host()) : std::string();
-    if (host.starts_with("www.")) host.erase(0, 4);
-    return base::UTF8ToUTF16(host);
-  };
   std::vector<SearchEngineTile::Model> models;
   for (const auto& provider : tools_.providers) {
-    models.push_back({base::UTF8ToUTF16(provider.name), base::UTF8ToUTF16(provider.keyword), host_of(provider.url),
-                      provider.keyword == selected_default,
-                      search_editing_ && *search_editing_ == provider.keyword});
+    models.push_back(SearchEngineTile::FromProvider(provider, provider.keyword == selected_default,
+                                                    search_editing_ == provider.keyword));
   }
   models.push_back({});  // The add tile.
   auto& tiles = search_engines_grid_->children();
@@ -16637,8 +16664,10 @@ void WorkspaceShell::RefreshSearchEngines() {
         return views::AsViewClass<SearchEngineTile>(view.get())->keyword() == model.keyword;
       });
   if (same_shape) {
-    for (size_t i = 0; i < models.size(); ++i)
-      views::AsViewClass<SearchEngineTile>(tiles[i].get())->Update(models[i]);
+    for (size_t i = 0; i < models.size(); ++i) {
+      auto* tile = views::AsViewClass<SearchEngineTile>(tiles[i].get());
+      if (tile->model() != models[i]) tile->Update(std::move(models[i]));
+    }
   } else {
     search_engines_grid_->RemoveAllChildViews();
     for (auto& model : models) {
@@ -16707,14 +16736,33 @@ void WorkspaceShell::SyncSearchEngineDraft() {
   const bool untouched_new = search_editing_->empty() &&
       (draft.name.empty() || draft.keyword.empty() || draft.url.empty());
   SetPanelText(search_edit_problem_, untouched_new ? std::u16string() : problem);
-  search_edit_problem_->SetVisible(!untouched_new && !problem.empty());
+  const bool show_problem = !untouched_new && !problem.empty();
+  const bool problem_appeared = show_problem && !search_edit_problem_->GetVisible();
+  search_edit_problem_->SetVisible(show_problem);
   if (problem.empty()) {
-    const std::string keyword = draft.keyword;
-    if (UpsertSearchProvider(std::move(draft), *search_editing_)) search_editing_ = keyword;
+    if (UpdateSearchProvider(draft, *search_editing_)) {
+      const bool same_keyword = *search_editing_ == draft.keyword;
+      search_editing_ = draft.keyword;
+      search_save_timer_.Start(FROM_HERE, base::Milliseconds(300), this, &WorkspaceShell::SaveTools);
+      if (same_keyword) {
+        const auto model = SearchEngineTile::FromProvider(draft, draft.keyword == DefaultSearchKeyword(), true);
+        for (const auto& child : search_engines_grid_->children()) {
+          auto* tile = views::AsViewClass<SearchEngineTile>(child.get());
+          if (tile->keyword() != model.keyword) continue;
+          if (tile->model() != model) tile->Update(model);
+          break;
+        }
+        RefreshSearchProbe();
+        SchedulePreferenceChrome();
+      } else {
+        RefreshSearchEngines();
+      }
+    }
   }
-  RefreshSearchEngines();
-  if (general_widget_) general_widget_->LayoutRootViewIfNecessary();
-  search_engine_editor_->ScrollViewToVisible();
+  if (problem_appeared && general_widget_) {
+    general_widget_->LayoutRootViewIfNecessary();
+    search_edit_problem_->ScrollViewToVisible();
+  }
 }
 void WorkspaceShell::RefreshSearchProbe() {
   if (!search_probe_ || !search_probe_line_) return;
@@ -16885,13 +16933,17 @@ void WorkspaceShell::ShowDeveloperMenu() {
   developer_menu_runner_->RunMenuAt(owner, nullptr, gfx::Rect(bounds.bottom_left(), gfx::Size()), views::MenuAnchorPosition::kTopLeft, ui::mojom::MenuSourceType::kKeyboard, gfx::NativeView(), ZitterMenuCorners());
 }
 void WorkspaceShell::SaveTools() {
+  search_save_timer_.Stop();
   if (callbacks_.private_mode) return;
   // One sequenced file contains both sections; startup dirty guards prevent a
   // delayed read from rolling back edits made immediately after launch.
   std::string json; if (!base::JSONWriter::Write(tools_.ToValue(), &json)) return;
   ++pending_writes_;
   io_runner_->PostTaskAndReplyWithResult(FROM_HERE, base::BindOnce([](base::FilePath path, std::string data, bool keys, bool gestures, bool engines, bool usage, bool developer) {
-    std::string existing; base::ReadFileToString(path, &existing);
+    std::string existing;
+    if (!base::ReadFileToStringWithMaxSize(path, &existing, kMaxToolsFileBytes) &&
+        base::PathExists(path))
+      return false;
     auto original = base::JSONReader::ReadDict(existing, base::JSON_PARSE_RFC);
     auto patch = base::JSONReader::ReadDict(data, base::JSON_PARSE_RFC);
     base::DictValue merged = original ? std::move(*original) : base::DictValue();
@@ -16904,7 +16956,8 @@ void WorkspaceShell::SaveTools() {
     }
     if (engines) { merged.Set("providers", patch->FindList("providers")->Clone()); merged.Set("default", *patch->FindString("default")); }
     std::string output;
-    return base::JSONWriter::Write(merged, &output) && base::ImportantFileWriter::WriteFileAtomically(path, output);
+    return base::JSONWriter::Write(merged, &output) && output.size() <= kMaxToolsFileBytes &&
+           base::ImportantFileWriter::WriteFileAtomically(path, output);
   }, settings_path_.DirName().AppendASCII("ZitterTools.json"), std::move(json), keys_dirty_, gestures_dirty_, engines_dirty_, command_usage_dirty_, developer_dirty_), base::BindOnce([](base::WeakPtr<WorkspaceShell> shell, bool ok) {
     if (!shell) return;
     --shell->pending_writes_; if (!ok && shell->tools_status_) SetPanelText(shell->tools_status_,shell->ToolsStatusText(0));
@@ -17068,7 +17121,7 @@ void WorkspaceShell::OpenTabSwitcher(std::vector<TabSwitcherView::Card> cards, i
   for (auto& card : cards) {
     if (!card.favicon.empty()) continue;
     if (const auto icon = state_.favicons.find(card.url.spec()); icon != state_.favicons.end())
-      card.favicon = icon->second;
+      card.favicon = *icon->second;
   }
   PositionPanels(); ApplyTheme();
   // The panel takes the keyboard at once, transparent, so Ctrl's release lands

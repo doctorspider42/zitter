@@ -949,7 +949,7 @@ bool ProvisionProfile(const base::FilePath& session_path,
   return true;
 }
 
-std::vector<uint32_t> FaviconPixels(const gfx::Image& image) {
+std::shared_ptr<const std::vector<uint32_t>> FaviconPixels(const gfx::Image& image) {
   if (image.IsEmpty())
     return {};
   constexpr int kEdge = 32;
@@ -957,9 +957,9 @@ std::vector<uint32_t> FaviconPixels(const gfx::Image& image) {
       image.AsImageSkia(), skia::ImageOperations::RESIZE_BEST,
       gfx::Size(kEdge, kEdge));
   const auto& bitmap = scaled.GetRepresentation(1.0f).GetBitmap();
-  std::vector<uint32_t> pixels(kEdge * kEdge);
+  auto pixels = std::make_shared<std::vector<uint32_t>>(kEdge * kEdge);
   if (!bitmap.readPixels(SkImageInfo::MakeN32Premul(kEdge, kEdge),
-                         pixels.data(), kEdge * sizeof(uint32_t), 0, 0)) {
+                         pixels->data(), kEdge * sizeof(uint32_t), 0, 0)) {
     return {};
   }
   return pixels;
@@ -3298,6 +3298,7 @@ bool WorkspaceLab::AddWorkspace(std::string name, std::string profile_id,
       base::DictValue().Set("profile_id", workspace.profile_id).Set("active", 0)
           .Set("tabs", base::ListValue().Append(
               prototype::WriteWorkspaceSessionTab(GURL(), u""))));
+  FlushPendingWorkspaceSave();
   saving_catalogue_ = true;
   RefreshShell();
   session_writer_->PostTaskAndReplyWithResult(
@@ -3349,6 +3350,7 @@ bool WorkspaceLab::CreateProfile(std::string name, std::string workspace_id) {
       std::move(name), /*separate_network=*/BUILDFLAG(IS_MAC)};
   auto session = CaptureSession();
   session.EnsureList("extra_profiles")->Append(WriteProfileMetadata(profile));
+  FlushPendingWorkspaceSave();
   saving_catalogue_ = true;
   RefreshShell();
   shell_->SetProfileStatus(Event::kCreating);
@@ -3949,6 +3951,7 @@ void WorkspaceLab::SaveCatalogueChange(base::DictValue session,
     std::move(done).Run(true);
     return;
   }
+  FlushPendingWorkspaceSave();
   saving_catalogue_ = true;
   RefreshShell();
   session_writer_->PostTaskAndReplyWithResult(
@@ -4346,6 +4349,7 @@ bool WorkspaceLab::ApplyBrowserImport() {
   job->browsing_data = !source.sources.empty() &&
                        (source.options.history || source.options.cookies);
   browser_import_ = std::move(job);
+  FlushPendingWorkspaceSave();
   saving_catalogue_ = true;
   RefreshShell();
   Report report;
@@ -10702,6 +10706,8 @@ bool WorkspaceLab::CommitWorkspaceSleep(size_t workspace) {
                                ? entry->GetTitleForDisplay()
                                : std::u16string();
     }
+    tab.favicon_source = gfx::Image();
+    tab.favicon_pixels.reset();
     tab.native_muted = page->IsAudioMuted();
     SetWorkspaceExtensionTabPage(tab.extension_tab.get(), nullptr);
     tab.view->SetWebContents(nullptr);
@@ -10861,17 +10867,22 @@ bool WorkspaceLab::IsProfileFavorite(size_t workspace, const Tab& tab) const {
 void WorkspaceLab::QueueBackgroundProfileFavorites(size_t workspace, bool first) {
   if (sleeping_[workspace])
     return;
-  const auto& id = model_.workspaces()[workspace].id;
+  const auto& space = model_.workspaces()[workspace];
+  const auto favorites = profile_favorites_.find(space.profile_id);
+  if (favorites == profile_favorites_.end() || favorites->second.empty())
+    return;
+  std::set<std::string_view> favorite_ids;
+  for (const auto& pin : favorites->second)
+    favorite_ids.insert(pin.id);
+  std::erase_if(background_pages_, [&](const auto& page) { return page.first == space.id; });
   std::vector<std::pair<std::string, uint64_t>> pages;
   for (const auto& tab : tabs_[workspace]) {
     if (tab.view->web_contents() || tab.discarded_page ||
         !tab.deferred_url.SchemeIsHTTPOrHTTPS() ||
-        !IsProfileFavorite(workspace, tab)) {
+        !favorite_ids.contains(tab.pin)) {
       continue;
     }
-    std::pair<std::string, uint64_t> page(id, tab.id);
-    std::erase(background_pages_, page);
-    pages.push_back(std::move(page));
+    pages.emplace_back(space.id, tab.id);
   }
   background_pages_.insert(first ? background_pages_.begin() : background_pages_.end(),
                            std::make_move_iterator(pages.begin()),
@@ -13204,7 +13215,7 @@ void WorkspaceLab::ReadCachedFavicons(prototype::ShellState& state,
     if (state.favicons.contains(url.spec()))
       continue;
     if (const auto cached = cache.find(url); cached != cache.end()) {
-      if (!cached->second.pixels.empty())
+      if (cached->second.pixels)
         state.favicons[url.spec()] = cached->second.pixels;
       continue;
     }
@@ -13247,7 +13258,7 @@ void WorkspaceLab::FetchCachedFavicon(const std::string& profile, size_t workspa
             // History can return a burst of icons for deferred tabs and
             // closed pins. Publish them in one shell update per frame; other
             // spaces' icons wait in the cache for their switch.
-            if (!cached->second.pixels.empty() && lab->model_.active() &&
+            if (cached->second.pixels && lab->model_.active() &&
                 lab->model_.active()->profile_id == profile &&
                 lab->active_icon_urls_.contains(url) &&
                 !lab->favicon_refresh_timer_.IsRunning()) {
@@ -13397,10 +13408,13 @@ void WorkspaceLab::RefreshShell() {
     return;
   NoteActiveTab();
   favicon_refresh_timer_.Stop();
+  prototype::ShellState state;
+  if (!private_owner_)
+    state.workspaces = OrderedBookmarkWorkspaces();
 #if BUILDFLAG(IS_WIN)
   if (!private_owner_ && !session_path_.empty()) {
     std::vector<std::pair<std::string, std::string>> listed;
-    for (const auto& workspace : OrderedBookmarkWorkspaces())
+    for (const auto& workspace : state.workspaces)
       listed.emplace_back(workspace.id, workspace.name);
     if (listed != jump_list_spaces_) {
       jump_list_spaces_ = listed;
@@ -13444,7 +13458,6 @@ void WorkspaceLab::RefreshShell() {
       }
     }
   }
-  prototype::ShellState state;
   state.workspace_id = model_.active()->id;
   state.profile_id = model_.active()->profile_id;
   state.workspace_name = private_owner_ ? prototype::T(u"Tryb prywatny")
@@ -13452,7 +13465,6 @@ void WorkspaceLab::RefreshShell() {
   state.profile_name = private_owner_ ? state.workspace_name
       : base::UTF8ToUTF16(WorkspaceProfileName(active_index_));
   if (!private_owner_) {
-    state.workspaces = OrderedBookmarkWorkspaces();
     for (const auto [host, target] : link_rules_)
       state.link_rules.push_back({std::string(host), target.GetString()});
   }
@@ -13516,7 +13528,7 @@ void WorkspaceLab::PopulateSidebarState(size_t workspace,
     if (pin.url.SchemeIsHTTPOrHTTPS())
       cached_icon_urls.insert(pin.url);
   }
-  const auto& tabs = tabs_[workspace];
+  auto& tabs = tabs_[workspace];
   for (size_t index = 0; index < tabs.size(); ++index) {
     auto* page = tabs[index].view->web_contents();
     const GURL url = WorkspaceTabUrl(workspace, index);
@@ -13534,9 +13546,17 @@ void WorkspaceLab::PopulateSidebarState(size_t workspace,
                         : nullptr;
     if (driver && driver->FaviconIsValid() && url.SchemeIsHTTPOrHTTPS() &&
         page->GetLastCommittedURL() == url) {
-      auto pixels = FaviconPixels(driver->GetFavicon());
-      if (!pixels.empty())
-        state.favicons[url.spec()] = std::move(pixels);
+      auto& tab = tabs[index];
+      const gfx::Image image = driver->GetFavicon();
+      if (tab.favicon_source != image) {
+        tab.favicon_source = image;
+        tab.favicon_pixels = FaviconPixels(image);
+      }
+      if (tab.favicon_pixels)
+        state.favicons[url.spec()] = tab.favicon_pixels;
+    } else if (tabs[index].favicon_pixels || !tabs[index].favicon_source.IsEmpty()) {
+      tabs[index].favicon_pixels.reset();
+      tabs[index].favicon_source = gfx::Image();
     }
     if (url.SchemeIsHTTPOrHTTPS() && !state.favicons.contains(url.spec()))
       cached_icon_urls.insert(url);
@@ -13571,7 +13591,7 @@ void WorkspaceLab::PopulateSidebarState(size_t workspace,
              cached != cached_favicons_.end()) {
     for (const auto& url : cached_icon_urls) {
       const auto icon = cached->second.find(url);
-      if (icon != cached->second.end() && !icon->second.pixels.empty())
+      if (icon != cached->second.end() && icon->second.pixels)
         state.favicons.try_emplace(url.spec(), icon->second.pixels);
     }
   }
@@ -14627,6 +14647,7 @@ void WorkspaceLab::CommitClose() {
   RecordTimeline(true);
   if (timeline_dirty_)
     PersistTimeline();
+  FlushPendingWorkspaceSave();
   saving_session_ = true;
   SaveSession(base::BindOnce(&WorkspaceLab::SessionSaved,
                             weak_factory_.GetWeakPtr()));
@@ -14642,12 +14663,25 @@ void WorkspaceLab::SaveSession(base::OnceCallback<void(bool)> done) {
 void WorkspaceLab::PersistWorkspaceChanges() {
   if (session_path_.empty() || saving_catalogue_)
     return;
+  workspace_save_pending_ = true;
+  if (!workspace_writes_in_flight_)
+    FlushPendingWorkspaceSave();
+}
+
+// Catalogue transactions and the final close are ordering barriers on the same
+// writer. Submit an outstanding edit before they enqueue their own snapshot.
+void WorkspaceLab::FlushPendingWorkspaceSave() {
+  if (!std::exchange(workspace_save_pending_, false))
+    return;
+  ++workspace_writes_in_flight_;
   SaveSession(base::BindOnce(&WorkspaceLab::PinSessionSaved,
                             weak_factory_.GetWeakPtr(),
                             std::exchange(pin_crash_save_pending_, false)));
 }
 
 void WorkspaceLab::PinSessionSaved(bool crash_probe, bool ok) {
+  if (--workspace_writes_in_flight_ == 0)
+    FlushPendingWorkspaceSave();
   if (crash_probe) {
     if (!ok) {
       Finish(false);

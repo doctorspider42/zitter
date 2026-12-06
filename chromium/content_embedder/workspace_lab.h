@@ -51,6 +51,7 @@
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/window_open_disposition.h"
 #include "ui/gfx/native_ui_types.h"
+#include "ui/gfx/image/image.h"
 #include "ui/views/views_delegate.h"
 #include "ui/views/widget/widget_observer.h"
 #include "url/gurl.h"
@@ -309,6 +310,7 @@ class WorkspaceLab final : private WorkspaceRuntime,
   void CommitClose();
   void SaveSession(base::OnceCallback<void(bool)> done);
   void PersistWorkspaceChanges();
+  void FlushPendingWorkspaceSave();
   void PinSessionSaved(bool crash_probe, bool ok);
   void SessionSaved(bool ok);
   base::DictValue CaptureWindowPlacement() const;
@@ -1296,7 +1298,7 @@ class WorkspaceLab final : private WorkspaceRuntime,
   bool permission_prompt_cancelled_ = false;
   struct CachedFavicon {
     base::CancelableTaskTracker::TaskId task = base::CancelableTaskTracker::kBadTaskId;
-    std::vector<uint32_t> pixels;
+    std::shared_ptr<const std::vector<uint32_t>> pixels;
   };
   std::pair<std::string, std::string> favicon_refresh_scope_;
   class FaviconDecoderObserver;
@@ -1363,6 +1365,8 @@ class WorkspaceLab final : private WorkspaceRuntime,
     bool native_muted = false;
     std::u16string custom_title = {};
     std::string sync_id = {};
+    gfx::Image favicon_source = {};
+    std::shared_ptr<const std::vector<uint32_t>> favicon_pixels = {};
 #if BUILDFLAG(IS_WIN)
     uint64_t last_selection_order = 0;
 #endif
@@ -1449,6 +1453,8 @@ class WorkspaceLab final : private WorkspaceRuntime,
   size_t restored_workspace_ = 0;
   bool download_close_prompt_pending_ = false;
   bool saving_session_ = false;
+  bool workspace_save_pending_ = false;
+  size_t workspace_writes_in_flight_ = 0;
   bool saving_catalogue_ = false;
   bool close_after_catalogue_save_ = false;
   bool session_probe_advancing_ = false;
