@@ -92,6 +92,10 @@ class LabBrowserClientBase : public content::ContentBrowserClient {
       bool first_auth_attempt, bool do_not_prompt_for_login,
       content::GuestPageHolder* guest_page_holder,
       content::LoginDelegate::LoginAuthRequiredCallback auth_required_callback) override;
+  void AllowCertificateError(
+      content::WebContents* contents, int error, const net::SSLInfo& ssl,
+      const GURL& url, bool main_frame, bool strict_enforcement,
+      base::OnceCallback<void(content::CertificateRequestResultType)> callback) override;
   bool IsSecurityLevelAcceptableForWebAuthn(
       content::RenderFrameHost* frame,
       const url::Origin& caller_origin) override;

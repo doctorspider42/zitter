@@ -22293,12 +22293,13 @@ void WorkspaceLab::DocumentOnLoadCompletedInPrimaryMainFrame() {
           const page = document.querySelector('main#certificate-error');
           const heading = page?.querySelector('h1');
           const bounds = heading?.getBoundingClientRect();
-          return document.title === 'Certificate could not be verified' &&
+          return ['Certificate could not be verified', 'Nie udało się zweryfikować certyfikatu'].includes(document.title) &&
               heading?.textContent === document.title &&
               bounds?.width > 0 && bounds?.height > 0 &&
               bounds.left >= 0 && bounds.right <= innerWidth &&
               page.querySelector('code')?.textContent === 'ERR_CERT_AUTHORITY_INVALID' &&
-              !document.querySelector('a, button, form, script');
+              page.querySelector('a[href]')?.href.startsWith('https://127.0.0.1:') &&
+              !document.querySelector('form, script');
         })())JS",
         base::BindOnce([](base::WeakPtr<WorkspaceLab> lab, base::Value result) {
           if (!lab)

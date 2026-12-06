@@ -92,6 +92,11 @@
 #include "content/public/browser/clipboard_types.h"
 #include "content/public/browser/devtools_manager_delegate.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/certificate_request_result_type.h"
+#include "content/public/browser/web_contents_observer.h"
+#include "content/public/browser/web_contents_user_data.h"
+#include "net/cert/x509_certificate.h"
+#include "net/ssl/ssl_info.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/overlay_window.h"
 #include "content/public/browser/page.h"
@@ -192,6 +197,77 @@ std::vector<mojom::SpellingMatchPtr> CheckSystemSpelling(
     const std::u16string& selected);
 #endif
 namespace {
+
+bool CanProceedPastCertificateError(content::NavigationHandle& nav, int error) {
+  const auto& ssl = nav.GetSSLInfo();
+  return nav.IsInPrimaryMainFrame() && nav.GetURL().SchemeIs("https") &&
+         nav.GetRequestMethod() == "GET" && ssl && ssl->cert &&
+         !ssl->is_fatal_cert_error &&
+         (error == net::ERR_CERT_AUTHORITY_INVALID ||
+          error == net::ERR_CERT_DATE_INVALID ||
+          error == net::ERR_CERT_COMMON_NAME_INVALID);
+}
+
+class CertificateRetry final
+    : public content::WebContentsObserver,
+      public content::WebContentsUserData<CertificateRetry> {
+ public:
+  bool Allows(const GURL& url, int error, const net::SSLInfo& ssl,
+              bool main_frame) const {
+    return approved_ && certificate_ && ssl.cert && error == error_ &&
+           ssl.cert_status == status_ && certificate_->EqualsIncludingChain(ssl.cert.get()) &&
+           (main_frame ? retry_id_ && url.EqualsIgnoringRef(url_)
+                       : !retry_id_ && url::Origin::Create(url).IsSameOriginWith(url_));
+  }
+
+ private:
+  friend class content::WebContentsUserData<CertificateRetry>;
+  explicit CertificateRetry(content::WebContents* contents)
+      : WebContentsObserver(contents), WebContentsUserData(*contents) {}
+
+  void DidStartNavigation(content::NavigationHandle* nav) override {
+    if (!nav->IsInPrimaryMainFrame() || nav->IsSameDocument())
+      return;
+    auto* frame = web_contents()->GetPrimaryMainFrame();
+    approved_ = certificate_ && frame->IsErrorDocument() &&
+                nav->IsRendererInitiated() && nav->HasUserGesture() &&
+                nav->GetInitiatorFrameToken() == frame->GetFrameToken() &&
+                nav->GetURL() == url_ && nav->GetRequestMethod() == "GET" &&
+                ui::PageTransitionCoreTypeIs(nav->GetPageTransition(), ui::PAGE_TRANSITION_LINK);
+    retry_id_ = approved_ ? nav->GetNavigationId() : 0;
+  }
+
+  void DidFinishNavigation(content::NavigationHandle* nav) override {
+    if (!nav->IsInPrimaryMainFrame() || nav->IsSameDocument())
+      return;
+    if (retry_id_ == nav->GetNavigationId()) {
+      retry_id_ = 0;
+      approved_ = nav->HasCommitted() && !nav->IsErrorPage() &&
+                  url::Origin::Create(nav->GetURL()).IsSameOriginWith(url_);
+      if (approved_)
+        return;
+    }
+    if (!nav->HasCommitted())
+      return;
+    approved_ = false;
+    certificate_.reset();
+    if (nav->IsErrorPage() && CanProceedPastCertificateError(*nav, nav->GetNetErrorCode())) {
+      url_ = nav->GetURL();
+      certificate_ = nav->GetSSLInfo()->cert;
+      status_ = nav->GetSSLInfo()->cert_status;
+      error_ = nav->GetNetErrorCode();
+    }
+  }
+
+  GURL url_;
+  scoped_refptr<net::X509Certificate> certificate_;
+  net::CertStatus status_ = 0;
+  int error_ = net::OK;
+  bool approved_ = false;
+  int64_t retry_id_ = 0;
+  WEB_CONTENTS_USER_DATA_KEY_DECL();
+};
+WEB_CONTENTS_USER_DATA_KEY_IMPL(CertificateRetry);
 
 constexpr char kJumpCloudGoId[] = "jdoahkhfkeipblhbhppmcbdgapeoaopa";
 
@@ -1456,6 +1532,7 @@ void LabBrowserClientBase::OnWebContentsCreated(content::WebContents* contents) 
   CHECK(!command_line.HasSwitch(switches::kSingleProcess));
   AttachExtensionWebContents(*contents);
   ProfileContext::AttachPage(*contents);
+  CertificateRetry::CreateForWebContents(contents);
   AttachBrowsingPreferences(*contents);
   AttachUserAgentPage(*contents);
 #if BUILDFLAG(ENABLE_PRINTING)
@@ -1673,6 +1750,17 @@ void LabRendererClient::RenderThreadStarted() {
   }
 }
 
+void LabBrowserClientBase::AllowCertificateError(
+    content::WebContents* contents, int error, const net::SSLInfo& ssl,
+    const GURL& url, bool main_frame, bool strict_enforcement,
+    base::OnceCallback<void(content::CertificateRequestResultType)> callback) {
+  auto* retry = contents ? CertificateRetry::FromWebContents(contents) : nullptr;
+  const bool allow = retry && !strict_enforcement && !ssl.is_fatal_cert_error &&
+                     retry->Allows(url, error, ssl, main_frame);
+  std::move(callback).Run(allow ? content::CERTIFICATE_REQUEST_RESULT_TYPE_CONTINUE
+                                : content::CERTIFICATE_REQUEST_RESULT_TYPE_DENY);
+}
+
 content::mojom::AlternativeErrorPageOverrideInfoPtr
 LabBrowserClientBase::GetAlternativeErrorPageOverrideInfo(
     content::NavigationHandle& navigation,
@@ -1682,6 +1770,7 @@ LabBrowserClientBase::GetAlternativeErrorPageOverrideInfo(
   if (!navigation.IsInPrimaryMainFrame())
     return nullptr;
   base::DictValue params;
+  params.Set("certificateRetry", CanProceedPastCertificateError(navigation, error_code));
   params.Set("polish", !prototype::UiLanguageIsEnglish());
   auto* page = navigation.GetWebContents();
   auto* widget = views::Widget::GetTopLevelWidgetForNativeView(page->GetNativeView());
@@ -1704,7 +1793,7 @@ void LabRendererClient::PrepareErrorPage(
   const bool certificate = net::IsCertificateError(reason);
   if (!certificate && !GURL(error.url()).SchemeIsHTTPOrHTTPS())
     return;
-  const bool polish = !certificate && alternative &&
+  const bool polish = alternative &&
       alternative->alternative_error_page_params.FindBool("polish").value_or(false);
   const auto dark = alternative ? alternative->alternative_error_page_params.FindBool("dark")
                                 : std::nullopt;
@@ -1718,8 +1807,9 @@ void LabRendererClient::PrepareErrorPage(
   std::string_view hint = polish ? "Spróbuj odświeżyć kartę za chwilę."
                                  : "Try reloading this tab in a moment.";
   if (certificate) {
-    title = "Certificate could not be verified";
-    hint = "Zitter blocked this connection. Check the address or go back.";
+    title = polish ? "Nie udało się zweryfikować certyfikatu" : "Certificate could not be verified";
+    hint = polish ? "Ktoś może podszywać się pod tę witrynę. Sprawdź adres, zanim przejdziesz dalej."
+                  : "Someone may be impersonating this site. Check the address before continuing.";
   } else if (reason == net::ERR_INTERNET_DISCONNECTED) {
     title = polish ? "Brak połączenia z internetem" : "You're offline";
     hint = polish ? "Sprawdź połączenie i odśwież kartę."
@@ -1741,8 +1831,13 @@ void LabRendererClient::PrepareErrorPage(
                   : "Check the site settings or go back.";
   }
 
-  // Use only local strings and the constant network error identifier. The
-  // failed request's URL and content never enter the generated document.
+  std::string action;
+  if (certificate && alternative &&
+      alternative->alternative_error_page_params.FindBool("certificateRetry").value_or(false)) {
+    action = base::StrCat({"<a rel=\"noreferrer\" href=\"", base::EscapeForHTML(GURL(error.url()).spec()),
+                           "\">", polish ? "Akceptuję ryzyko i przechodzę" : "Accept the risk and continue",
+                           "</a>"});
+  }
   *error_html = base::StrCat({R"HTML(<!doctype html>
 <html lang=")HTML", polish ? "pl" : "en", R"HTML(" data-theme=")HTML", theme, R"HTML(">
 <meta charset="utf-8">
@@ -1818,13 +1913,14 @@ void LabRendererClient::PrepareErrorPage(
     letter-spacing: -.025em;
   }
   p { margin: 0; color: var(--muted); }
+  a { display: inline-block; margin-top: 16px; color: var(--ink); text-underline-offset: 3px; }
   footer { margin-top: 24px; padding-top: 14px; border-top: 1px solid var(--line); }
   code { font: 12px ui-monospace, monospace; color: var(--muted); }
 </style>
 <main id=")HTML", certificate ? "certificate-error" : "network-error", R"HTML(">
   <div class="symbol" aria-hidden="true">!</div>
   <h1>)HTML", title, R"HTML(</h1>
-  <p>)HTML", hint, R"HTML(</p>
+  <p>)HTML", hint, "</p>", action, R"HTML(
   <footer><code>)HTML", net::ErrorToShortString(reason), "</code></footer>\n</main>\n"});
 }
 
