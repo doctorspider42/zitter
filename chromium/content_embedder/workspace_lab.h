@@ -93,6 +93,7 @@ struct ShellState;
 struct BrowsingImportData;
 struct BrowsingImportResult;
 enum class PageCommand;
+struct NavigationHistoryEntry;
 struct PrintOptions;
 class FingerprintToolbar;
 class UserAgentToolbar;
@@ -509,6 +510,8 @@ class WorkspaceLab final : private WorkspaceRuntime,
   void AttachPageServices(content::WebContents& page, size_t workspace);
   content::WebContents* PageForNavigationCommand();
   void RunPageCommandOn(content::WebContents& page, prototype::PageCommand command);
+  std::vector<prototype::NavigationHistoryEntry> NavigationHistory(bool forward);
+  void GoToHistoryOffset(int offset);
   bool ShowPageMenu(content::RenderFrameHost& frame,
                     const content::ContextMenuParams& params);
   bool Navigate(const GURL& url, bool new_tab);

@@ -87,6 +87,7 @@ class ImportFormState;
 class SidebarNodeGraphState;
 class TimeMachineView;
 class SitePanelPresses;
+class NavigationHistoryMenu;
 
 // Top band above the sidebar; the native traffic lights and the page commands
 // are centered on its middle line.
@@ -107,6 +108,13 @@ struct PageMenuItem {
   std::optional<bool> checked;
   bool radio = false;
   std::optional<ui::Accelerator> accelerator;
+};
+// A page in the active tab's history, `offset` steps from the current one.
+struct NavigationHistoryEntry {
+  std::u16string title;
+  GURL url;
+  gfx::Image favicon;
+  int offset = 0;
 };
 struct PageMenuNavigation {
   GURL url;
@@ -254,6 +262,9 @@ class WorkspaceShell final : public ui::EventHandler,
     base::RepeatingCallback<bool(std::string)> duplicate_pin;
     base::RepeatingCallback<bool(size_t, std::string)> move_tab_to_workspace;
     base::RepeatingCallback<void(PageCommand)> page_command;
+    // Pages behind (or, with `forward`, ahead of) the current one, nearest first.
+    base::RepeatingCallback<std::vector<NavigationHistoryEntry>(bool forward)> navigation_history;
+    base::RepeatingCallback<void(int)> go_to_offset;
     base::RepeatingCallback<bool()> open_preferences_tab;
     base::RepeatingCallback<GURL(std::optional<size_t>, std::string_view)> tab_menu_url;
     base::RepeatingCallback<bool()> clean_address_copies;
@@ -397,6 +408,9 @@ class WorkspaceShell final : public ui::EventHandler,
   // Header buttons above each pane of a visible split.
   void ShowSplitPaneMenu(size_t pane, gfx::Point screen_point);
   void CloseSplitPane(size_t pane);
+  // Right-click on Back or Forward: up to 12 pages in that direction.
+  void ShowNavigationHistory(bool forward);
+  ui::SimpleMenuModel* navigation_history_menu_for_testing() const;
   views::View* split_pane_button(size_t pane, bool close) const;
   views::View* peek_host() const { return peek_host_; }
   views::Widget* peek_widget() const { return peek_widget_.get(); }
@@ -1685,6 +1699,9 @@ class WorkspaceShell final : public ui::EventHandler,
   std::unique_ptr<ui::SimpleMenuModel> link_menu_;
   std::unique_ptr<ui::SimpleMenuModel> route_menu_;
   std::unique_ptr<views::MenuRunner> link_menu_runner_;
+  // Right-click on Back or Forward: the tab's history in that direction.
+  std::unique_ptr<NavigationHistoryMenu> history_menu_;
+  std::unique_ptr<views::MenuRunner> history_menu_runner_;
   GURL context_url_;
   GURL page_menu_url_;
   base::RepeatingClosure page_menu_save_link_;

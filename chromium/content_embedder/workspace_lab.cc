@@ -2581,6 +2581,12 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
         return lab && lab->OpenPreferencesTab();
       }, weak);
   callbacks.page_command = base::BindRepeating(&WorkspaceLab::RunPageCommand, weak);
+  callbacks.navigation_history = base::BindRepeating(
+      [](base::WeakPtr<WorkspaceLab> lab, bool forward) {
+        return lab ? lab->NavigationHistory(forward)
+                   : std::vector<prototype::NavigationHistoryEntry>();
+      }, weak);
+  callbacks.go_to_offset = base::BindRepeating(&WorkspaceLab::GoToHistoryOffset, weak);
   callbacks.select_tab = base::BindRepeating(&WorkspaceLab::SelectTab, weak);
   callbacks.open_pin = base::BindRepeating(&WorkspaceLab::OpenPin, weak);
   callbacks.pin_tab = base::BindRepeating(
@@ -9547,6 +9553,41 @@ content::WebContents* WorkspaceLab::PageForNavigationCommand() {
 void WorkspaceLab::RunPageCommand(prototype::PageCommand command) {
   if (auto* page = PageForNavigationCommand())
     RunPageCommandOn(*page, command);
+}
+
+std::vector<prototype::NavigationHistoryEntry> WorkspaceLab::NavigationHistory(
+    bool forward) {
+  std::vector<prototype::NavigationHistoryEntry> entries;
+  auto* page = PageForNavigationCommand();
+  if (smoke_ || !page || !model_.active() || !CanEditWorkspace())
+    return entries;
+  constexpr int kMaxEntries = 12;
+  auto& controller = page->GetController();
+  const int current = controller.GetCurrentEntryIndex();
+  const int step = forward ? 1 : -1;
+  for (int index = current + step;
+       index >= 0 && index < controller.GetEntryCount() &&
+       static_cast<int>(entries.size()) < kMaxEntries;
+       index += step) {
+    auto* entry = controller.GetEntryAtIndex(index);
+    if (!entry)
+      continue;
+    const auto& favicon = entry->GetFavicon();
+    entries.push_back({.title = entry->GetTitle(),
+                       .url = entry->GetVirtualURL(),
+                       .favicon = favicon.valid ? favicon.image : gfx::Image(),
+                       .offset = index - current});
+  }
+  return entries;
+}
+
+void WorkspaceLab::GoToHistoryOffset(int offset) {
+  auto* page = PageForNavigationCommand();
+  if (smoke_ || !page || !model_.active() || !CanEditWorkspace())
+    return;
+  auto& controller = page->GetController();
+  if (offset != 0 && controller.CanGoToOffset(offset))
+    controller.GoToOffset(offset);
 }
 
 void WorkspaceLab::RunPageCommandOn(content::WebContents& page,

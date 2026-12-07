@@ -431,6 +431,8 @@ SkColor Tone(const views::View* view, SkColor role) {
 }
 SkColor Hairline(const views::View* view) { return Palette(view).line; }
 DEFINE_UI_CLASS_PROPERTY_KEY(int, kReloadAngle, 0)
+// A header button whose menu is open stays lit until the menu closes.
+DEFINE_UI_CLASS_PROPERTY_KEY(bool, kMenuHeld, false)
 // The Downloads ring: -1 at rest, permille done, or 2000 + degrees while an
 // unknown size spins.
 DEFINE_UI_CLASS_PROPERTY_KEY(int, kDownloadProgress, -1)
@@ -1596,7 +1598,7 @@ class RustActionView : public views::View {
   gfx::Size CalculatePreferredSize(const views::SizeBounds&) const override{const auto r=sidebar::action_preferred_size(glyph_==ControlGlyph::kDot,!label_.empty());
     if(glyph_==ControlGlyph::kDot&&!pill_name_.empty()&&state_->action_snapshot().on)return gfx::Size(WorkspacePillWidth(pill_name_,!label_.empty()),r.height);
     return gfx::Size(r.width,r.height);}
-  sidebar::Item SceneItem(gfx::RectF rect,gfx::RectF clip){SyncEnabled();const auto s=state_->action_snapshot();auto item=GlyphSceneData(this,glyph_,icon_,s.on,label_,color_,s.enabled&&(s.visual==sidebar::RowVisual::Hovered||s.visual==sidebar::RowVisual::Pressed),s.focused,rect,clip);
+  sidebar::Item SceneItem(gfx::RectF rect,gfx::RectF clip){SyncEnabled();const auto s=state_->action_snapshot();auto item=GlyphSceneData(this,glyph_,icon_,s.on,label_,color_,s.enabled&&(s.visual==sidebar::RowVisual::Hovered||s.visual==sidebar::RowVisual::Pressed||GetProperty(kMenuHeld)),s.focused,rect,clip);
     if(glyph_==ControlGlyph::kDot&&s.on){const auto p=Palette(this);item.title=base::UTF16ToUTF8(pill_name_);item.fill=p.bg_raised;item.edge=p.line;}
     if (glyph_ == ControlGlyph::kDot) {
       if (auto* rail = views::AsViewClass<WorkspaceRail>(parent());
@@ -1626,7 +1628,7 @@ class RustActionView : public views::View {
   void AddedToWidget() override{views::View::AddedToWidget();window_.Observe(GetWidget());}
   void RemovedFromWidget() override{window_.Observe(nullptr);Cancel();views::View::RemovedFromWidget();}
   void PaintChildren(const views::PaintInfo& info) override{if(!visible_||!visible_.Run())views::View::PaintChildren(info);}
-  void OnPaint(gfx::Canvas* canvas) override{if(visible_&&visible_.Run())return;SyncEnabled();const auto v=state_->action_snapshot();const auto paint=v.visual==sidebar::RowVisual::Disabled?views::Button::STATE_DISABLED:v.visual==sidebar::RowVisual::Pressed?views::Button::STATE_PRESSED:v.visual==sidebar::RowVisual::Hovered?views::Button::STATE_HOVERED:views::Button::STATE_NORMAL;
+  void OnPaint(gfx::Canvas* canvas) override{if(visible_&&visible_.Run())return;SyncEnabled();const auto v=state_->action_snapshot();const auto paint=v.visual==sidebar::RowVisual::Disabled?views::Button::STATE_DISABLED:v.visual==sidebar::RowVisual::Pressed||GetProperty(kMenuHeld)?views::Button::STATE_PRESSED:v.visual==sidebar::RowVisual::Hovered?views::Button::STATE_HOVERED:views::Button::STATE_NORMAL;
     // Workspace dots paint the Rust recipe (own accent, active pill); vector icons stay native.
     if(glyph_==ControlGlyph::kDot||glyph_==ControlGlyph::kDownloads||glyph_==ControlGlyph::kReturnToPin||glyph_==ControlGlyph::kConfirmTabName||glyph_==ControlGlyph::kTabAudio){const auto bounds=gfx::RectF(GetLocalBounds());PaintSceneRecipe(canvas,SceneItem(bounds,bounds),Font(3),true);return;}
     PaintGlyphControl(this,glyph_,icon_,color_,v.on,label_,paint,canvas);
@@ -5885,6 +5887,106 @@ std::unique_ptr<PageDialogScene> CreatePageDialogScene(views::View* root){return
 class PreferenceChromeState final : public PreferenceChromeRenderer {public:using PreferenceChromeRenderer::PreferenceChromeRenderer;};
 
 WorkspaceShell::Callbacks::Callbacks() = default;
+// Right-click on Back or Forward (design: Historia pod przyciskiem Wstecz):
+// the pages in that direction, nearest first, then the full history.
+class NavigationHistoryMenu final : public ui::SimpleMenuModel::Delegate {
+ public:
+  static constexpr int kFullHistory = 1;
+  static constexpr int kEntryBase = 100;
+  NavigationHistoryMenu(const std::vector<NavigationHistoryEntry>& entries,
+                        base::RepeatingCallback<void(int)> go,
+                        base::RepeatingCallback<bool(std::string)> run_shortcut,
+                        std::optional<ui::Accelerator> history_key,
+                        base::OnceClosure closed)
+      : go_(std::move(go)), run_shortcut_(std::move(run_shortcut)),
+        history_key_(std::move(history_key)), closed_(std::move(closed)) {
+    for (const auto& entry : entries) {
+      const int id = kEntryBase + static_cast<int>(offsets_.size());
+      offsets_.push_back(entry.offset);
+      // A page without a title reads as its host, like the sidebar's rows.
+      auto title = entry.title;
+      if (title.empty())
+        title = base::UTF8ToUTF16(entry.url.host().empty() ? entry.url.spec() : entry.url.host());
+      model_.AddItemWithIcon(id, title, entry.favicon.IsEmpty()
+          ? MenuIcon(vector_icons::kGlobeIcon)
+          : ui::ImageModel::FromImage(entry.favicon));
+    }
+    if (run_shortcut_) {
+      model_.AddSeparator(ui::NORMAL_SEPARATOR);
+      model_.AddItemWithIcon(kFullHistory, T(u"Historia przeglądania"),
+                             MenuIcon(vector_icons::kHistoryIcon));
+    }
+  }
+  ui::SimpleMenuModel* model() { return &model_; }
+  void ExecuteCommand(int command_id, int) override {
+    if (command_id == kFullHistory) {
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(base::IgnoreResult(run_shortcut_), std::string("history")));
+      return;
+    }
+    const size_t index = static_cast<size_t>(command_id - kEntryBase);
+    if (index < offsets_.size() && go_)
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(go_, offsets_[index]));
+  }
+  void MenuClosed(ui::SimpleMenuModel*) override {
+    if (closed_) std::move(closed_).Run();
+  }
+  bool GetAcceleratorForCommandId(int command_id, ui::Accelerator* accelerator) const override {
+    if (command_id != kFullHistory || !history_key_) return false;
+    *accelerator = *history_key_;
+    return true;
+  }
+
+ private:
+  base::RepeatingCallback<void(int)> go_;
+  base::RepeatingCallback<bool(std::string)> run_shortcut_;
+  std::optional<ui::Accelerator> history_key_;
+  base::OnceClosure closed_;
+  std::vector<int> offsets_;
+  DesignMenuModel model_{this};
+};
+
+void WorkspaceShell::ShowNavigationHistory(bool forward) {
+  auto* button = nav_buttons_[forward ? 1 : 0].get();
+  if (!button || !widget_ || !callbacks_.navigation_history || !callbacks_.go_to_offset) return;
+  auto entries = callbacks_.navigation_history.Run(forward);
+  if (entries.empty()) return;
+  std::optional<ui::Accelerator> history_key;
+  for (const auto& shortcut : tools_.shortcuts)
+    if (shortcut.id == "history" && shortcut.accelerator.key_code() != ui::VKEY_UNKNOWN) {
+      history_key = shortcut.accelerator;
+      break;
+    }
+  history_menu_runner_.reset();
+  for (size_t i = 0; i < 2; ++i) {
+    nav_buttons_[i]->SetProperty(kMenuHeld, false);
+    nav_buttons_[i]->SchedulePaint();
+  }
+  // The button stays lit while its menu is open (design: pressed `‹`).
+  button->SetProperty(kMenuHeld, true);
+  button->SchedulePaint();
+  auto release = base::BindOnce([](std::unique_ptr<views::ViewTracker> tracker) {
+    if (auto* view = tracker->view()) {
+      view->SetProperty(kMenuHeld, false);
+      // The right-press never got its release, which went to the menu.
+      CancelActionInput(view);
+      view->SchedulePaint();
+    }
+  }, std::make_unique<views::ViewTracker>(button));
+  history_menu_ = std::make_unique<NavigationHistoryMenu>(
+      entries, callbacks_.go_to_offset, callbacks_.run_shortcut, std::move(history_key),
+      std::move(release));
+  history_menu_runner_ = CreateSidebarMenuRunner(history_menu_->model(), root_);
+  history_menu_runner_->RunMenuAt(widget_, nullptr, button->GetBoundsInScreen(),
+      views::MenuAnchorPosition::kTopLeft, ui::mojom::MenuSourceType::kMouse,
+      gfx::NativeView(), ZitterMenuCorners());
+}
+
+ui::SimpleMenuModel* WorkspaceShell::navigation_history_menu_for_testing() const {
+  return history_menu_ ? history_menu_->model() : nullptr;
+}
+
 WorkspaceShell::Callbacks::Callbacks(Callbacks&&) = default;
 WorkspaceShell::Callbacks& WorkspaceShell::Callbacks::operator=(Callbacks&&) = default;
 WorkspaceShell::Callbacks::~Callbacks() = default;
@@ -5954,6 +6056,8 @@ std::unique_ptr<views::View> WorkspaceShell::Build() {
         commands[i].second, GlyphButton::Glyph::kVector, commands[i].first,header_visible,base::BindRepeating(&WorkspaceShell::ScheduleMetalHeader,weak),true,{chrome_node_graph_,4,{},command_nodes[i]}));
   }
   for (auto& child : header->children()) child->SetPreferredSize(gfx::Size(kHeaderButtonSize, kHeaderButtonSize));
+  nav_buttons_[0]->set_context_menu_controller(this);
+  nav_buttons_[1]->set_context_menu_controller(this);
   auto* developer = root->AddChildView(std::make_unique<SceneActionGroup>(false, 0));
   developer->UseFrameBackground();
   developer_button_ = developer->AddAction(base::BindRepeating(&WorkspaceShell::ShowDeveloperMenu, weak), T(u"Narzędzia developerskie"), ui::ButtonStyle::kText);
@@ -6960,6 +7064,8 @@ void WorkspaceShell::Detach() {
   settings_scroll_ = nullptr;
   settings_root_ = nullptr;
   chrome_node_graph_.reset();palette_node_graph_.reset();site_rule_node_graph_.reset();
+  history_menu_runner_.reset();
+  history_menu_.reset();
   nav_buttons_.fill(nullptr);
   copy_url_button_ = nullptr; password_key_ = nullptr; permission_chip_ = nullptr; capture_chip_ = nullptr;
   workspace_buttons_.clear();
@@ -9885,6 +9991,10 @@ void WorkspaceShell::ShowFolderSaveError() {
 
 void WorkspaceShell::ShowContextMenuForViewImpl(views::View* source, const gfx::Point& point,
                                                ui::mojom::MenuSourceType source_type) {
+  if (source == nav_buttons_[0] || source == nav_buttons_[1]) {
+    ShowNavigationHistory(source == nav_buttons_[1]);
+    return;
+  }
   context_tab_.reset(); context_pin_.clear();context_tab_identity_={};
   if (source == url_pill_) {
     if (state_.url.SchemeIsHTTPOrHTTPS())
