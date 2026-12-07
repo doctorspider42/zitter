@@ -3338,6 +3338,12 @@ async function checkHostGrant() {{
                     "      + (granted ? ':granted' : ':denied')"
                     "  }));"
                     "});\n")
+            (package / "fill-confirmation.html").write_text(
+                '<!doctype html><title>Fill confirmation</title><script src="fill-confirmation.js"></script>',
+                encoding="utf-8")
+            (package / "fill-confirmation.js").write_text(
+                "chrome.windows.getCurrent().then(win => chrome.runtime.sendMessage("
+                "{probe: 'confirm-fill', windowId: win.id}));", encoding="utf-8")
             add_extension_message_fixture(package)
             with (package / "worker.js").open("a", encoding="utf-8") as worker:
                 worker.write("""
@@ -3416,6 +3422,27 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         (await chrome.tabs.query({title: 'Extension tab message target ready'})).length !== 0) {
       throw Error('Tab query returned foreign tabs, private metadata, or incorrect selection');
     }
+    const confirmation = new Promise(resolve => {
+      const confirmed = (message, sender) => {
+        if (message?.probe !== 'confirm-fill' ||
+            sender.url !== chrome.runtime.getURL('fill-confirmation.html')) return;
+        chrome.runtime.onMessage.removeListener(confirmed);
+        resolve(message.windowId);
+      };
+      chrome.runtime.onMessage.addListener(confirmed);
+    });
+    const popup = await chrome.windows.create({
+      type: 'popup', url: 'fill-confirmation.html', width: 423, height: 330,
+    });
+    if (popup.type !== 'popup' || popup.id === target.windowId ||
+        (await chrome.windows.get(popup.id)).type !== 'popup' ||
+        (await chrome.tabs.query({active: true, windowId: target.windowId}))[0]?.id !== sender.tab.id)
+      throw Error('Confirmation popup replaced the originating tab or window');
+    if (await confirmation !== popup.id) throw Error('Confirmation came from the wrong window');
+    await chrome.windows.remove(popup.id);
+    if ((await chrome.windows.getAll({windowTypes: ['popup']})).some(win => win.id === popup.id) ||
+        (await chrome.windows.get(target.windowId)).id !== target.windowId)
+      throw Error('Confirmation popup did not close independently');
     const creations = createdTabs.filter(tab => tab.id === message.tab);
     if (creations.length !== 1 || !creations[0].active || !creations[0].highlighted ||
         creations[0].index !== target.index || creations[0].windowId !== target.windowId ||

@@ -175,8 +175,10 @@ its window id. It is the current window when the profile has no Browser window,
 and the window of the profile's popups. `tabs.create`, `tabs.update` (url,
 active, muted), `tabs.move` within the space on screen and `tabs.remove` act on
 Zitter tabs through the embedder; `windows.getAll/get/getCurrent/
-getLastFocused` describe the window. `windows.remove` is refused: the window
-holds every profile's spaces.
+getLastFocused` describe the window. A single-page popup for the extension's own resource
+opens in a separate native window. The extension can close that popup with
+`windows.remove` while the originating tab stays selected. The main Workspace
+window holds every profile's spaces and rejects removal.
 
 `windows.create` for a normal window opens its pages as tabs of that window
 (Zitter keeps one window) and `windows.update` focuses, minimizes, maximizes,

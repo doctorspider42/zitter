@@ -4552,6 +4552,12 @@ WorkspaceLab::~WorkspaceLab() {
   if (!private_owner_)
     CloseAllSystemToasts();
 #endif
+  for (auto& [id, dialog] : extension_dialogs_) {
+    if (dialog.page)
+      dialog.widget->RemoveObserver(this);
+    dialog.page = nullptr;
+  }
+  extension_dialogs_.clear();
   password_csv_import_.reset();
   if (extension_shortcut_target_ && widget_ && widget_->GetFocusManager())
     widget_->GetFocusManager()->UnregisterAccelerators(extension_shortcut_target_.get());
@@ -11827,9 +11833,98 @@ bool WorkspaceLab::FocusExtensionWindow(content::BrowserContext& context) {
   return true;
 }
 
-void WorkspaceLab::OnWidgetActivationChanged(views::Widget* widget, bool active) {
-  if (widget != widget_.get())
+base::DictValue WorkspaceLab::ExtensionDialog::Metadata(int id) const {
+  const gfx::Rect bounds = widget->GetWindowBoundsInScreen();
+  return base::DictValue().Set("id", id).Set("type", "popup").Set("state", "normal")
+      .Set("focused", widget->IsActive()).Set("incognito", profile->IsOffTheRecord())
+      .Set("alwaysOnTop", false).Set("left", bounds.x()).Set("top", bounds.y())
+      .Set("width", bounds.width()).Set("height", bounds.height());
+}
+
+base::DictValue WorkspaceLab::CreateExtensionDialog(content::BrowserContext& profile,
+    const extensions::Extension& extension, const GURL& url, const base::DictValue& options) {
+  auto view = std::make_unique<ExtensionPopupWebView>(&profile);
+  auto* page = view->GetWebContents(url);
+  extensions::SetViewType(page, extensions::mojom::ViewType::kExtensionPopup);
+  auto delegate = std::make_unique<views::WidgetDelegate>();
+  delegate->SetTitle(base::UTF8ToUTF16(extension.name()));
+  delegate->SetInitiallyFocusedView(view.get());
+  delegate->SetContentsView(std::move(view));
+  const auto area = display::Screen::Get()->GetDisplayNearestWindow(
+      widget_->GetNativeWindow()).work_area();
+  auto bounds = widget_->GetWindowBoundsInScreen();
+  bounds.ClampToCenteredSize(gfx::Size(
+      std::clamp(options.FindInt("width").value_or(480), 1, std::max(1, area.width())),
+      std::clamp(options.FindInt("height").value_or(360), 1, std::max(1, area.height()))));
+  bounds.set_x(options.FindInt("left").value_or(bounds.x()));
+  bounds.set_y(options.FindInt("top").value_or(bounds.y()));
+  bounds.AdjustToFit(area);
+  views::Widget::InitParams params(views::Widget::InitParams::CLIENT_OWNS_WIDGET,
+                                   views::Widget::InitParams::TYPE_WINDOW);
+  params.bounds = bounds;
+  params.delegate = delegate.get();
+  auto widget = std::make_unique<views::Widget>();
+  widget->Init(std::move(params));
+  static int next_dialog_id = 2;  // 1 identifies the main Workspace window.
+  const int id = next_dialog_id++;
+  auto& dialog = extension_dialogs_.emplace(id, ExtensionDialog{
+      &profile, extension.id(), std::move(delegate), std::move(widget), page}).first->second;
+  dialog.widget->AddObserver(this);
+  prototype::LoadWorkspaceTab(page, url, ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
+  if (options.FindBool("focused").value_or(true))
+    dialog.widget->Show();
+  else
+    dialog.widget->ShowInactive();
+  return dialog.Metadata(id);
+}
+
+base::ListValue WorkspaceLab::ExtensionDialogs(content::BrowserContext& profile,
+    std::string_view owner, content::WebContents* sender) const {
+  base::ListValue result;
+  for (const auto& [id, dialog] : extension_dialogs_) {
+    if (dialog.profile == &profile && dialog.owner == owner && !dialog.widget->IsClosed() &&
+        (!sender || sender == dialog.page))
+      result.Append(dialog.Metadata(id));
+  }
+  return result;
+}
+
+bool WorkspaceLab::CloseExtensionDialog(content::BrowserContext& profile,
+                                       std::string_view owner, int id) {
+  const auto it = extension_dialogs_.find(id);
+  if (it == extension_dialogs_.end() || it->second.profile != &profile ||
+      it->second.owner != owner || it->second.widget->IsClosed())
+    return false;
+  it->second.widget->Close();
+  return true;
+}
+
+void WorkspaceLab::OnWidgetClosing(views::Widget* widget) {
+  for (auto& [id, dialog] : extension_dialogs_) {
+    if (dialog.widget.get() != widget)
+      continue;
+    widget->RemoveObserver(this);
+    dialog.page = nullptr;
+    DispatchWorkspaceExtensionWindowEvent(*dialog.profile, false, true, id);
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE, base::BindOnce(
+        [](base::WeakPtr<WorkspaceLab> lab, int id) {
+          if (lab)
+            lab->extension_dialogs_.erase(id);
+        }, weak_factory_.GetWeakPtr(), id));
     return;
+  }
+}
+
+void WorkspaceLab::OnWidgetActivationChanged(views::Widget* widget, bool active) {
+  if (widget != widget_.get()) {
+    for (const auto& [id, dialog] : extension_dialogs_) {
+      if (dialog.widget.get() == widget) {
+        DispatchWorkspaceExtensionWindowEvent(*dialog.profile, active, false, id);
+        break;
+      }
+    }
+    return;
+  }
   if (active && !widget->IsMinimized() && web_contents()) {
     // The window can regain focus before its native views report visibility.
     // Retire the active tab's automatic PiP before another tab hides it again.

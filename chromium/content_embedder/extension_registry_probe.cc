@@ -2173,6 +2173,12 @@ class LabWindowsGetCurrentFunction final : public ExtensionFunction {
     const auto tabs = WorkspaceExtensionTab::InProfile(browser_context());
     if (tabs.empty())
       return RespondNow(Error("No current window."));
+    if (auto* sender = GetSenderWebContents()) {
+      auto dialogs = tabs.front()->workspace().ExtensionDialogs(
+          *browser_context(), extension()->id(), sender);
+      if (!dialogs.empty())
+        return RespondNow(WithArguments(std::move(dialogs[0])));
+    }
     const bool populate = !args().empty() && args()[0].is_dict() &&
         args()[0].GetDict().FindBool("populate").value_or(false);
     return RespondNow(WithArguments(WorkspaceExtensionWindow(*browser_context(), tabs, *extension(), populate)));
@@ -2192,6 +2198,8 @@ class LabWindowsGetAllFunction final : public ExtensionFunction {
     const auto* options = args().empty() ? nullptr : args()[0].GetIfDict();
     const auto* types = options ? options->FindList("windowTypes") : nullptr;
     base::ListValue result;
+    if (!tabs.empty() && (!types || types->contains("popup")))
+      result = tabs.front()->workspace().ExtensionDialogs(*browser_context(), extension()->id());
     if (!tabs.empty() && (!types || types->contains("normal"))) {
       result.Append(WorkspaceExtensionWindow(
           *browser_context(), tabs, *extension(), options && options->FindBool("populate").value_or(false)));
@@ -3461,6 +3469,13 @@ class LabWindowsGetFunction final : public ExtensionFunction {
   ResponseAction Run() override {
     EXTENSION_FUNCTION_VALIDATE(extension() && !args().empty() && args()[0].is_int());
     const auto tabs = WorkspaceExtensionTab::InProfile(browser_context());
+    if (!tabs.empty() && !IsWorkspaceWindowId(args()[0].GetInt())) {
+      auto dialogs = tabs.front()->workspace().ExtensionDialogs(*browser_context(), extension()->id());
+      for (auto& dialog : dialogs) {
+        if (dialog.GetDict().FindInt("id") == args()[0].GetInt())
+          return RespondNow(WithArguments(std::move(dialog)));
+      }
+    }
     if (tabs.empty() || !IsWorkspaceWindowId(args()[0].GetInt()))
       return RespondNow(Error("No window with id: " + base::NumberToString(args()[0].GetInt()) + "."));
     const auto* options = args().size() > 1 ? args()[1].GetIfDict() : nullptr;
@@ -3506,7 +3521,13 @@ class LabWindowsCreateFunction final : public ExtensionFunction {
     const auto tabs = WorkspaceExtensionTab::InProfile(browser_context());
     if (tabs.empty())
       return RespondNow(Error("No Workspace window."));
-    // Popup and normal windows open as tabs in the profile's window.
+    const auto* type = options ? options->FindString("type") : nullptr;
+    if (type && *type == "popup" && urls.size() == 1 &&
+        urls.front().SchemeIs(extensions::kExtensionScheme)) {
+      return RespondNow(WithArguments(tabs.front()->workspace().CreateExtensionDialog(
+          *browser_context(), *extension(), urls.front(), *options)));
+    }
+    // Other windows open as tabs in the profile's window.
     const bool focused = !options || options->FindBool("focused").value_or(true);
     for (size_t i = 0; i < urls.size(); ++i) {
       if (!tabs.front()->workspace().CreateExtensionTab(*browser_context(), urls[i],
@@ -3551,6 +3572,11 @@ class LabWindowsRemoveFunction final : public ExtensionFunction {
  private:
   ~LabWindowsRemoveFunction() override = default;
   ResponseAction Run() override {
+    EXTENSION_FUNCTION_VALIDATE(extension() && args().size() == 1 && args()[0].is_int());
+    const auto tabs = WorkspaceExtensionTab::InProfile(browser_context());
+    if (!tabs.empty() && tabs.front()->workspace().CloseExtensionDialog(
+            *browser_context(), extension()->id(), args()[0].GetInt()))
+      return RespondNow(NoArguments());
     return RespondNow(Error(
         "Zitter keeps one window per space. Close its tabs with tabs.remove instead."));
   }
@@ -4782,7 +4808,7 @@ void GrantWorkspaceExtensionActiveTab(content::WebContents& page,
 }
 
 void DispatchWorkspaceExtensionWindowEvent(BrowserContext& context,
-                                          bool focused, bool removed) {
+                                          bool focused, bool removed, int window_id) {
   if (context.ShutdownStarted() ||
       (!user_prefs::UserPrefs::IsInitialized(&context) &&
        !CanLoadExtensionProbeResources(context))) {
@@ -4794,7 +4820,7 @@ void DispatchWorkspaceExtensionWindowEvent(BrowserContext& context,
     router->BroadcastEvent(std::make_unique<extensions::Event>(
         removed ? extensions::events::WINDOWS_ON_REMOVED
                 : extensions::events::WINDOWS_ON_FOCUS_CHANGED,
-        event, base::MakeRefCounted<extensions::EventArgs>(base::ListValue().Append(removed || focused ? kWorkspaceExtensionWindowId
+        event, base::MakeRefCounted<extensions::EventArgs>(base::ListValue().Append(removed || focused ? window_id
                                                           : extension_misc::kUnknownWindowId)),
         &context, extensions::mojom::ContextType::kPrivilegedExtension));
   }

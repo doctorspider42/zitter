@@ -266,6 +266,14 @@ class WorkspaceLab final : private WorkspaceRuntime,
   bool NavigateExtensionTabHistory(WorkspaceExtensionTab& target, bool forward);
   void RefreshExtensionActionAppearance();
   bool IsExtensionWindowFocused(content::BrowserContext& context) const;
+  base::DictValue CreateExtensionDialog(content::BrowserContext& profile,
+                                        const extensions::Extension& extension,
+                                        const GURL& url, const base::DictValue& options);
+  // Returns the caller's live dialog windows, optionally scoped to the sender.
+  base::ListValue ExtensionDialogs(content::BrowserContext& profile,
+                                   std::string_view owner,
+                                   content::WebContents* sender = nullptr) const;
+  bool CloseExtensionDialog(content::BrowserContext& profile, std::string_view owner, int id);
   // Brings the Workspace window forward when it shows `context`.
   bool FocusExtensionWindow(content::BrowserContext& context);
   // action.openPopup: shows the popup over the Workspace window for `context`.
@@ -447,6 +455,7 @@ class WorkspaceLab final : private WorkspaceRuntime,
   bool CanFullscreenPage(content::WebContents* page) const;
   bool ExitPageFullscreen();
   void SetPageFullscreen(content::WebContents* page, bool enter);
+  void OnWidgetClosing(views::Widget* widget) override;
   void OnWidgetShowStateChanged(views::Widget* widget) override;
   void OnWidgetThemeChanged(views::Widget* widget) override;
   void OnWidgetActivationChanged(views::Widget* widget, bool active) override;
@@ -1286,6 +1295,15 @@ class WorkspaceLab final : private WorkspaceRuntime,
   std::unique_ptr<prototype::DownloadPanel> downloads_;
   std::unique_ptr<prototype::PasswordsPanel> passwords_panel_;
   std::unique_ptr<WorkspaceMediaAccess> media_access_;
+  struct ExtensionDialog {
+    raw_ptr<content::BrowserContext> profile;
+    std::string owner;
+    std::unique_ptr<views::WidgetDelegate> delegate;
+    std::unique_ptr<views::Widget> widget;
+    raw_ptr<content::WebContents> page;
+    base::DictValue Metadata(int id) const;
+  };
+  std::map<int, ExtensionDialog> extension_dialogs_;
   std::unique_ptr<views::BubbleDialogDelegate> extension_popup_delegate_;
   std::unique_ptr<views::Widget> extension_popup_widget_;
   raw_ptr<views::WebView> extension_popup_view_ = nullptr;
