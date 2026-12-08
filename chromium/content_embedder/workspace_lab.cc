@@ -1237,22 +1237,22 @@ class WorkspaceWebView final : public LabWebView {
   }
 
   // Design: Pobrane jako karta — the one downloads page, moved into this tab.
-  views::View* MountDownloads() {
+  void MountDownloads() {
     auto* panel = downloads_panel_ ? downloads_panel_.Run() : nullptr;
     if (!panel || !GetWidget())
-      return nullptr;
+      return;
     CloseExtensionSidePanel();
-    auto* page = panel->ShowIn(this);
-    if (!page)
-      return nullptr;
+    if (!panel->ShowIn(this))
+      return;
     downloads_mounted_ = true;
     holder()->SetVisible(false);
+    if (HasFocus())
+      GetWidget()->ClearNativeFocus();
     set_lock_child_ax_tree_id_override(true);
     GetViewAccessibility().RemoveChildTreeID();
     GetViewAccessibility().SetIsIgnored(false);
     GetViewAccessibility().SetRole(ax::mojom::Role::kGenericContainer);
     InvalidateLayout();
-    return page;
   }
 
   void UnmountDownloads() {
@@ -1502,10 +1502,19 @@ class WorkspaceWebView final : public LabWebView {
   }
 
   void OnFocus() override {
-    if (rss_)
+    if (rss_) {
       rss_->RequestFocus();
-    else
+    } else if (downloads_mounted_) {
+      // The hidden WebContents is only a placeholder for this Views page.
+      GetWidget()->ClearNativeFocus();
+    } else {
       LabWebView::OnFocus();
+    }
+  }
+
+  void AboutToRequestFocusFromTabTraversal(bool reverse) override {
+    if (!downloads_mounted_)
+      LabWebView::AboutToRequestFocusFromTabTraversal(reverse);
   }
 
   gfx::NativeViewAccessible GetNativeViewAccessible() override {
@@ -5665,8 +5674,7 @@ void WorkspaceLab::MountSelectedDownloads() {
   const size_t index = selected_[active_index_];
   if (index >= tabs.size() || !prototype::IsDownloadsTabUrl(TabUrl(index, {})))
     return;
-  if (auto* page = static_cast<WorkspaceWebView*>(tabs[index].view.get())->MountDownloads())
-    page->RequestFocus();
+  static_cast<WorkspaceWebView*>(tabs[index].view.get())->MountDownloads();
 }
 
 void WorkspaceLab::DownloadCompleted(std::string guid, std::u16string name) {

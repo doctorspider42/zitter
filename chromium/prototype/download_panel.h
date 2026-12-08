@@ -14,6 +14,7 @@
 #include "base/timer/timer.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/menus/simple_menu_model.h"
+#include "ui/views/view_tracker.h"
 #include "url/gurl.h"
 #include "content/public/browser/download_manager.h"
 #include "components/download/public/common/download_item.h"
@@ -51,7 +52,7 @@ class DownloadPanel final : public content::DownloadManager::Observer,
   // showing the window takes it from the previous host.
   views::View* ShowIn(views::View* parent);
   void Unmount(views::View* parent);
-  views::View* page() const { return content_; }
+  views::View* page() { return content_.view(); }
   bool ui_visible_for_testing() const;
   views::Widget* widget() const { return widget_.get(); }
   bool Act(std::string guid, Action action);
@@ -191,7 +192,7 @@ class DownloadPanel final : public content::DownloadManager::Observer,
   // The window.
   std::unique_ptr<views::DialogDelegate> delegate_;
   std::unique_ptr<views::Widget> widget_;
-  raw_ptr<views::View> content_ = nullptr;  // The page in a tab, when shown there.
+  views::ViewTracker content_;  // The tab owns the page view.
   std::string hover_;  // The row under the pointer.
   std::unique_ptr<PanelScene> scene_;
   raw_ptr<PanelViewport> scroll_=nullptr;

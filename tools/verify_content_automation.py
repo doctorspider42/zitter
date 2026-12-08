@@ -83,6 +83,38 @@ def wait(predicate, timeout):
     return None
 
 
+def verify_downloads_shortcuts(sock_path, window, main_id):
+    def key(name, target=main_id, modifiers=()):
+        return expect(request(sock_path, {"cmd": "key", "window": target,
+                                          "key": name, "modifiers": list(modifiers)}), name)
+
+    def downloads_search(shortcut):
+        views = expect(request(sock_path, {"cmd": "tree", "window": main_id}),
+                       f"main window after {shortcut}")["views"]
+        return next((view["name"] for view in views
+                     if view["name"] in ("Search downloads", "Szukaj w pobranych")), None)
+
+    key("j", modifiers=("ctrl",))
+    search = wait(lambda: downloads_search("Ctrl+J"), 10)
+    if not search:
+        raise AssertionError("Ctrl+J did not open Downloads")
+    expect(request(sock_path, {"cmd": "click", "window": main_id, "name": search}),
+           "focus the Downloads search")
+    key("t", modifiers=("ctrl",))
+    palette = wait(lambda: window(PALETTE_TITLES), 10)
+    if not palette:
+        raise AssertionError("Ctrl+T did not open the new-tab palette from Downloads")
+    key("escape", target=palette["id"])
+    if not wait(lambda: not window(PALETTE_TITLES), 10):
+        raise AssertionError("Escape did not return to Downloads")
+    key("w", modifiers=("ctrl",))
+    if not wait(lambda: not downloads_search("Ctrl+W"), 10):
+        raise AssertionError("Ctrl+W did not close the Downloads tab")
+    key("j", modifiers=("ctrl",))
+    if not wait(lambda: downloads_search("Ctrl+J"), 10):
+        raise AssertionError("Downloads did not reopen after closing its tab")
+
+
 @contextmanager
 def temporary_workspace():
     directory = tempfile.TemporaryDirectory(prefix="zitter-content-probe-")
@@ -192,6 +224,9 @@ def main():
             expect(request(sock_path, {"cmd": "key", "key": "escape", "window": panel["id"]}), "key")
             if not wait(lambda: not window(PALETTE_TITLES), 10):
                 raise AssertionError("Escape did not close the command palette")
+
+            if os.name == "nt":
+                verify_downloads_shortcuts(sock_path, window, main_window["id"])
 
             # The person may move the mouse meanwhile; a cursor driven by the
             # click would sit on the clicked point.

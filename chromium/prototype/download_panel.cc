@@ -227,25 +227,38 @@ void DownloadPanel::CloseUI(){
   search_=nullptr;chips_={};type_=nullptr;footer_=nullptr;clear_=nullptr;path_=nullptr;bulk_=nullptr;bulk_size_=nullptr;bulk_delete_=nullptr;
   widget_.reset();delegate_.reset();
   hover_.clear();
-  auto* page=content_.get();content_=nullptr;
+  auto* page = content_.view();
+  content_.SetView(nullptr);
+  content_.SetIsDeletingCallback({});
   if(page&&page->parent())page->parent()->RemoveChildViewT(page);
 }
 bool DownloadPanel::ui_open() const{return (widget_&&!widget_->IsClosed())||content_;}
-views::Widget* DownloadPanel::HostWidget() const{return widget_?widget_.get():content_?content_->GetWidget():nullptr;}
-bool DownloadPanel::ui_visible_for_testing() const{return (widget_&&widget_->IsVisible())||(content_&&content_->IsDrawn());}
+views::Widget* DownloadPanel::HostWidget() const{return widget_?widget_.get():content_?content_.view()->GetWidget():nullptr;}
+bool DownloadPanel::ui_visible_for_testing() const{return (widget_&&widget_->IsVisible())||(content_&&content_.view()->IsDrawn());}
 views::View* DownloadPanel::ShowIn(views::View* parent){
   if(!manager_||!parent)return nullptr;
-  if(content_&&content_->parent()==parent){Refresh();return content_;}
+  if (auto* page = content_.view(); page && page->parent() == parent) {
+    Refresh();
+    return page;
+  }
   CloseUI();
   auto root=std::make_unique<DownloadPageRoot>();
   root->AddChildView(BuildContent(true));
-  content_=parent->AddChildView(std::move(root));
-  content_->SetBoundsRect(parent->GetLocalBounds());
+  auto* page = parent->AddChildView(std::move(root));
+  // Stop the renderer and refresh timer before the tab destroys their views.
+  content_.SetTrackEntireViewHierarchy(true);
+  content_.SetView(page);
+  content_.SetIsDeletingCallback(
+      base::BindOnce(&DownloadPanel::CloseUI, weak_factory_.GetWeakPtr()));
+  page->SetBoundsRect(parent->GetLocalBounds());
   Refresh();scene_->Schedule();
   timer_.Start(FROM_HERE, base::Seconds(1), base::BindRepeating(&DownloadPanel::Refresh, weak_factory_.GetWeakPtr()));
-  return content_;
+  return page;
 }
-void DownloadPanel::Unmount(views::View* parent){if(content_&&content_->parent()==parent)CloseUI();}
+void DownloadPanel::Unmount(views::View* parent) {
+  if (content_ && content_.view()->parent() == parent)
+    CloseUI();
+}
 views::View* DownloadPanel::MakeLabel(views::View* parent,std::u16string text){return parent->AddChildView(scene_->MakeText(std::move(text),true,false,0));}
 views::View* DownloadPanel::MakeLine(views::View* parent,uint32_t style,int tone){auto* line=parent->AddChildView(scene_->MakeText(u"",false,false,0));scene_->SetTextStyle(line,style,static_cast<PanelScene::Tone>(tone));return line;}
 void DownloadPanel::SetText(views::View* view,std::u16string text){scene_->SetText(view,std::move(text));}
