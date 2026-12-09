@@ -233,7 +233,7 @@ void DownloadPanel::CloseUI(){
   if(page&&page->parent())page->parent()->RemoveChildViewT(page);
 }
 bool DownloadPanel::ui_open() const{return (widget_&&!widget_->IsClosed())||content_;}
-views::Widget* DownloadPanel::HostWidget() const{return widget_?widget_.get():content_?content_.view()->GetWidget():nullptr;}
+views::Widget* DownloadPanel::HostWidget(){return widget_?widget_.get():content_?content_.view()->GetWidget():nullptr;}
 bool DownloadPanel::ui_visible_for_testing() const{return (widget_&&widget_->IsVisible())||(content_&&content_.view()->IsDrawn());}
 views::View* DownloadPanel::ShowIn(views::View* parent){
   if(!manager_||!parent)return nullptr;

@@ -127,7 +127,7 @@ class DownloadPanel final : public content::DownloadManager::Observer,
   void Disconnect();
   void CloseUI();
   bool ui_open() const;
-  views::Widget* HostWidget() const;
+  views::Widget* HostWidget();
   std::unique_ptr<views::View> BuildContent(bool page);
   views::View* MakeLabel(views::View* parent,std::u16string text);
   views::View* MakeLine(views::View* parent,uint32_t style,int tone);
