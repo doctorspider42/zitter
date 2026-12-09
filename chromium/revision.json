@@ -1,7 +1,7 @@
 {
   "repository": "https://chromium.googlesource.com/chromium/src.git",
-  "revision": "4deb883708d3d25100c5aac2148aafc95dae95ac",
+  "revision": "feb46ee808abee961e9321277b70b55697d3f8ad",
   "integration": "chrome/test:browser_tests",
-  "status": "Chrome 159.0.8154.34 desktop Stable source tag",
-  "verified_on": "2026-11-25"
+  "status": "Chrome 159.0.8154.59 desktop Stable source tag",
+  "verified_on": "2026-12-09"
 }
