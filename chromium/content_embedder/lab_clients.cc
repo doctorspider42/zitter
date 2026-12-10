@@ -845,11 +845,14 @@ void LabBrowserClientBase::AppendExtraCommandLineSwitches(
     // after a page-embedded request. Zitter asks per capture instead, so
     // without them sites such as Google Meet fall back to getUserMedia(),
     // which shows the Zitter prompt.
+    // Zitter has no on-device speech recognition service. Hide the Blink
+    // APIs that would request its unbound Mojo interface during detection.
     const auto disabled = command_line->GetSwitchValueASCII(switches::kDisableBlinkFeatures);
     command_line->AppendSwitchASCII(
         switches::kDisableBlinkFeatures,
         base::StrCat({disabled, disabled.empty() ? "" : ",",
-                      "UserMediaElement,GeolocationElement"}));
+                      "UserMediaElement,GeolocationElement,"
+                      "OnDeviceWebSpeechAvailable,InstallOnDeviceSpeechRecognition"}));
   }
   if (!IsWorkspaceExtensionRuntime())
     return;

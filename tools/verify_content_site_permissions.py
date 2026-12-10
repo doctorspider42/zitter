@@ -66,6 +66,11 @@ video { display: block; margin-top: 60px }</style>
 <button>Start test camera and microphone</button>
 <video muted playsinline width="160"></video>
 <script>
+  // Meet checks for local speech recognition before requesting capture.
+  for (const api of [window.SpeechRecognition, window.webkitSpeechRecognition]) {
+    if (api && ('available' in api || 'install' in api || 'processLocally' in api.prototype))
+      throw new Error('Zitter advertised unsupported on-device speech recognition');
+  }
   document.querySelector('button').addEventListener('click', async event => {
     if (!event.isTrusted) return;
     if (document.title !== 'Zitter media ready') return;
