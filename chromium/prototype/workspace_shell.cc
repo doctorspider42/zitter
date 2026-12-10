@@ -8743,6 +8743,16 @@ void WorkspaceShell::OnScrollEvent(ui::ScrollEvent* event) {
       event->time_stamp(), phase_less)) event->StopPropagation();
 }
 void WorkspaceShell::OnMouseEvent(ui::MouseEvent* input) {
+  // The inbox closes like a popover on a press elsewhere. The sidebar never
+  // takes activation, so its presses cannot close it through deactivation;
+  // the footer buttons that toggle it keep their own press.
+  if (input->type() == ui::EventType::kMousePressed && web_drawer_) {
+    auto* target = static_cast<views::View*>(input->target());
+    const bool toggle = target &&
+        ((downloads_button_ && downloads_button_->Contains(target)) ||
+         (notifications_button_ && notifications_button_->Contains(target)));
+    if (!toggle) HideWebNotifications();
+  }
   if (!input->IsMouseWheelEvent()) return;
   auto* event = input->AsMouseWheelEvent();
   // Widget synthesizes a wheel event after an unhandled ScrollEvent. Its
@@ -22266,6 +22276,16 @@ void WorkspaceShell::OnWidgetActivationChanged(views::Widget* widget, bool activ
         }, weak_factory_.GetWeakPtr()));
   }
   if (widget == settings_widget_.get()) settings_widget_->Hide();
+  // The open inbox is a popover: a click on the page, another window or app
+  // takes activation from it and closes it, so the sidebar can hide again.
+  if (widget == web_notification_widget_.get() && web_drawer_) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE,
+        base::BindOnce([](base::WeakPtr<WorkspaceShell> shell) {
+          if (shell && shell->web_drawer_ && shell->web_notification_widget_ &&
+              !shell->web_notification_widget_->IsActive())
+            shell->HideWebNotifications();
+        }, weak_factory_.GetWeakPtr()));
+  }
   // Leaving the switcher for another app or window keeps the tab you were on.
   if (widget == tab_switcher_widget_.get() && tab_switcher_active()) {
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE,

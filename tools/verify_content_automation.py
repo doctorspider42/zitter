@@ -115,6 +115,50 @@ def verify_downloads_shortcuts(sock_path, window, main_id):
         raise AssertionError("Downloads did not reopen after closing its tab")
 
 
+INBOX_TITLES = {"Powiadomienia", "Notifications"}
+INBOX_BUTTONS = ("Pobrane", "Downloads", "Powiadomienia", "Notifications")
+
+
+def verify_inbox_closes_outside(sock_path, window, sidebar_id, address):
+    """The sidebar's Downloads inbox closes like a popover, so the sidebar can hide."""
+    def open_inbox():
+        names = [view["name"] for view in expect(
+            request(sock_path, {"cmd": "tree", "window": sidebar_id}), "sidebar tree")["views"]]
+        button = next((name for name in INBOX_BUTTONS if name in names), None)
+        if not button:
+            raise AssertionError(f"no Downloads button among {names}")
+        expect(request(sock_path, {"cmd": "click", "window": sidebar_id, "name": button}),
+               "open the inbox")
+        if not wait(lambda: window(INBOX_TITLES), 10):
+            raise AssertionError(f"{button} did not open the inbox")
+
+    # A press elsewhere in the sidebar, which never takes activation.
+    open_inbox()
+    expect(request(sock_path, {"cmd": "click", "window": sidebar_id, "name": address}),
+           "click the sidebar outside the inbox")
+    if not wait(lambda: not window(INBOX_TITLES), 10):
+        raise AssertionError("a click in the sidebar did not close the inbox")
+    palette = wait(lambda: window(PALETTE_TITLES), 10)
+    if palette:
+        expect(request(sock_path, {"cmd": "key", "key": "escape", "window": palette["id"]}),
+               "close the palette")
+        wait(lambda: not window(PALETTE_TITLES), 10)
+
+    # Another window taking activation from it (the command palette).
+    open_inbox()
+    expect(request(sock_path, {"cmd": "key", "key": "t", "modifiers": ["ctrl"]}),
+           "open the palette over the inbox")
+    palette = wait(lambda: window(PALETTE_TITLES), 10)
+    if not palette:
+        raise AssertionError("Ctrl+T did not open the palette over the inbox")
+    if not wait(lambda: not window(INBOX_TITLES), 10):
+        raise AssertionError("the inbox stayed open after it lost activation")
+    expect(request(sock_path, {"cmd": "key", "key": "escape", "window": palette["id"]}),
+           "close the palette")
+    if not wait(lambda: not window(PALETTE_TITLES), 10):
+        raise AssertionError("Escape did not close the palette")
+
+
 @contextmanager
 def temporary_workspace():
     directory = tempfile.TemporaryDirectory(prefix="zitter-content-probe-")
@@ -226,6 +270,7 @@ def main():
                 raise AssertionError("Escape did not close the command palette")
 
             if os.name == "nt":
+                verify_inbox_closes_outside(sock_path, window, sidebar["id"], address)
                 verify_downloads_shortcuts(sock_path, window, main_window["id"])
 
             # The person may move the mouse meanwhile; a cursor driven by the
