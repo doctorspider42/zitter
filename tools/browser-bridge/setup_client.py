@@ -101,6 +101,16 @@ def main():
     if not args.check and args.hosts is None:
         parser.error("hosts is required for installation")
     if sys.version_info < (3, 10):
+        # Finder's PATH may resolve python3 to the old Xcode interpreter.
+        if sys.platform == "darwin" and not os.environ.get("ZITTER_PYTHON_PATH"):
+            for directory in ("/opt/homebrew/bin", "/usr/local/bin",
+                              "/Library/Frameworks/Python.framework/Versions/Current/bin"):
+                python = Path(directory) / "python3"
+                if python.is_file() and os.access(python, os.X_OK):
+                    check = run([python, "-I", "-S", "-c",
+                                 "import sys; sys.exit(sys.version_info < (3, 10))"])
+                    if check.returncode == 0:
+                        os.execv(python, [str(python), "-BEs", *sys.argv])
         return "python"
     try:
         if args.check:

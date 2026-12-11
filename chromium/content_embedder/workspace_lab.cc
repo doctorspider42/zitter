@@ -13444,9 +13444,9 @@ void WorkspaceLab::PrefetchWorkspaceFavicons() {
 }
 
 void WorkspaceLab::RefreshExtensionActionAppearance() {
-  if (shell_ && !private_owner_) shell_->RefreshAssistantPreferences();
   if (!IsWorkspaceExtensionRuntime() || !model_.active())
     return;
+  if (shell_ && !private_owner_) shell_->RefreshAssistantPreferences();
   auto& profile = *WorkspaceProfile(active_index_);
   if (private_owner_) {
     const bool has_extensions = CanLoadExtensionProbeResources(profile);

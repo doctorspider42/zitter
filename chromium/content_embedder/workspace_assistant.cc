@@ -449,7 +449,8 @@ base::DictValue WorkspaceLab::ReadAssistantSettings() const {
     }
   }
   bool connected = false;
-  if (model_.active() && !private_owner_) {
+  if (IsWorkspaceExtensionRuntime() && model_.active() && !private_owner_ &&
+      CanLoadExtensionProbeResources(*WorkspaceProfile(active_index_), kBrowserBridgeId)) {
     auto* profile = WorkspaceProfile(active_index_);
     const auto* bridge = extensions::ExtensionRegistry::Get(profile)->enabled_extensions().GetByID(kBrowserBridgeId);
     if (bridge) {
