@@ -1414,6 +1414,9 @@ class WorkspaceLab final : private WorkspaceRuntime,
   std::string dns_templates_;
   void ApplySecureDns();
   std::optional<prototype::AssistantSettings> assistant_settings_;
+  std::array<std::string, 2> bridge_registration_;
+  bool bridge_install_pending_ = false;
+  std::u16string bridge_install_message_;
   bool claude_login_pending_ = false;
   enum class CodexSetup { kIdle, kDownloading, kInstalling, kSigningIn };
   CodexSetup codex_setup_ = CodexSetup::kIdle;

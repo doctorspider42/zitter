@@ -12277,6 +12277,24 @@ void WorkspaceShell::BuildRustPreferenceRows(const sidebar::PreferenceCatalogue&
       else if(spec.kind==Kind::FoldersCollapsed){folders_collapsed_check_=control;SetActionCallback(control,base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell){if(shell)shell->SetPinnedFoldersCollapsed(ToggleOn(shell->folders_collapsed_check_));},weak));}
       else if(spec.kind==Kind::WorkspaceNames){workspace_names_check_=control;SetActionCallback(control,base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell){if(shell)shell->SetWorkspaceNames(ToggleOn(shell->workspace_names_check_));},weak));}
       else{preference_toggles_[key]=control;SetActionCallback(control,base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell,std::string key){if(!shell)return;const bool on=ToggleOn(shell->preference_toggles_.at(key));shell->WritePreference(key,on);if(const auto icon=shell->preference_tile_icons_.find(key);icon!=shell->preference_tile_icons_.end())views::AsViewClass<PreferenceTileIcon>(icon->second.get())->SetOn(on);},weak,key));}
+      if (key == "assistant_browser_bridge") {
+        auto* labels = row->children().front().get();
+        auto* actions = labels->AddChildView(std::make_unique<views::View>());
+        SetSidebarPanelLayout(actions, false, gfx::Insets::TLBR(6,0,0,0), 8);
+        for (size_t i = 0; i < bridge_install_buttons_.size(); ++i) {
+          const std::string client = i == 0 ? "codex" : "claude";
+          auto* button = PreferenceAction(actions, base::BindRepeating(
+              [](base::WeakPtr<WorkspaceShell> shell, std::string client) {
+                if (shell && shell->callbacks_.write_assistant)
+                  shell->callbacks_.write_assistant.Run(base::DictValue()
+                      .Set("command", "install_bridge").Set("provider", client));
+              }, weak, client), i == 0 ? T(u"Dodaj do Codexa") : T(u"Dodaj do Claude Code"));
+          bridge_install_buttons_[i].SetView(button);
+        }
+        auto* feedback = copy(labels, u"", kMuted, -1, gfx::Font::Weight::NORMAL, true);
+        feedback->SetVisible(false);
+        bridge_install_feedback_.SetView(feedback);
+      }
       // A longer explanation on hover (the client hints switch).
       if(!spec.tooltip.empty()){row->SetTooltipText(base::UTF8ToUTF16(std::string(spec.tooltip)));control->SetTooltipText(base::UTF8ToUTF16(std::string(spec.tooltip)));}
       if (key == "spellcheck" && callbacks_.read_spelling)
@@ -12768,7 +12786,9 @@ void WorkspaceShell::RefreshGeneralControls() {
     if (const auto icon = preference_tile_icons_.find(key); icon != preference_tile_icons_.end())
       views::AsViewClass<PreferenceTileIcon>(icon->second.get())->SetOn(it != values.end() && it->second.value != 0);
     const bool editable = it != values.end() && it->second.editable;
-    if (key == "notifications_menu_visible" && editable) {
+    if (key == "assistant_browser_bridge" && editable) {
+      control->SetTooltipText(T(u"Sterowanie z Claude i Codexa"));
+    } else if (key == "notifications_menu_visible" && editable) {
       control->SetTooltipText(T(u"Powiadomienia w panelu kart"));
     } else if (key == "middle_click_closes_tabs" && editable) {
       control->SetTooltipText(T(u"Zamykanie kart środkowym przyciskiem"));
@@ -13551,6 +13571,41 @@ void WorkspaceShell::BuildAssistantPreferences() {
   }
   if (!assistant_backends_list_ || !assistant_models_list_ || snapshot == assistant_preferences_snapshot_) return;
   assistant_preferences_snapshot_ = snapshot;
+  for (size_t i = 0; i < bridge_install_buttons_.size(); ++i) {
+    auto* button = bridge_install_buttons_[i].view();
+    if (!button) continue;
+    const auto* value = data.FindString(i == 0 ? "bridge_codex" : "bridge_claude");
+    const std::string_view status = value ? std::string_view(*value) : std::string_view();
+    const std::u16string name = i == 0 ? u"Codex" : u"Claude Code";
+    std::u16string label;
+    if (status == "installed") label = TF(u"{} · Zainstalowano", {name});
+    else if (status == "checking" || status.empty()) label = TF(u"{} · Sprawdzam…", {name});
+    else if (status == "conflict") label = TF(u"{} · Konflikt nazwy", {name});
+    else if (status == "disabled") label = TF(u"{} · Wyłączono", {name});
+    else if (status == "missing") label = TF(u"{} · Brak klienta", {name});
+    else if (status == "repair") label = TF(u"Napraw · {}", {name});
+    else if (status == "absent") label = i == 0 ? T(u"Dodaj do Codexa") : T(u"Dodaj do Claude Code");
+    else label = TF(u"{} · Spróbuj ponownie", {name});
+    SetActionText(button, std::move(label));
+    button->SetEnabled(!data.FindBool("bridge_install_pending").value_or(false) &&
+        !status.empty() && status != "checking" && status != "installed" &&
+        status != "missing" && status != "conflict" && status != "disabled");
+  }
+  if (auto* feedback = bridge_install_feedback_.view()) {
+    const auto* message = data.FindString("bridge_install_message");
+    auto text = message ? base::UTF8ToUTF16(*message) : std::u16string();
+    if (data.FindBool("bridge_enabled").value_or(false)) {
+      if (!text.empty()) text += u"\n";
+      text += data.FindBool("bridge_connected").value_or(false)
+          ? T(u"Profil połączony")
+          : T(u"Profil rozłączony. Kliknij Zitter Browser Bridge w menu rozszerzeń.");
+    }
+    if (auto* label = views::AsViewClass<views::Label>(feedback))
+      label->SetText(text);
+    else
+      SetPanelText(feedback, text);
+    feedback->SetVisible(!text.empty());
+  }
   BuildAssistantBackendCards(assistant_backends_list_, data);
   std::vector<std::string> providers;
   std::vector<std::u16string> provider_labels;
@@ -14197,6 +14252,8 @@ void WorkspaceShell::OpenPrivacySettings() {
 void WorkspaceShell::SelectPreferenceCategory(size_t category) {
   if (category >= preference_sections_.size()) return;
   if(preferences_form_){if(!preferences_form_->form->preference_select(category))return;}
+  if (category == 10 && callbacks_.write_assistant)
+    callbacks_.write_assistant.Run(base::DictValue().Set("command", "check_bridge"));
   SyncPickerIndex(preferences_category_picker_,category);
   preferences_search_->SetText(u"");
   FilterPreferences();
@@ -14534,6 +14591,8 @@ void WorkspaceShell::EnsurePreferencesTab() {
 void WorkspaceShell::OpenGeneralSettings(std::u16string_view query) {
   if (!widget_ || !widget_->IsVisible())
     return;
+  if (callbacks_.write_assistant)
+    callbacks_.write_assistant.Run(base::DictValue().Set("command", "check_bridge"));
   const bool was_visible = general_widget_ && general_widget_->IsVisible();
   CloseOverlays(true);
   if (callbacks_.open_preferences_tab && !callbacks_.open_preferences_tab.Run())

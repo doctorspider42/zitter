@@ -1625,6 +1625,8 @@ class WorkspaceShell final : public ui::EventHandler,
   raw_ptr<views::View> assistant_add_backend_ = nullptr, assistant_add_button_ = nullptr;
   raw_ptr<EditorControl> assistant_add_model_ = nullptr;
   std::vector<std::string> assistant_add_providers_;
+  std::array<views::ViewTracker, 2> bridge_install_buttons_;
+  views::ViewTracker bridge_install_feedback_;
   std::string assistant_preferences_snapshot_;
   void BuildBookmarkSync(views::View* parent, bool welcome);
   struct SyncControls {

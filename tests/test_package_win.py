@@ -20,11 +20,23 @@ class WindowsPackageTest(unittest.TestCase):
             "VkLayer_khronos_validation.dll", "msdia140.dll", "dbghelp.dll", "locales/en-XA.pak",
             "resources/test_extension/background.js", "resources/night_shift/manifest.json",
             "resources/night_shift/vendor/LICENSE",
+            "resources/browser_bridge/manifest.json", "resources/browser_bridge/background.js",
+            "resources/browser_bridge/page.js",
+            "resources/browser_bridge_client/setup_client.py",
+            "resources/browser_bridge_client/bridge.py",
+            "resources/browser_bridge_client/install.py",
+            "resources/browser_bridge_client/pyproject.toml",
         ])
         self.assertEqual(files, sorted(["zitter.exe", "zitter_assistant.exe", "base.dll", "chrome_elf.dll", "resources.pak",
                                         "locales/pl.pak", "Fonts/InstrumentSerif-Regular.ttf", "icudtl.dat",
                                         "v8_context_snapshot.bin", "resources/night_shift/manifest.json",
-                                        "resources/night_shift/vendor/LICENSE"]))
+                                        "resources/night_shift/vendor/LICENSE",
+                                        "resources/browser_bridge/manifest.json", "resources/browser_bridge/background.js",
+                                        "resources/browser_bridge/page.js",
+                                        "resources/browser_bridge_client/setup_client.py",
+                                        "resources/browser_bridge_client/bridge.py",
+                                        "resources/browser_bridge_client/install.py",
+                                        "resources/browser_bridge_client/pyproject.toml"]))
 
     def test_refuses_a_build_without_zitter(self):
         with self.assertRaises(ValueError):

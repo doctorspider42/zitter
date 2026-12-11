@@ -507,7 +507,7 @@ CONTENT_EXPORT void ZitterBeforeDocumentCommit(
 
     files = {
         path.relative_to(ROOT): path
-        for directory in ("chromium/assistant", "chromium/installer", "chromium/night_shift",
+        for directory in ("chromium/assistant", "chromium/browser_bridge", "chromium/installer", "chromium/night_shift",
                           "chromium/prototype", "chromium/renderer", "zitter")
         for path in (ROOT / directory).rglob("*")
         if path.is_file()
@@ -537,6 +537,10 @@ CONTENT_EXPORT void ZitterBeforeDocumentCommit(
         "chromium/app/windows_channel.h",
         "tests/fixtures/assistant_cli.cc",
         "tests/fixtures/content_native_message_echo.c",
+        "tools/browser-bridge/bridge.py",
+        "tools/browser-bridge/install.py",
+        "tools/browser-bridge/setup_client.py",
+        "tools/browser-bridge/pyproject.toml",
         "third_party/brave_clean_urls/clean-urls.json",
     ):
         files[Path(path)] = ROOT / path

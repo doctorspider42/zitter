@@ -3194,6 +3194,8 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
   if (!private_owner_) {
     if (const auto* settings = session.FindDict("assistant"))
       assistant_settings_ = prototype::AssistantSettings::FromValue(settings);
+    for (const auto& context : contexts_)
+      SetBundledBrowserBridgeEnabled(*context, !assistant_settings_ || assistant_settings_->browser_bridge);
     night_shift_config_ =
         prototype::NightShiftConfig::FromValue(session.FindDict("night_shift"));
     if (night_shift_config_.managed) {
@@ -4001,6 +4003,7 @@ std::unique_ptr<ProfileContext> WorkspaceLab::OpenNewProfile(
 void WorkspaceLab::PublishProfile(ContentProfileInfo profile,
                                   std::unique_ptr<ProfileContext> context) {
   ConfigureProfileForWorkspace(*context);
+  SetBundledBrowserBridgeEnabled(*context, !assistant_settings_ || assistant_settings_->browser_bridge);
   if (adblock_filter_lists_)
     context->SetAdblockFilterTexts(adblock_filter_lists_->texts(), {});
   if (night_shift_config_.managed) {
@@ -9847,6 +9850,8 @@ BrowserPreferences WorkspaceLab::ReadPreferences() const {
   if (CanConfigureAssistant()) {
     const bool enabled = assistant_settings_ && assistant_settings_->enabled;
     settings["assistant_enabled"] = {.value = enabled, .editable = CanEditWorkspace()};
+    settings["assistant_browser_bridge"] = {.value = !assistant_settings_ || assistant_settings_->browser_bridge,
+                                             .editable = CanEditWorkspace()};
     settings["assistant_tabs"] = {
         .value = assistant_settings_ && assistant_settings_->defaults.tabs,
         .editable = enabled && CanEditWorkspace()};
@@ -13439,6 +13444,7 @@ void WorkspaceLab::PrefetchWorkspaceFavicons() {
 }
 
 void WorkspaceLab::RefreshExtensionActionAppearance() {
+  if (shell_ && !private_owner_) shell_->RefreshAssistantPreferences();
   if (!IsWorkspaceExtensionRuntime() || !model_.active())
     return;
   auto& profile = *WorkspaceProfile(active_index_);
@@ -20106,6 +20112,23 @@ void WorkspaceLab::ShowExtensionsToolbarMenu() {
     return row;
   };
   bool empty = true;
+  if (!private_owner_ && CanLoadExtensionProbeResources(profile, kBrowserBridgeId)) {
+    empty = false;
+    auto* row = add_row(kExtensionsPuzzle, u"Zitter Browser Bridge", 44,
+        base::BindRepeating([](base::WeakPtr<WorkspaceLab> lab) {
+          if (!lab)
+            return;
+          lab->CloseExtensionsToolbarMenu();
+          auto& context = *lab->WorkspaceProfile(lab->active_index_);
+          DispatchWorkspaceExtensionActionClicked(context, kBrowserBridgeId, lab->web_contents());
+        }, weak));
+    const auto* bridge = extensions::ExtensionRegistry::Get(&profile)
+                             ->enabled_extensions().GetByID(kBrowserBridgeId);
+    if (auto* action = extensions::ExtensionActionManager::Get(&profile)->GetExtensionAction(*bridge)) {
+      const auto badge = action->GetExplicitlySetBadgeText(extensions::ExtensionAction::kDefaultTabId);
+      row->SetText(u"Zitter Browser Bridge", base::UTF8ToUTF16(badge), badge == "!", 16);
+    }
+  }
   if (private_owner_) {
     for (const auto& extension : GetConfiguredExtensions(profile)) {
       if (!CanLoadExtensionProbeResources(profile, extension->id()))

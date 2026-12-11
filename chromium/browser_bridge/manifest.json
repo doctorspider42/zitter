@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "Zitter Browser Bridge",
+  "version": "1.2",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAq9S2GiojNcy5CLwcbStClDBokM5WE2It6cEotgSHNZmA1UIUVe0OqNyJovZm8SCRXdHoM0ssRoK04AJDP2VQIu0AmEqneew0EBOrV/ZHLQVLdtiOriXPCqiScwcDi+I/LwK/XLKnD98BcZhGbZ6fh5meTq2IA2h/o4xoZur0BKYy+C0sAPrH71GmW7iOaP0faWivTyJX08x/SrXtNpCUgFGRqAmf1nGNWjfeKxW21otr176F3jtcFt/q5qqL+DaoFoz624ySjS5SmorJWxUTv1RsSo0rbJ0IB2fXibom9s/M8u7q35fdgapOu080pVaY1dALzlZ298/xM/F5TXa7uwIDAQAB",
+  "permissions": [
+    "storage",
+    "tabs",
+    "scripting",
+    "nativeMessaging",
+    "activeTab"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Zitter Browser Bridge"
+  },
+  "incognito": "not_allowed"
+}

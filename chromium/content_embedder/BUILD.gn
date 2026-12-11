@@ -32,6 +32,26 @@ buildflag_header("bookmark_sync_buildflags") {
   flags = [ "ZITTER_DROPBOX_APP_KEY=\"$zitter_dropbox_app_key\"" ]
 }
 
+bridge_dir = "//zitter/chromium/browser_bridge"
+bridge_page = "$target_gen_dir/browser_bridge/page.js"
+action("browser_bridge_page") {
+  script = "$bridge_dir/bundle_page.py"
+  inputs = [ "//zitter/chromium/assistant/page.js" ]
+  outputs = [ bridge_page ]
+  args = rebase_path(inputs + outputs, root_build_dir)
+}
+bridge_client_files = [
+  "//zitter/tools/browser-bridge/bridge.py",
+  "//zitter/tools/browser-bridge/install.py",
+  "//zitter/tools/browser-bridge/pyproject.toml",
+  "//zitter/tools/browser-bridge/setup_client.py",
+]
+bridge_files = [
+  "$bridge_dir/manifest.json",
+  "$bridge_dir/background.js",
+  bridge_page,
+]
+
 night_shift_files = [
   "//zitter/chromium/night_shift/manifest.json",
   "//zitter/chromium/night_shift/moon.png",
@@ -480,6 +500,17 @@ if (is_mac) {
     "//sandbox/mac:seatbelt",
   ]
 
+  bundle_data("browser_bridge_client_resources") {
+    sources = bridge_client_files
+    outputs = [ "{{bundle_resources_dir}}/browser_bridge_client/{{source_file_part}}" ]
+  }
+
+  bundle_data("browser_bridge_resources") {
+    sources = bridge_files
+    outputs = [ "{{bundle_resources_dir}}/browser_bridge/{{source_file_part}}" ]
+    deps = [ ":browser_bridge_page" ]
+  }
+
   bundle_data("night_shift_resources") {
     sources = night_shift_files
     outputs = [ "{{bundle_resources_dir}}/night_shift/{{source_file_part}}" ]
@@ -649,6 +680,8 @@ if (is_mac) {
       ":framework_helpers",
       ":framework_libraries",
       ":framework_resources",
+      ":browser_bridge_resources",
+      ":browser_bridge_client_resources",
       ":night_shift_resources",
       ":night_shift_vendor_resources",
     ]
@@ -687,6 +720,17 @@ if (is_mac) {
     defines = [ "SHELL_PRODUCT_NAME=\"$product\"" ]
   }
 } else {
+  copy("browser_bridge_client_resources") {
+    sources = bridge_client_files
+    outputs = [ "$root_out_dir/resources/browser_bridge_client/{{source_file_part}}" ]
+  }
+
+  copy("browser_bridge_resources") {
+    sources = bridge_files
+    outputs = [ "$root_out_dir/resources/browser_bridge/{{source_file_part}}" ]
+    deps = [ ":browser_bridge_page" ]
+  }
+
   copy("night_shift_resources") {
     sources = night_shift_files
     outputs = [ "$root_out_dir/resources/night_shift/{{source_file_part}}" ]
@@ -785,6 +829,8 @@ if (is_mac) {
            ]
     data_deps = [
       ":design_fonts_win",
+      ":browser_bridge_resources",
+      ":browser_bridge_client_resources",
       ":night_shift_resources",
       ":night_shift_vendor_resources",
       ":resources",

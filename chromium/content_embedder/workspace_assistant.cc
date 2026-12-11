@@ -9,6 +9,9 @@
 #include <cstdio>
 #include <tuple>
 
+#if BUILDFLAG(IS_MAC)
+#include "base/apple/bundle_locations.h"
+#endif
 #include "base/auto_reset.h"
 #include "base/base64.h"
 #include "base/environment.h"
@@ -62,6 +65,9 @@
 #include "content/common/content_export.h"
 #include "content/public/common/referrer.h"
 #include "extension_registry_probe.h"
+#include "extensions/browser/extension_action.h"
+#include "extensions/browser/extension_action_manager.h"
+#include "extensions/browser/extension_registry.h"
 #include "extensions/browser/api/storage/storage_area_namespace.h"
 #include "extensions/browser/api/storage/storage_frontend.h"
 #include "extensions/browser/extension_api_frame_id_map.h"
@@ -109,6 +115,45 @@ constexpr size_t kClaude = 2;
 constexpr size_t kOllama = 3;
 constexpr std::array<size_t, 4> kProviderDisplayOrder = {kOllama, kOpenAI, kCodex, kClaude};
 constexpr std::string_view kOllamaProvider = "ollama";
+
+std::string RunBridgeClientSetup(std::string client, std::string preferred,
+                                base::FilePath hosts_dir, bool check_only) {
+  const auto cli = client == "codex" ? assistant::NativeCommand("ZITTER_CODEX_PATH", "codex", preferred)
+                                      : assistant::NativeCommand("ZITTER_CLAUDE_PATH", "claude", preferred);
+  if (cli.empty())
+    return "missing";
+  base::FilePath resources;
+#if BUILDFLAG(IS_MAC)
+  resources = base::apple::FrameworkBundlePath().AppendASCII("Resources");
+#else
+  if (!base::PathService::Get(base::DIR_EXE, &resources))
+    return "resources";
+  resources = resources.AppendASCII("resources");
+#endif
+  auto python = assistant::NativeCommand("ZITTER_PYTHON_PATH", "python3");
+  if (python.empty())
+    python = assistant::NativeCommand("ZITTER_PYTHON_PATH", "python");
+  if (python.empty())
+    return "python";
+  base::CommandLine setup(python);
+  setup.AppendArg("-BEs");
+  setup.AppendArgPath(resources.AppendASCII("browser_bridge_client").AppendASCII("setup_client.py"));
+  setup.AppendArg(client);
+  setup.AppendArgPath(cli);
+  setup.AppendArgPath(hosts_dir);
+  if (check_only) setup.AppendArg("--check");
+  int code = -1;
+  std::string output;
+#if BUILDFLAG(IS_WIN)
+  base::LaunchOptions options;
+  options.start_hidden = true;
+  const bool ran = base::GetAppOutputWithExitCodeAndTimeout(setup.GetCommandLineString(),
+      false, &output, &code, base::Minutes(8), options);
+#else
+  const bool ran = base::GetAppOutputWithExitCode(setup, &output, &code);
+#endif
+  return ran && code == 0 ? std::string(base::TrimWhitespaceASCII(output, base::TRIM_ALL)) : "client";
+}
 
 bool ValidAssistantModel(std::string_view id) {
   auto word = [](char c) { return base::IsAsciiAlphaNumeric(c) || c == '_'; };
@@ -301,6 +346,21 @@ void WorkspaceLab::StoreAssistantSettings(prototype::AssistantSettings settings)
 bool WorkspaceLab::WriteAssistantPreference(std::string_view key, bool value) {
   if (!CanConfigureAssistant() || !CanEditWorkspace())
     return false;
+  if (key == "assistant_browser_bridge") {
+    auto settings = assistant_settings_.value_or(prototype::AssistantSettings());
+    if (!assistant_settings_) {
+      settings.enabled = false;
+      settings.defaults.web = false;
+      settings.default_model.clear();
+    }
+    settings.browser_bridge = value;
+    for (const auto& context : contexts_)
+      SetBundledBrowserBridgeEnabled(*context, value);
+    CloseExtensionsToolbarMenu();
+    assistant_settings_ = std::move(settings);
+    PersistWorkspaceChanges();
+    return true;
+  }
   if (key == "assistant_enabled") {
     auto settings = assistant_settings_.value_or(prototype::AssistantSettings());
     if (!assistant_settings_) {
@@ -388,7 +448,22 @@ base::DictValue WorkspaceLab::ReadAssistantSettings() const {
           .Set("label", base::UTF16ToUTF8(prototype::AssistantProviderLabel(model.provider))));
     }
   }
+  bool connected = false;
+  if (model_.active() && !private_owner_) {
+    auto* profile = WorkspaceProfile(active_index_);
+    const auto* bridge = extensions::ExtensionRegistry::Get(profile)->enabled_extensions().GetByID(kBrowserBridgeId);
+    if (bridge) {
+      auto* action = extensions::ExtensionActionManager::Get(profile)->GetExtensionAction(*bridge);
+      connected = action && action->GetExplicitlySetBadgeText(extensions::ExtensionAction::kDefaultTabId) == "ON";
+    }
+  }
   return base::DictValue().Set("enabled", enabled)
+      .Set("bridge_connected", connected)
+      .Set("bridge_enabled", !assistant_settings_ || assistant_settings_->browser_bridge)
+      .Set("bridge_codex", bridge_registration_[0])
+      .Set("bridge_claude", bridge_registration_[1])
+      .Set("bridge_install_pending", bridge_install_pending_)
+      .Set("bridge_install_message", base::UTF16ToUTF8(bridge_install_message_))
       .Set("claude_login_supported", BUILDFLAG(IS_MAC))
       .Set("claude_login_pending", claude_login_pending_)
       .Set("codex_available", assistant_provider_available_[kCodex])
@@ -410,6 +485,67 @@ base::DictValue WorkspaceLab::ReadAssistantSettings() const {
 }
 
 void WorkspaceLab::WriteAssistantSettings(base::DictValue command) {
+  const auto* requested = command.FindString("command");
+  if (requested && *requested == "check_bridge") {
+    if (!CanConfigureAssistant() || !CanEditWorkspace() || bridge_install_pending_) return;
+    bridge_install_message_.clear();
+    for (size_t i = 0; i < bridge_registration_.size(); ++i) {
+      if (bridge_registration_[i] == "checking") continue;
+      bridge_registration_[i] = "checking";
+      const auto preferred = !assistant_settings_ ? std::string() :
+          (i == 0 ? assistant_settings_->codex_path : assistant_settings_->claude_path);
+      base::ThreadPool::PostTaskAndReplyWithResult(FROM_HERE,
+          {base::MayBlock(), base::WithBaseSyncPrimitives(), base::TaskPriority::USER_VISIBLE},
+          base::BindOnce(&RunBridgeClientSetup, i == 0 ? "codex" : "claude",
+                         preferred, base::FilePath(), true),
+          base::BindOnce([](base::WeakPtr<WorkspaceLab> lab, size_t index, std::string status) {
+            if (!lab) return;
+            lab->bridge_registration_[index] = std::move(status);
+            lab->shell_->RefreshAssistantPreferences();
+          }, weak_factory_.GetWeakPtr(), i));
+    }
+    shell_->RefreshAssistantPreferences();
+    return;
+  }
+  if (requested && *requested == "install_bridge") {
+    const auto* client = command.FindString("provider");
+    if (!CanConfigureAssistant() || !CanEditWorkspace() || bridge_install_pending_ ||
+        !client || (*client != "codex" && *client != "claude"))
+      return;
+    const size_t index = *client == "codex" ? 0 : 1;
+    if (bridge_registration_[index] == "checking") return;
+    bridge_install_pending_ = true;
+    const std::u16string name = *client == "codex" ? u"Codex" : u"Claude Code";
+    bridge_install_message_ = prototype::TF(u"Konfiguruję {}…", {name});
+    shell_->RefreshAssistantPreferences();
+    const auto preferred = !assistant_settings_ ? std::string() :
+        (*client == "codex" ? assistant_settings_->codex_path : assistant_settings_->claude_path);
+    auto hosts = WorkspaceProfile(active_index_)->GetPath().DirName().AppendASCII("NativeMessagingHosts");
+    base::ThreadPool::PostTaskAndReplyWithResult(FROM_HERE,
+        {base::MayBlock(), base::WithBaseSyncPrimitives(), base::TaskPriority::USER_VISIBLE},
+        base::BindOnce(&RunBridgeClientSetup, *client, preferred, std::move(hosts), false),
+        base::BindOnce([](base::WeakPtr<WorkspaceLab> lab, size_t index, std::u16string name, std::string result) {
+          if (!lab)
+            return;
+          lab->bridge_install_pending_ = false;
+          lab->bridge_registration_[index] = result;
+          auto& message = lab->bridge_install_message_;
+          if (result == "installed")
+            message = prototype::TF(u"Gotowe. Otwórz nowy czat w {}.", {name});
+          else if (result == "missing")
+            message = prototype::TF(u"Zainstaluj {} i spróbuj ponownie.", {name});
+          else if (result == "python" || result == "runtime")
+            message = prototype::T(u"Do instalacji potrzebny jest Python 3.10 lub nowszy z obsługą venv.");
+          else if (result == "dependencies")
+            message = prototype::T(u"Nie udało się pobrać pakietu MCP. Sprawdź połączenie i spróbuj ponownie.");
+          else if (result == "conflict")
+            message = prototype::TF(u"{} ma już inne połączenie o nazwie zitter-browser.", {name});
+          else
+            message = prototype::TF(u"Nie udało się skonfigurować {}. Spróbuj ponownie.", {name});
+          lab->shell_->RefreshAssistantPreferences();
+        }, weak_factory_.GetWeakPtr(), index, name));
+    return;
+  }
   if (!CanConfigureAssistant() || !CanEditWorkspace() ||
       !assistant_settings_ || !assistant_settings_->enabled) {
     return;

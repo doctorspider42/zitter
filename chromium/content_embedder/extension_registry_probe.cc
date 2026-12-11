@@ -970,8 +970,11 @@ class LabMessagingDelegate final : public extensions::MessagingDelegate {
     }
     const auto* extension = extensions::ExtensionRegistry::Get(context)
                                 ->enabled_extensions().GetByID(id);
-    if (!extension || !extension->permissions_data()->HasAPIPermission(
-                          extensions::mojom::APIPermissionID::kNativeMessaging)) {
+    if (!extension || (host == "zitter.browser_bridge" &&
+                       (id != kBrowserBridgeId || extension->location() !=
+                           extensions::mojom::ManifestLocation::kComponent)) ||
+        !extension->permissions_data()->HasAPIPermission(
+            extensions::mojom::APIPermissionID::kNativeMessaging)) {
       *error = extensions::NativeMessageHost::kForbiddenError;
       return nullptr;
     }
@@ -3922,6 +3925,8 @@ class LabExtensionsBrowserClient final
 
   bool RegisterInstalled(BrowserContext& context,
                          scoped_refptr<const extensions::Extension> extension);
+  bool ConfigureBrowserBridge(const base::FilePath& directory);
+  void SetBrowserBridgeEnabled(BrowserContext& context, bool enabled);
   bool ConfigureNightShift(const base::FilePath& directory);
   void Register(BrowserContext& context, BrowserContext* private_source);
   void Unregister(BrowserContext& context);
@@ -3940,7 +3945,7 @@ class LabExtensionsBrowserClient final
   bool HasFixturePreferences(BrowserContext& context) {
     auto* original = GetOriginalContext(&context);
     return original && fixture_prefs_.contains(original) &&
-           (fixture(context) || night_shift_.contains(&context));
+           (fixture(context) || night_shift_.contains(&context) || bridges_.contains(&context));
   }
   bool HasIsolatedStorage(const extensions::ExtensionId& id,
                           BrowserContext* context) override;
@@ -4128,6 +4133,9 @@ class LabExtensionsBrowserClient final
   LabKioskDelegate kiosk_delegate_;
   extensions::SafeBrowsingDelegate safe_browsing_delegate_;
   std::multimap<base::FilePath, ExtensionProbeFixture> fixtures_;
+  base::FilePath bridge_directory_;
+  std::optional<base::DictValue> bridge_manifest_;
+  std::map<BrowserContext*, ExtensionProbeFixture> bridges_;
   base::FilePath night_shift_directory_;
   std::optional<base::DictValue> night_shift_manifest_;
   std::map<BrowserContext*, ExtensionProbeFixture> night_shift_;
@@ -4167,21 +4175,62 @@ bool LabExtensionsBrowserClient::RegisterInstalled(
   return true;
 }
 
-bool LabExtensionsBrowserClient::ConfigureNightShift(
-    const base::FilePath& directory) {
+static std::optional<base::DictValue> ReadComponentManifest(
+    const base::FilePath& directory, std::string_view expected_id) {
   std::string manifest;
   if (!base::ReadFileToStringWithMaxSize(directory.AppendASCII("manifest.json"),
                                         &manifest, 64 * 1024)) {
-    return false;
+    return std::nullopt;
   }
   auto parsed = base::JSONReader::ReadDict(manifest, base::JSON_PARSE_RFC);
   if (!parsed)
-    return false;
+    return std::nullopt;
   std::u16string error;
   auto extension = extensions::Extension::Create(
       directory, extensions::mojom::ManifestLocation::kComponent, *parsed,
       extensions::Extension::REQUIRE_KEY, &error);
-  if (!extension || extension->id() != kNightShiftId)
+  if (!extension || extension->id() != expected_id)
+    return std::nullopt;
+  return parsed;
+}
+
+bool LabExtensionsBrowserClient::ConfigureBrowserBridge(const base::FilePath& directory) {
+  bridge_directory_ = directory;
+  bridge_manifest_ = ReadComponentManifest(directory, kBrowserBridgeId);
+  return bridge_manifest_.has_value();
+}
+
+void LabExtensionsBrowserClient::SetBrowserBridgeEnabled(BrowserContext& context, bool enabled) {
+  if (!bridge_manifest_ || context.IsOffTheRecord() || !contexts_.contains(&context))
+    return;
+  auto it = bridges_.find(&context);
+  if (!enabled) {
+    if (it != bridges_.end() && DisableFixture(context, kBrowserBridgeId)) {
+      extensions::ExtensionRegistry::Get(&context)->RemoveDisabled(kBrowserBridgeId);
+      bridges_.erase(it);
+    }
+    return;
+  }
+  if (it != bridges_.end())
+    return;
+  std::u16string error;
+  auto extension = extensions::Extension::Create(
+      bridge_directory_, extensions::mojom::ManifestLocation::kComponent,
+      *bridge_manifest_, extensions::Extension::REQUIRE_KEY, &error);
+  CHECK(extension);
+  if (!extensions::ExtensionRegistry::Get(&context)->AddEnabled(extension))
+    return;
+  bridges_.emplace(&context, ExtensionProbeFixture{extension, false, false});
+  ActivateFixture(context, *extension);
+  // Wake the worker so it can restore this profile's opt-in after startup.
+  extensions::ServiceWorkerTaskQueue::Get(&context)->AddPendingTask(
+      extensions::LazyContextId::ForExtension(&context, extension.get()),
+      base::BindOnce([](std::unique_ptr<extensions::LazyContextTaskQueue::ContextInfo>) {}));
+}
+
+bool LabExtensionsBrowserClient::ConfigureNightShift(const base::FilePath& directory) {
+  auto parsed = ReadComponentManifest(directory, kNightShiftId);
+  if (!parsed)
     return false;
   night_shift_directory_ = directory;
   night_shift_manifest_ = std::move(parsed);
@@ -4424,6 +4473,7 @@ void LabExtensionsBrowserClient::Unregister(BrowserContext& context) {
       &context);
   private_contexts_.erase(&context);
   CHECK_EQ(contexts_.erase(&context), 1u);
+  bridges_.erase(&context);
   night_shift_.erase(&context);
   auto stored = fixture_prefs_.extract(&context);
   if (!stored.empty() && stored.mapped().had_installation &&
@@ -4478,6 +4528,10 @@ const ExtensionProbeFixture* LabExtensionsBrowserClient::fixture(
   auto* original = GetOriginalContext(&context);
   if (!original)
     return nullptr;
+  if (id == kBrowserBridgeId) {
+    auto entry = bridges_.find(&context);
+    return entry == bridges_.end() ? nullptr : &entry->second;
+  }
   if (id == kNightShiftId) {
     auto entry = night_shift_.find(&context);
     if (entry != night_shift_.end())
@@ -5081,6 +5135,16 @@ void AttachExtensionWebContents(content::WebContents& contents) {
     client->CreateExtensionWebContentsObserver(&contents);
 }
 
+bool ConfigureBundledBrowserBridge(const base::FilePath& directory) {
+  auto* client = GetClient();
+  return client && client->ConfigureBrowserBridge(directory);
+}
+
+void SetBundledBrowserBridgeEnabled(BrowserContext& context, bool enabled) {
+  if (auto* client = GetClient())
+    client->SetBrowserBridgeEnabled(context, enabled);
+}
+
 bool ConfigureBundledNightShift(const base::FilePath& directory) {
   auto* client = GetClient();
   return client && client->ConfigureNightShift(directory);
@@ -5415,7 +5479,7 @@ bool CanLoadExtensionProbeResources(BrowserContext& context,
     return false;
   if (!id.empty())
     return client->EnabledFixture(context, id);
-  if (client->EnabledFixture(context, kNightShiftId))
+  if (client->EnabledFixture(context, kNightShiftId) || client->EnabledFixture(context, kBrowserBridgeId))
     return true;
   return std::ranges::any_of(client->ConfiguredExtensions(context),
                              [&](const auto& extension) {

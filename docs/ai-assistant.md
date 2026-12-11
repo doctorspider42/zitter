@@ -30,6 +30,21 @@ mode; they never send it or grant browser access.
 
 **Settings → AI Assistant** owns everything except the model choice:
 
+- **Browser control from Claude and Codex.** Zitter includes the Browser Bridge
+  for regular profiles. Choose **Add to Codex** or **Add to Claude Code** here
+  to register the local MCP server. Opening these settings checks each client
+  separately. **Installed** means its registration points to the local adapter
+  and the executable exists. Setup uses the installed client and Python
+  3.10+ and downloads the adapter dependencies on first use. Open a new client
+  chat, then click **Zitter
+  Browser Bridge** in the extensions menu of the profile you want to share.
+  The card shows the current profile's connection separately from each client's
+  installation. After the first connection, MCP can start the saved Zitter
+  workspace and reconnect to the shared profile. Click the extension again
+  to stop sharing that profile.
+  Turning this setting off disconnects active clients and removes the bridge
+  from the menu across profiles. Turning it back on makes it available again.
+  See the [MCP client setup](../tools/browser-bridge/README.md).
 - **Turn on the assistant.** When it is off, the panel does not open at the window
   edge, Command Center shows only “AI Assistant is turned off” (which opens this
   page), no assistant process starts and background pages close. The other values

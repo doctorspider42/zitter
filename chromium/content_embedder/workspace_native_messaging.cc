@@ -21,6 +21,8 @@
 #include <vector>
 
 #include "base/command_line.h"
+#include "base/base_paths.h"
+#include "base/path_service.h"
 #include "base/files/file.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_file.h"
@@ -199,6 +201,18 @@ std::unique_ptr<LaunchState> LaunchHost(const base::FilePath& user_directory,
 
   base::CommandLine command(executable);
   command.AppendArg(origin.spec());
+  if (name == "zitter.browser_bridge" && !user_directory.empty()) {
+    base::FilePath browser;
+    if (base::PathService::Get(base::FILE_EXE, &browser)) {
+      command.AppendSwitchPath("bridge-app", browser);
+      command.AppendSwitchPath("bridge-root", user_directory.DirName());
+      const auto* current = base::CommandLine::ForCurrentProcess();
+      if (current->HasSwitch("zitter-content-workspace-root"))
+        command.AppendSwitch("bridge-explicit-root");
+      if (current->HasSwitch("zitter-content-open-prepared-workspace"))
+        command.AppendSwitch("bridge-prepared");
+    }
+  }
   base::LaunchOptions options;
   options.current_directory = executable.DirName();
 #if BUILDFLAG(IS_WIN)

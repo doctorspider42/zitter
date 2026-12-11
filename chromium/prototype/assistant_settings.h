@@ -42,6 +42,7 @@ struct AssistantSettings {
   AssistantSettings& operator=(const AssistantSettings&);
   ~AssistantSettings();
   bool enabled = true;
+  bool browser_bridge = true;
   // No provider is chosen until the person picks one.
   std::array<bool, 4> backends{false, false, false, false};
   std::array<bool, 4> available{};

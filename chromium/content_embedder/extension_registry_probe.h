@@ -66,6 +66,10 @@ struct ExtensionProbeFixture {
   bool legacy_disabled;
 };
 
+inline constexpr char kBrowserBridgeId[] = "onkfckkbkojlcpkojnhoambkdljomild";
+bool ConfigureBundledBrowserBridge(const base::FilePath& directory);
+void SetBundledBrowserBridgeEnabled(content::BrowserContext& context, bool enabled);
+
 inline constexpr char kNightShiftId[] = "kdpnmnbnedpcomicojommdikkdepclio";
 const extensions::Extension* GetBundledNightShiftExtension(
     content::BrowserContext& context);

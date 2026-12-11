@@ -254,6 +254,14 @@ class WindowsLabMainParts final : public content::BrowserMainParts,
       if (!ConfigureWorkspaceExtensionProbe(workspace_extension_profiles_)) {
         return 1;
       }
+      if (g_ordinary_launch || command.HasSwitch(kUiAutomation) ||
+          command.HasSwitch(kRestoreWorkspaceExtensions)) {
+        base::ScopedAllowBlockingForTesting allow_component_io;
+        base::FilePath exe_dir;
+        if (!base::PathService::Get(base::DIR_EXE, &exe_dir) ||
+            !ConfigureBundledBrowserBridge(exe_dir.AppendASCII("resources").AppendASCII("browser_bridge")))
+          LOG(ERROR) << "Could not configure bundled browser bridge";
+      }
       if (g_ordinary_launch) {
         base::ScopedAllowBlockingForTesting allow_startup_io;
         // Bundled Night Shift, as macOS configures it from its Resources.

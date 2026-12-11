@@ -1475,6 +1475,14 @@ class LabMainParts final : public content::BrowserMainParts,
         LOG(ERROR) << "Could not configure bundled Night Shift";
       }
     }
+    if (ordinary_prepared_startup_ || base::CommandLine::ForCurrentProcess()->HasSwitch(kUiAutomation) ||
+        (workspace_lab_ && !workspace_probe_url_.is_valid() &&
+         base::CommandLine::ForCurrentProcess()->HasSwitch(kRestoreWorkspaceExtensions))) {
+      base::ScopedAllowBlockingForTesting allow_component_io;
+      if (!ConfigureBundledBrowserBridge(base::apple::FrameworkBundlePath()
+                .AppendASCII("Resources").AppendASCII("browser_bridge")))
+        LOG(ERROR) << "Could not configure bundled browser bridge";
+    }
     if (ordinary_prepared_startup_ && !install_file_keychain_fixture_) {
       workspace_encryption_ready_ = true;
       StartWorkspaceWhenReady();

@@ -42,7 +42,11 @@ def select_runtime_files(manifest):
     for line in manifest.splitlines():
         name = line.strip().removeprefix("./")
         if not (ROOT_ENTRY.fullmatch(name) or LOCALE_ENTRY.fullmatch(name)
-                or NIGHT_SHIFT_ENTRY.fullmatch(name)):
+                or NIGHT_SHIFT_ENTRY.fullmatch(name)
+                or name in {"resources/browser_bridge_client/bridge.py", "resources/browser_bridge_client/install.py",
+                            "resources/browser_bridge_client/setup_client.py", "resources/browser_bridge_client/pyproject.toml",
+                            "resources/browser_bridge/manifest.json", "resources/browser_bridge/background.js",
+                            "resources/browser_bridge/page.js"}):
             continue
         if RESERVED_DEVICE.fullmatch(PurePosixPath(name).name.partition(".")[0]):
             raise ValueError(f"Reserved Windows runtime path: {name}")

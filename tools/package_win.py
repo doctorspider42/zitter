@@ -50,7 +50,7 @@ def select_files(runtime_deps):
         path = entry.strip().removeprefix("./")
         if not path or EXCLUDED.search(path) or path in DEBUG_ONLY:
             continue
-        if path.startswith("resources/") and not path.startswith("resources/night_shift/"):
+        if path.startswith("resources/") and not path.startswith(("resources/night_shift/", "resources/browser_bridge/", "resources/browser_bridge_client/")):
             continue
         if path.startswith("locales/") and not path.endswith(".pak"):
             continue
