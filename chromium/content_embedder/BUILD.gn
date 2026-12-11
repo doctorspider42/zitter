@@ -508,7 +508,7 @@ if (is_mac) {
   bundle_data("browser_bridge_resources") {
     sources = bridge_files
     outputs = [ "{{bundle_resources_dir}}/browser_bridge/{{source_file_part}}" ]
-    deps = [ ":browser_bridge_page" ]
+    public_deps = [ ":browser_bridge_page" ]
   }
 
   bundle_data("night_shift_resources") {
