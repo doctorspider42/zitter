@@ -11,6 +11,8 @@
 
 #if BUILDFLAG(IS_MAC)
 #include "base/apple/bundle_locations.h"
+#elif BUILDFLAG(IS_WIN)
+#include "base/win/registry.h"
 #endif
 #include "base/auto_reset.h"
 #include "base/base64.h"
@@ -116,6 +118,58 @@ constexpr size_t kOllama = 3;
 constexpr std::array<size_t, 4> kProviderDisplayOrder = {kOllama, kOpenAI, kCodex, kClaude};
 constexpr std::string_view kOllamaProvider = "ollama";
 
+base::FilePath BridgePython() {
+#if BUILDFLAG(IS_WIN)
+  auto env = base::Environment::Create();
+  if (auto override_path = env->GetVar("ZITTER_PYTHON_PATH"); override_path && !override_path->empty())
+    return assistant::NativeCommand("ZITTER_PYTHON_PATH", "python");
+
+  std::vector<base::FilePath> candidates;
+  base::FilePath state;
+  if (auto directory = env->GetVar("ZITTER_BROWSER_BRIDGE_DIR"); directory && !directory->empty())
+    state = base::FilePath::FromUTF8Unsafe(*directory);
+  else if (base::PathService::Get(base::DIR_LOCAL_APP_DATA, &state))
+    state = state.AppendASCII("ZitterBrowserBridge");
+  if (state.IsAbsolute())
+    candidates.push_back(state.AppendASCII("venv").AppendASCII("Scripts").AppendASCII("python.exe"));
+  for (const char* name : {"python3", "python"})
+    candidates.push_back(assistant::NativeCommand("ZITTER_PYTHON_PATH", name));
+
+  // Explorer and the updater may inherit a PATH containing only Store aliases.
+  // Python installers (including Conda) register an executable or its directory.
+  constexpr wchar_t kPythonCore[] = LR"(Software\Python\PythonCore)";
+  for (HKEY hive : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
+    for (base::win::RegistryKeyIterator version(hive, kPythonCore); version.Valid(); ++version) {
+      const auto key = std::wstring(kPythonCore) + L"\\" + version.Name() + L"\\InstallPath";
+      base::win::RegKey install(hive, key.c_str(), KEY_QUERY_VALUE);
+      std::wstring path;
+      if (install.ReadValue(L"ExecutablePath", &path) == ERROR_SUCCESS && !path.empty())
+        candidates.emplace_back(path);
+      else if (install.ReadValue(nullptr, &path) == ERROR_SUCCESS && !path.empty())
+        candidates.push_back(base::FilePath(path).AppendASCII("python.exe"));
+    }
+  }
+  for (const auto& candidate : candidates) {
+    if (!candidate.IsAbsolute() || !base::PathExists(candidate)) continue;
+    base::CommandLine probe(candidate);
+    probe.AppendArg("-IS");
+    probe.AppendArg("-c");
+    probe.AppendArg("import sys, venv; sys.exit(sys.version_info < (3, 10))");
+    base::LaunchOptions options;
+    options.start_hidden = true;
+    std::string output;
+    int code = -1;
+    if (base::GetAppOutputWithExitCodeAndTimeout(probe.GetCommandLineString(), false,
+            &output, &code, base::Seconds(5), options) && code == 0)
+      return candidate;
+  }
+  return {};
+#else
+  auto python = assistant::NativeCommand("ZITTER_PYTHON_PATH", "python3");
+  return python.empty() ? assistant::NativeCommand("ZITTER_PYTHON_PATH", "python") : python;
+#endif
+}
+
 std::string RunBridgeClientSetup(std::string client, std::string preferred,
                                 base::FilePath hosts_dir, bool check_only) {
   const auto cli = client == "codex" ? assistant::NativeCommand("ZITTER_CODEX_PATH", "codex", preferred)
@@ -130,9 +184,7 @@ std::string RunBridgeClientSetup(std::string client, std::string preferred,
     return "resources";
   resources = resources.AppendASCII("resources");
 #endif
-  auto python = assistant::NativeCommand("ZITTER_PYTHON_PATH", "python3");
-  if (python.empty())
-    python = assistant::NativeCommand("ZITTER_PYTHON_PATH", "python");
+  const auto python = BridgePython();
   if (python.empty())
     return "python";
   base::CommandLine setup(python);
