@@ -556,6 +556,9 @@ void WorkspaceLab::WriteAssistantSettings(base::DictValue command) {
             lab->bridge_registration_[index] = std::move(status);
             // The built-in popup and Assistant preferences share one registration check.
             for (const auto& context : lab->contexts_) {
+              if (!IsWorkspaceExtensionRuntime() ||
+                  !CanLoadExtensionProbeResources(*context, kBrowserBridgeId))
+                continue;
               const auto* bridge = extensions::ExtensionRegistry::Get(context.get())
                                        ->enabled_extensions().GetByID(kBrowserBridgeId);
               if (!bridge) continue;
