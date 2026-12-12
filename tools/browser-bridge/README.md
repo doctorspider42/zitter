@@ -6,18 +6,18 @@ Setup uses the installed client CLI and Python 3.10+ with venv. The first
 installation downloads the MCP package and its dependencies. Both clients
 share a per-user environment. Repeating setup checks the existing entry.
 Click **Zitter Browser Bridge** in the extensions menu of the desired profile.
-Click again to disconnect. **Settings → AI Assistant → Browser control from Claude and Codex**
+Use the profile switch to connect or disconnect. Pulses indicate recent commands. **Settings → AI Assistant → Browser control from Claude and Codex**
 disables the built-in extension for all profiles and disconnects active clients. Closing Zitter also ends
 the connection. The bridge remembers your chosen profile. The next
 `launch_browser`, `list_tabs` or `open_tab` can start its Zitter workspace
-and reconnect. Clicking the extension to disconnect clears the profile's
+and reconnect. Switching off the profile clears the profile's
 opt-in. Open a new agent chat after registering or updating the MCP server.
 
 Try asking the agent to list the Zitter tabs, summarize a particular tab,
 or fill a form and read back the result. The bridge supports HTTP(S) page
 text, element IDs, clicks, text fields, select menus, scrolling, visible-tab
 JPEG screenshots, and tab creation, selection, navigation, reload and close.
-To capture another tab, toggle the extension off and on in that tab.
+To capture another tab, open the extension popup in that tab.
 Read the page again after navigation or when a reference expires. Clicking
 uses DOM activation. Sites requiring trusted physical input, browser dialogs
 and native Zitter settings are outside this extension's API.

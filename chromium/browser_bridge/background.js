@@ -32,7 +32,7 @@ async function perform({ tool, tab, url, element, text, value, dy, dx }) {
         image = await chrome.tabs.captureVisibleTab(undefined, { format: "jpeg", quality: 72 });
       } catch (error) {
         if (error.message.includes("activeTab"))
-          throw new Error("To share a screenshot of this tab, turn the bridge off and on from its extension icon on this tab.");
+          throw new Error("To allow a screenshot, open Zitter Browser Bridge from the extension icon on this tab.");
         throw error;
       }
       return image.slice(image.indexOf(",") + 1);
@@ -53,12 +53,22 @@ async function perform({ tool, tab, url, element, text, value, dy, dx }) {
 }
 
 let connection;
+let phase = "off";
+let activeUntil = 0;
+const panels = new Set();
+function publish() {
+  for (const panel of panels) panel.postMessage({ phase, activeUntil });
+}
 function status(badge, title) {
+  phase = ({ ON: "on", "!": "error", "...": "pending" })[badge] || "off";
+  activeUntil = 0;
+  publish();
   chrome.action.setBadgeText({ text: badge });
   chrome.action.setTitle({ title });
 }
 let generation = 0;
 function connect(profile, resume) {
+  status("...", "Connecting Zitter Browser Bridge");
   const port = chrome.runtime.connectNative("zitter.browser_bridge");
   connection = port;
   port.onDisconnect.addListener(() => {
@@ -68,15 +78,18 @@ function connect(profile, resume) {
     status("!", message || "Disconnected. Click to reconnect.");
   });
   port.onMessage.addListener(async request => {
+    if (connection !== port) return;
     if (request.hello) {
       port.postMessage({ profile, resume });
       return;
     }
     if (request.ready) {
       await chrome.storage.local.set({ bridgeProfile: profile });
-      if (connection === port) status("ON", "Disconnect Zitter Browser Bridge");
+      if (connection === port) status("ON", "Zitter Browser Bridge");
       return;
     }
+    activeUntil = Date.now() + 2300;
+    publish();
     let response;
     try { response = { result: await perform(request) }; }
     catch (error) { response = { error: error.message }; }
@@ -84,7 +97,7 @@ function connect(profile, resume) {
   });
 }
 
-chrome.action.onClicked.addListener(async () => {
+async function toggleBridge() {
   const ticket = ++generation;
   if (connection) {
     const port = connection;
@@ -96,6 +109,19 @@ chrome.action.onClicked.addListener(async () => {
   }
   const { bridgeProfile } = await chrome.storage.local.get("bridgeProfile");
   if (generation === ticket) connect(bridgeProfile || crypto.randomUUID(), false);
+}
+
+chrome.runtime.onConnect.addListener(panel => {
+  if (panel.name !== "bridge-panel" || panel.sender?.id !== chrome.runtime.id ||
+      panel.sender.url?.split("?")[0] !== chrome.runtime.getURL("popup.html")) return;
+  panels.add(panel);
+  panel.onDisconnect.addListener(() => panels.delete(panel));
+  panel.onMessage.addListener(message => {
+    if (message === "toggle" && phase !== "pending") {
+      toggleBridge().catch(() => status("!", "Cannot connect Zitter Browser Bridge"));
+    }
+  });
+  panel.postMessage({ phase, activeUntil });
 });
 
 chrome.storage.local.get("bridgeProfile").then(({ bridgeProfile }) => {

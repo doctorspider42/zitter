@@ -116,6 +116,25 @@ def verify(root, origin, theme, screenshot, install_clients):
             time.sleep(.4)
             clicked = ui("click", name="Zitter Browser Bridge", index=0)
             assert clicked["ok"], clicked
+            popup = "Zitter Browser Bridge"
+            for _ in range(50):
+                if any(w["visible"] and w["title"] == popup and w["width"] < 370
+                       for w in ui("windows")["windows"]):
+                    break
+                time.sleep(.1)
+            else:
+                raise AssertionError("Bridge panel did not open")
+            time.sleep(.4)
+            assert not (state / "browser.json").exists(), "Opening the panel shared the profile"
+            clicked = ui("click", window=popup, x=301, y=199)
+            assert clicked["ok"] and clicked["web"], clicked
+            for _ in range(60):
+                if (state / "browser.json").exists():
+                    break
+                time.sleep(.1)
+            else:
+                raise AssertionError("The profile switch did not connect")
+            assert ui("key", key="escape", window=popup)["ok"]
 
         if not install_clients:
             connect()

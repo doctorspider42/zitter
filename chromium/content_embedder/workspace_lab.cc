@@ -20119,8 +20119,7 @@ void WorkspaceLab::ShowExtensionsToolbarMenu() {
           if (!lab)
             return;
           lab->CloseExtensionsToolbarMenu();
-          auto& context = *lab->WorkspaceProfile(lab->active_index_);
-          DispatchWorkspaceExtensionActionClicked(context, kBrowserBridgeId, lab->web_contents());
+          lab->OpenExtensionPopup(kBrowserBridgeId);
         }, weak));
     const auto* bridge = extensions::ExtensionRegistry::Get(&profile)
                              ->enabled_extensions().GetByID(kBrowserBridgeId);
@@ -20421,12 +20420,13 @@ void WorkspaceLab::OpenExtensionPopupAt(std::string id, gfx::Rect anchor) {
     return;
   auto& profile = *WorkspaceProfile(active_index_);
   const auto* manager = ManagedExtensionForProfile(profile, id);
-  if (private_owner_ ? !CanLoadExtensionProbeResources(profile, id)
+  const bool bridge = !private_owner_ && id == kBrowserBridgeId;
+  if ((private_owner_ || bridge) ? !CanLoadExtensionProbeResources(profile, id)
                      : (!manager || !manager->has_action())) {
     return;
   }
   const auto& tab = tabs_[active_index_][selected_[active_index_]];
-  const GURL url = WorkspaceExtensionPopupUrl(
+  GURL url = WorkspaceExtensionPopupUrl(
       profile, id, WorkspaceExtensionTabId(tab.extension_tab.get()));
   // Without a popup, a click goes to the extension as action.onClicked.
   if (!url.is_valid()) {
@@ -20443,6 +20443,14 @@ void WorkspaceLab::OpenExtensionPopupAt(std::string id, gfx::Rect anchor) {
   auto name = base::UTF8ToUTF16(extension->name());
   std::ranges::replace_if(name, [](char16_t c) { return c < 0x20; }, u' ');
   base::i18n::SanitizeUserSuppliedString(&name);
+  if (bridge) {
+    const bool dark = widget_->GetColorMode() == ui::ColorProviderKey::ColorMode::kDark;
+    url = net::AppendOrReplaceQueryParameter(url, "appearance", dark ? "dark" : "light");
+    url = net::AppendOrReplaceQueryParameter(
+        url, "language", prototype::UiLanguageIsEnglish() ? "en" : "pl");
+    url = net::AppendOrReplaceQueryParameter(url, "profile", WorkspaceProfileName(active_index_));
+    WriteAssistantSettings(base::DictValue().Set("command", "check_bridge"));
+  }
   ShowExtensionBubble(profile, url, std::move(name), anchor);
 }
 

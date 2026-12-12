@@ -49,6 +49,9 @@ bridge_client_files = [
 bridge_files = [
   "$bridge_dir/manifest.json",
   "$bridge_dir/background.js",
+  "$bridge_dir/popup.html",
+  "$bridge_dir/popup.css",
+  "$bridge_dir/popup.js",
   bridge_page,
 ]
 

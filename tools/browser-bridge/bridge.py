@@ -220,7 +220,7 @@ def launch_and_connect():
             time.sleep(.15)
     if not workspace_running(root):
         raise RuntimeError("Zitter did not start or could not open the saved workspace.")
-    raise RuntimeError("Zitter is running. Enable browser control in AI Assistant settings, then click Zitter Browser Bridge in the extensions menu of the profile you want to share.")
+    raise RuntimeError("Zitter is running. Enable browser control in AI Assistant settings, then open Zitter Browser Bridge in the extensions menu and turn on the profile switch.")
 
 
 def invoke(tool, **params):
