@@ -320,6 +320,9 @@ DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kAssistantApiKeyField);
 DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kAssistantSetupField);
 DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kBookmarkSyncReplaceField);
 DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kBookmarkSyncCloudRemovalField);
+DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSyncKeyField);
+DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSyncTabsField);
+DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSyncParametersField);
 DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kBookmarkSyncExtensionsField);
 DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kProfileDestinationField);
 // Color roles. The values only name a role: Tone() resolves each one from the
@@ -13697,10 +13700,16 @@ void WorkspaceShell::BuildAssistantPreferences() {
   if(general_widget_)general_widget_->GetContentsView()->InvalidateLayout();
 }
 namespace {
-void ShowAssistantDialog(views::Widget* owner, std::unique_ptr<ui::DialogModel> dialog) {
+void ShowAssistantDialog(views::Widget* owner, std::unique_ptr<ui::DialogModel> dialog,
+                         int width = 0) {
+  auto host = views::BubbleDialogModelHost::CreateModal(
+      std::move(dialog), ui::mojom::ModalType::kWindow, /*autosize=*/false);
+  if (width) {
+    host->set_fixed_width(width);
+    host->set_corner_radius(20);
+  }
   auto* prompt = views::DialogDelegate::CreateDialogWidget(
-      views::BubbleDialogModelHost::CreateModal(
-          std::move(dialog), ui::mojom::ModalType::kWindow, /*autosize=*/false),
+      std::move(host),
       owner->GetNativeWindow(), owner->GetNativeView());
   prompt->SetColorModeOverride(owner->color_mode_override());
   const auto area = display::Screen::Get()
@@ -13764,6 +13773,33 @@ void WorkspaceShell::RefreshBookmarkSync() {
       sync_now->SetVisible(enabled);
     controls.disable.view()->SetVisible(enabled);
   }
+}
+
+void WorkspaceShell::SetupSyncKey(
+    std::string generated, base::OnceCallback<void(std::string, bool, bool)> done) {
+  auto* owner = welcome_widget_ && welcome_widget_->IsVisible() ? welcome_widget_.get()
+      : general_widget_ && general_widget_->IsVisible() ? general_widget_.get() : widget_.get();
+  ui::DialogModel::Builder builder;
+  auto* model = builder.model();
+  builder.SetTitle(T(u"Szyfrowanie synchronizacji"))
+      .AddParagraph(ui::DialogModelLabel(T(
+          u"Zapisz nowy klucz w menedżerze haseł lub wklej klucz z innego urządzenia. Bez niego nie odzyskasz kopii.")))
+      .AddTextfield(kSyncKeyField, T(u"Klucz"), base::UTF8ToUTF16(generated))
+      .SetInitiallyFocusedField(kSyncKeyField)
+      .AddCheckbox(kSyncTabsField, ui::DialogModelLabel(T(u"Synchronizuj otwarte karty")))
+      .AddCheckbox(kSyncParametersField,
+                   ui::DialogModelLabel(T(u"Uwzględnij adresy z parametrami lub fragmentem (#)")))
+      .AddOkButton(base::BindOnce(
+          [](ui::DialogModel* model, base::OnceCallback<void(std::string, bool, bool)> done) {
+            std::move(done).Run(base::UTF16ToUTF8(base::TrimWhitespace(
+                model->GetTextfieldByUniqueId(kSyncKeyField)->text(), base::TRIM_ALL)),
+                model->GetCheckboxByUniqueId(kSyncTabsField)->is_checked(),
+                model->GetCheckboxByUniqueId(kSyncParametersField)->is_checked());
+          }, base::Unretained(model), base::BindPostTaskToCurrentDefault(std::move(done))),
+          ui::DialogModel::Button::Params().SetLabel(T(u"Kontynuuj")))
+      .AddCancelButton(base::DoNothing(),
+          ui::DialogModel::Button::Params().SetLabel(T(u"Anuluj")));
+  ShowAssistantDialog(owner, builder.Build(), 624);
 }
 
 void WorkspaceShell::ReviewSyncRemoval(

@@ -2,7 +2,9 @@
 // Time Machine: the timeline of each workspace's open tabs. Native code owns the
 // file (JSON lines), the clock and the time zone; this model decides what to
 // record, answers "what was open around t" and lays out the timeline view.
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::design_tokens::radius;
 use crate::ffi;
@@ -25,7 +27,7 @@ struct Frame {
     t: i64,
     profile: String,
     active: i32,
-    tabs: Vec<ffi::TimelineTab>,
+    tabs: Arc<[ffi::TimelineTab]>,
     forced: bool,
 }
 
@@ -33,31 +35,60 @@ impl Frame {
     fn same_layout(&self, other: &Frame) -> bool {
         self.active == other.active
             && self.tabs.len() == other.tabs.len()
-            && self.tabs.iter().zip(&other.tabs).all(|(a, b)| a.url == b.url)
+            && self.tabs.iter().zip(other.tabs.iter()).all(|(a, b)| a.url == b.url)
     }
     fn same_titles(&self, other: &Frame) -> bool {
-        self.tabs.iter().zip(&other.tabs).all(|(a, b)| a.title == b.title)
+        self.tabs.iter().zip(other.tabs.iter()).all(|(a, b)| a.title == b.title)
     }
     fn bytes(&self) -> usize {
         64 + self.profile.len() + self.tabs.iter().map(|tab| 16 + tab.url.len() + tab.title.len()).sum::<usize>()
     }
-    fn has(&self, url: &str) -> bool {
-        self.tabs.iter().any(|tab| tab.url == url)
+    fn closed_before<'a>(&'a self, next: &Self, open: &[String]) -> Option<&'a ffi::TimelineTab> {
+        if Arc::ptr_eq(&self.tabs, &next.tabs) {
+            return None;
+        }
+        let retained = (next.tabs.len() >= 16).then(|| {
+            next.tabs.iter().map(|tab| tab.url.as_str()).collect::<HashSet<_>>()
+        });
+        self.tabs.iter().rev().find(|tab| {
+            let present = match &retained {
+                Some(urls) => urls.contains(tab.url.as_str()),
+                None => next.tabs.iter().any(|entry| entry.url == tab.url),
+            };
+            !present && !open.contains(&tab.url)
+        })
     }
 }
 
 /// Keep web pages and supported internal tabs. Drop other entries and remap
 /// the active index to the retained list.
-fn admit(frame: &ffi::TimelineFrame, forced: bool) -> Option<Frame> {
+fn admit(frame: &ffi::TimelineFrame, forced: bool, previous: Option<&Frame>) -> Option<Frame> {
     if frame.workspace.is_empty() || frame.tabs.len() > MAX_TABS {
         return None;
+    }
+    // Only reuse a fully admitted list, with exact order, URLs and titles.
+    // Count its logical bytes for retention even when storage is shared.
+    if let Some(last) = previous {
+        if last.profile == frame.profile && last.tabs.len() == frame.tabs.len()
+            && last.tabs.iter().zip(&frame.tabs).all(|(a, b)| a.url == b.url && a.title == b.title)
+        {
+            let active = if (0..frame.tabs.len() as i32).contains(&frame.active) {
+                frame.active
+            } else {
+                -1
+            };
+            return Some(Frame {
+                t: frame.t_ms, profile: frame.profile.clone(), active,
+                tabs: Arc::clone(&last.tabs), forced,
+            });
+        }
     }
     let mut tabs = Vec::with_capacity(frame.tabs.len());
     let mut active = -1;
     for (i, tab) in frame.tabs.iter().enumerate() {
-        let lower = tab.url.to_ascii_lowercase();
-        let supported = lower.starts_with("https://")
-            || lower.starts_with("http://")
+        let bytes = tab.url.as_bytes();
+        let supported = bytes.get(..8).is_some_and(|s| s.eq_ignore_ascii_case(b"https://"))
+            || bytes.get(..7).is_some_and(|s| s.eq_ignore_ascii_case(b"http://"))
             || matches!(tab.url.as_str(), "zitter://rss/" | "zitter://downloads/" | "zitter://settings/");
         if tab.url.len() > MAX_TEXT || !supported {
             continue;
@@ -65,15 +96,23 @@ fn admit(frame: &ffi::TimelineFrame, forced: bool) -> Option<Frame> {
         if i as i32 == frame.active {
             active = tabs.len() as i32;
         }
-        let title: String = tab.title.chars().take(MAX_TEXT).collect();
+        let title = if tab.title.len() <= MAX_TEXT {
+            tab.title.clone()
+        } else {
+            tab.title.chars().take(MAX_TEXT).collect()
+        };
         tabs.push(ffi::TimelineTab { url: tab.url.clone(), title });
     }
-    Some(Frame { t: frame.t_ms, profile: frame.profile.clone(), active, tabs, forced })
+    Some(Frame { t: frame.t_ms, profile: frame.profile.clone(), active, tabs: tabs.into(), forced })
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Timeline {
-    spaces: HashMap<String, Vec<Frame>>,
+    spaces: HashMap<String, Vec<Arc<Frame>>>,
+    // First dirty frame and whether it replaces the previous on-disk tail.
+    dirty: HashMap<String, (usize, bool)>,
+    compact: bool,
+    frame_bytes: usize,
     marks: Vec<ffi::TimelineMark>,
 }
 
@@ -85,46 +124,66 @@ impl Timeline {
     /// Decides how a captured state enters the timeline. Native code appends a
     /// line for `Append`, a replacing line for `Replace` and nothing for `Skip`.
     pub fn timeline_record(&mut self, frame: &ffi::TimelineFrame, force: bool) -> ffi::TimelineRecord {
-        let Some(next) = admit(frame, force) else { return ffi::TimelineRecord::Skip };
+        let result = self.record(frame, force);
+        if result != ffi::TimelineRecord::Skip {
+            let last = self.spaces[&frame.workspace].len() - 1;
+            self.dirty.entry(frame.workspace.clone())
+                .or_insert((last, result == ffi::TimelineRecord::Replace));
+        }
+        result
+    }
+
+    fn record(&mut self, frame: &ffi::TimelineFrame, force: bool) -> ffi::TimelineRecord {
+        let previous = self.frames(&frame.workspace).last().map(Arc::as_ref);
+        let Some(next) = admit(frame, force, previous) else { return ffi::TimelineRecord::Skip };
         let frames = self.spaces.entry(frame.workspace.clone()).or_default();
         let Some(last) = frames.last_mut() else {
             if next.tabs.is_empty() {
                 return ffi::TimelineRecord::Skip;
             }
-            frames.push(next);
+            self.frame_bytes += next.bytes();
+            frames.push(Arc::new(next));
             return ffi::TimelineRecord::Append;
         };
         if next.t < last.t {
             return ffi::TimelineRecord::Skip;
         }
         if last.same_layout(&next) {
+            let last = Arc::make_mut(last);
             last.forced |= force;
             if last.same_titles(&next) {
                 return ffi::TimelineRecord::Skip;
             }
+            self.frame_bytes -= last.bytes();
             last.tabs = next.tabs;
+            self.frame_bytes += last.bytes();
             return ffi::TimelineRecord::Replace;
         }
         if !force && !last.forced && next.t - last.t < COALESCE_MS {
-            *last = next;
+            self.frame_bytes = self.frame_bytes - last.bytes() + next.bytes();
+            *last = Arc::new(next);
             return ffi::TimelineRecord::Replace;
         }
-        frames.push(next);
+        self.frame_bytes += next.bytes();
+        frames.push(Arc::new(next));
         ffi::TimelineRecord::Append
     }
 
     /// Replays one stored line; `replace` lines overwrite the workspace's last frame.
     pub fn timeline_load(&mut self, frame: &ffi::TimelineFrame, replace: bool) -> bool {
-        let Some(next) = admit(frame, true) else { return false };
+        let previous = self.frames(&frame.workspace).last().map(Arc::as_ref);
+        let Some(next) = admit(frame, true, previous) else { return false };
         let frames = self.spaces.entry(frame.workspace.clone()).or_default();
         let last_t = frames.last().map(|f| f.t);
         if last_t.is_some_and(|t| next.t < t) {
             return false;
         }
         if replace && last_t.is_some() {
-            *frames.last_mut().unwrap() = next;
+            self.frame_bytes = self.frame_bytes - frames.last().unwrap().bytes() + next.bytes();
+            *frames.last_mut().unwrap() = Arc::new(next);
         } else {
-            frames.push(next);
+            self.frame_bytes += next.bytes();
+            frames.push(Arc::new(next));
         }
         true
     }
@@ -134,6 +193,7 @@ impl Timeline {
             return false;
         }
         let at = self.marks.partition_point(|m| m.t_ms <= mark.t_ms);
+        self.compact = true;
         self.marks.insert(at, mark.clone());
         true
     }
@@ -143,23 +203,34 @@ impl Timeline {
     pub fn timeline_prune(&mut self, cutoff_ms: i64, max_bytes: usize) -> bool {
         let before = self.timeline_stats();
         for frames in self.spaces.values_mut() {
-            frames.retain(|f| f.t >= cutoff_ms);
+            let count = frames.partition_point(|f| f.t < cutoff_ms);
+            for f in frames.drain(..count) {
+                self.frame_bytes -= f.bytes();
+            }
         }
         self.marks.retain(|m| m.t_ms >= cutoff_ms);
         let mut bytes = self.bytes();
         let squeezed = bytes > max_bytes;
-        while bytes > max_bytes {
-            let Some(space) = self
-                .spaces
-                .iter()
-                .filter(|(_, frames)| !frames.is_empty())
-                .min_by_key(|(_, frames)| frames[0].t)
-                .map(|(id, _)| id.clone())
-            else {
-                break;
-            };
-            let frames = self.spaces.get_mut(&space).unwrap();
-            bytes -= frames.remove(0).bytes();
+        if squeezed {
+            // Merge the sorted prefixes, then shift each retained suffix once.
+            let mut spaces: Vec<_> = self.spaces.values_mut().map(|frames| (frames, 0usize)).collect();
+            let mut oldest: BinaryHeap<_> = spaces.iter().enumerate()
+                .filter_map(|(i, (frames, _))| frames.first().map(|f| Reverse((f.t, i))))
+                .collect();
+            while bytes > max_bytes {
+                let Some(Reverse((_, i))) = oldest.pop() else { break };
+                let (frames, count) = &mut spaces[i];
+                bytes -= frames[*count].bytes();
+                *count += 1;
+                if let Some(next) = frames.get(*count) {
+                    oldest.push(Reverse((next.t, i)));
+                }
+            }
+            for (frames, count) in spaces {
+                for f in frames.drain(..count) {
+                    self.frame_bytes -= f.bytes();
+                }
+            }
         }
         self.spaces.retain(|_, frames| !frames.is_empty());
         // Marks expire with retention; the size limit also drops marks older than
@@ -168,7 +239,10 @@ impl Timeline {
             let oldest = self.spaces.values().map(|f| f[0].t).min().unwrap_or(i64::MAX);
             self.marks.retain(|m| m.t_ms >= oldest);
         }
-        self.timeline_stats().frames != before.frames || self.marks.len() != before.marks
+        let changed = self.spaces.values().map(Vec::len).sum::<usize>() != before.frames
+            || self.marks.len() != before.marks;
+        self.compact |= changed;
+        changed
     }
 
     /// Forgets one profile's frames and marks in [from_ms, to_ms] (clearing history).
@@ -184,7 +258,12 @@ impl Timeline {
         self.marks.retain(|m| !spaces.contains(&m.workspace) || m.t_ms < from_ms || m.t_ms > to_ms);
         self.spaces.retain(|_, frames| !frames.is_empty());
         let after = self.timeline_stats();
-        after.frames != before.frames || after.marks != before.marks
+        let changed = after.frames != before.frames || after.marks != before.marks;
+        if changed {
+            self.compact = true;
+            self.frame_bytes = self.spaces.values().flatten().map(|f| f.bytes()).sum();
+        }
+        changed
     }
 
     /// Forgets one workspace's frames and marks when its profile ID is fixed.
@@ -198,12 +277,47 @@ impl Timeline {
         }
         self.marks.retain(|m| m.workspace != workspace || m.t_ms < from_ms || m.t_ms > to_ms);
         let after = self.timeline_stats();
-        after.frames != before.frames || after.marks != before.marks
+        let changed = after.frames != before.frames || after.marks != before.marks;
+        if changed {
+            self.compact = true;
+            self.frame_bytes = self.spaces.values().flatten().map(|f| f.bytes()).sum();
+        }
+        changed
     }
 
     pub fn timeline_clear(&mut self) {
+        self.compact = true;
+        self.frame_bytes = 0;
         self.spaces.clear();
         self.marks.clear();
+    }
+
+    /// Share immutable frames with the sequenced writer. Only the writer
+    /// materializes tab strings or sorts the full history for compaction.
+    pub fn timeline_snapshot(&mut self) -> Box<Timeline> {
+        let copy = Box::new(self.clone());
+        self.dirty.clear();
+        self.compact = false;
+        copy
+    }
+
+    pub fn timeline_changes(&self) -> Vec<ffi::TimelineChange> {
+        let mut out = Vec::new();
+        if self.compact {
+            return out;
+        }
+        for (space, &(start, replace)) in &self.dirty {
+            for (offset, f) in self.spaces[space][start..].iter().enumerate() {
+                out.push(ffi::TimelineChange {
+                    frame: ffi::TimelineFrame {
+                        t_ms: f.t, workspace: space.clone(), profile: f.profile.clone(),
+                        active: f.active, tabs: f.tabs.to_vec(),
+                    },
+                    replace: replace && offset == 0,
+                });
+            }
+        }
+        out
     }
 
     /// Every frame in time order, for rewriting the file after pruning.
@@ -217,7 +331,7 @@ impl Timeline {
                     workspace: space.clone(),
                     profile: f.profile.clone(),
                     active: f.active,
-                    tabs: f.tabs.clone(),
+                    tabs: f.tabs.to_vec(),
                 })
             })
             .collect();
@@ -238,11 +352,11 @@ impl Timeline {
     }
 
     fn bytes(&self) -> usize {
-        self.spaces.values().flatten().map(Frame::bytes).sum::<usize>()
+        self.frame_bytes
             + self.marks.iter().map(|m| 64 + m.name.len()).sum::<usize>()
     }
 
-    fn frames(&self, workspace: &str) -> &[Frame] {
+    fn frames(&self, workspace: &str) -> &[Arc<Frame>] {
         self.spaces.get(workspace).map_or(&[], Vec::as_slice)
     }
 
@@ -258,7 +372,7 @@ impl Timeline {
     /// of the quantum plus each change inside it, first-seen order, one per URL.
     pub fn timeline_query(&self, workspace: &str, t_ms: i64, quantum_ms: i64) -> ffi::TimelineMoment {
         let frames = self.frames(workspace);
-        let from = t_ms - quantum_ms.max(0);
+        let from = t_ms.saturating_sub(quantum_ms.max(0));
         let last = frames.partition_point(|f| f.t <= t_ms);
         let start = frames.partition_point(|f| f.t <= from).saturating_sub(1);
         let mut moment = ffi::TimelineMoment { tabs: vec![], active: -1, open_at_t: vec![], profile: String::new() };
@@ -267,20 +381,28 @@ impl Timeline {
         }
         let at = &frames[last - 1];
         moment.profile = at.profile.clone();
+        let mut indices = HashMap::<&str, usize>::new();
+        let mut previous = None;
         for frame in &frames[start.min(last - 1)..last] {
-            for tab in &frame.tabs {
-                if let Some(seen) = moment.tabs.iter_mut().find(|seen| seen.url == tab.url) {
-                    if frame.t <= at.t {
-                        seen.title = tab.title.clone();
-                    }
+            if previous.is_some_and(|tabs| Arc::ptr_eq(tabs, &frame.tabs)) {
+                continue;
+            }
+            previous = Some(&frame.tabs);
+            for tab in frame.tabs.iter() {
+                if let Some(&index) = indices.get(tab.url.as_str()) {
+                    moment.tabs[index].title.clone_from(&tab.title);
                 } else {
+                    indices.insert(&tab.url, moment.tabs.len());
                     moment.tabs.push(tab.clone());
                 }
             }
         }
-        moment.open_at_t = moment.tabs.iter().map(|tab| at.has(&tab.url)).collect();
+        moment.open_at_t = vec![false; moment.tabs.len()];
+        for tab in at.tabs.iter() {
+            moment.open_at_t[indices[tab.url.as_str()]] = true;
+        }
         if let Some(active) = usize::try_from(at.active).ok().and_then(|i| at.tabs.get(i)) {
-            moment.active = moment.tabs.iter().position(|tab| tab.url == active.url).map_or(-1, |i| i as i32);
+            moment.active = indices[active.url.as_str()] as i32;
         }
         moment
     }
@@ -288,20 +410,22 @@ impl Timeline {
     /// The previous or next change of `workspace`, or `t_ms` when there is none.
     pub fn timeline_step(&self, workspace: &str, t_ms: i64, forward: bool) -> i64 {
         let frames = self.frames(workspace);
-        if forward {
-            frames.iter().map(|f| f.t).find(|&ft| ft > t_ms).unwrap_or(t_ms)
+        let target = if forward {
+            frames.get(frames.partition_point(|f| f.t <= t_ms))
         } else {
-            frames.iter().rev().map(|f| f.t).find(|&ft| ft < t_ms).unwrap_or(t_ms)
-        }
+            frames[..frames.partition_point(|f| f.t < t_ms)].last()
+        };
+        target.map_or(t_ms, |f| f.t)
     }
 
-    /// The nearest change within SNAP_MS, or `t_ms` itself.
+    /// The nearest change within SNAP_MS, preferring the earlier change on ties.
     pub fn timeline_snap(&self, workspace: &str, t_ms: i64) -> i64 {
-        self.frames(workspace)
-            .iter()
+        let frames = self.frames(workspace);
+        let at = frames.partition_point(|f| f.t < t_ms);
+        [frames[..at].last(), frames.get(at)].into_iter().flatten()
             .map(|f| f.t)
-            .filter(|ft| (ft - t_ms).abs() <= SNAP_MS)
-            .min_by_key(|ft| (ft - t_ms).abs())
+            .min_by_key(|ft| ft.abs_diff(t_ms))
+            .filter(|ft| ft.abs_diff(t_ms) <= SNAP_MS as u64)
             .unwrap_or(t_ms)
     }
 
@@ -309,10 +433,8 @@ impl Timeline {
     pub fn timeline_last_closed(&self, workspace: &str, open: &[String]) -> ffi::TimelineClosed {
         let frames = self.frames(workspace);
         for pair in frames.windows(2).rev() {
-            for tab in pair[0].tabs.iter().rev() {
-                if !pair[1].has(&tab.url) && !open.iter().any(|url| *url == tab.url) {
-                    return ffi::TimelineClosed { valid: true, t_ms: pair[1].t, tab: tab.clone() };
-                }
+            if let Some(tab) = pair[0].closed_before(&pair[1], open) {
+                return ffi::TimelineClosed { valid: true, t_ms: pair[1].t, tab: tab.clone() };
             }
         }
         ffi::TimelineClosed { valid: false, t_ms: 0, tab: ffi::TimelineTab { url: String::new(), title: String::new() } }
@@ -321,7 +443,7 @@ impl Timeline {
     fn closed_times(&self, workspace: &str) -> Vec<i64> {
         self.frames(workspace)
             .windows(2)
-            .filter(|pair| pair[0].tabs.iter().any(|tab| !pair[1].has(&tab.url)))
+            .filter(|pair| pair[0].closed_before(&pair[1], &[]).is_some())
             .map(|pair| pair[1].t)
             .collect()
     }
@@ -705,6 +827,48 @@ mod tests {
     use ffi::TimelineRecord as R;
 
     #[test]
+    fn replay_shares_only_identical_lists_and_seeks_across_equal_times() {
+        let mut tl = Timeline::default();
+        let mut state = frame(0, &["first", "second"], 0);
+        assert!(tl.timeline_load(&state, false));
+        state.active = 1;
+        state.t_ms = 2 * MIN;
+        assert!(tl.timeline_load(&state, false));
+        state.tabs[0].title = "revised".into();
+        assert!(tl.timeline_load(&state, false));
+        let frames = tl.frames("w");
+        assert!(Arc::ptr_eq(&frames[0].tabs, &frames[1].tabs));
+        assert!(!Arc::ptr_eq(&frames[1].tabs, &frames[2].tabs));
+        assert_eq!(tl.timeline_query("w", 2 * MIN, 2 * MIN).active, 1);
+        assert_eq!(tl.timeline_query("w", 2 * MIN, 2 * MIN).tabs[0].title, "revised");
+        assert_eq!(tl.timeline_step("w", 2 * MIN, false), 0);
+        assert_eq!(tl.timeline_snap("w", MIN), 0);
+        assert_eq!(tl.timeline_snap("w", i64::MIN), i64::MIN);
+        assert!(tl.closed_times("w").is_empty());
+    }
+
+    #[test]
+    fn writer_snapshot_keeps_its_tail_and_collapses_only_unpublished_changes() {
+        let mut tl = Timeline::default();
+        tl.timeline_record(&frame(0, &["first"], 0), false);
+        tl.timeline_record(&frame(1, &["second"], 0), false);
+        let pending = tl.timeline_snapshot();
+        let delta = pending.timeline_changes();
+        assert_eq!(delta.len(), 1);
+        assert!(!delta[0].replace);
+        tl.timeline_record(&frame(2, &["third"], 0), false);
+        tl.timeline_record(&frame(MIN, &["fourth"], 0), true);
+        let edits = tl.timeline_snapshot().timeline_changes();
+        assert_eq!(edits.len(), 2);
+        assert!(edits[0].replace && !edits[1].replace);
+        assert_eq!(pending.timeline_frames()[0].tabs[0].url, "https://second/");
+        assert_eq!(tl.timeline_stats().bytes, tl.frames("w").iter().map(|f| f.bytes()).sum::<usize>());
+        assert!(tl.timeline_prune(3, usize::MAX));
+        tl.timeline_record(&frame(2 * MIN, &["last"], 0), true);
+        assert!(tl.timeline_snapshot().timeline_changes().is_empty());
+    }
+
+    #[test]
     fn records_changes_coalesces_quick_ones_and_keeps_forced_frames() {
         let mut tl = Timeline::default();
         assert!(tl.timeline_record(&frame(0, &[], -1), false) == R::Skip);
@@ -795,6 +959,20 @@ mod tests {
     }
 
     #[test]
+    fn query_reuses_first_position_and_latest_title_for_duplicate_urls() {
+        let mut tl = Timeline::default();
+        tl.timeline_record(&frame(1, &["a", "b"], 0), true);
+        let mut next = frame(2, &["b", "c", "b"], 2);
+        next.tabs[2].title = "latest".into();
+        tl.timeline_record(&next, true);
+        let result = tl.timeline_query("w", 2, 2);
+        assert_eq!(result.tabs.len(), 3);
+        assert_eq!(result.tabs[1].title, "latest");
+        assert_eq!(result.active, 1);
+        assert_eq!(result.open_at_t, [false, true, true]);
+    }
+
+    #[test]
     fn prune_forget_and_marks() {
         let mut tl = Timeline::default();
         for i in 0..10 {
@@ -814,7 +992,7 @@ mod tests {
         marks_only.timeline_mark(&ffi::TimelineMark { t_ms: 5, workspace: "w".into(), name: "S".into() });
         assert!(!marks_only.timeline_prune(0, usize::MAX));
         assert!(marks_only.timeline_prune(6, usize::MAX));
-        let one = Frame { t: 0, profile: "p".into(), active: 0, tabs: vec![tab("https://s9/", "s9")], forced: true }.bytes();
+        let one = Frame { t: 0, profile: "p".into(), active: 0, tabs: vec![tab("https://s9/", "s9")].into(), forced: true }.bytes();
         assert!(tl.timeline_prune(0, 3 * one + 64 + 8));
         assert_eq!(tl.timeline_stats().frames, 3);
         assert_eq!(tl.timeline_stats().marks, 0);

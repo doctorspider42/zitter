@@ -1451,6 +1451,7 @@ LabBrowserClientBase::CreateURLLoaderThrottles(
 
 void LabBrowserClientBase::CreateThrottlesForNavigation(
     content::NavigationThrottleRegistry& registry) {
+  AddInitialAdblockThrottle(registry);
   AddDropboxLoginThrottle(registry);
   WorkspaceDevTools::AddNavigationThrottle(registry);
   AddHttpsOnlyThrottle(registry);

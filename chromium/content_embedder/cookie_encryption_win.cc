@@ -19,6 +19,8 @@
 #include "base/logging.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/threading/simple_thread.h"
+#include "base/trace_event/trace_event.h"
 #include "components/os_crypt/async/browser/dpapi_key_provider.h"
 #include "components/os_crypt/async/browser/os_crypt_win.h"
 #include "components/os_crypt/async/common/encryptor.h"
@@ -47,6 +49,68 @@ MakeProviders(PrefService* local_state) {
 }
 
 }  // namespace
+
+// PreCreateThreads precedes ThreadPool startup. Use two bounded, joinable
+// jobs regardless of profile count and keep the original all-row checks.
+class CookieEncryptionWin::Verification {
+ public:
+  Verification(const std::vector<base::FilePath>& networks,
+               scoped_refptr<os_crypt_async::Encryptor> encryptor)
+      : cookies_("ZitterVerifyCookies", networks, encryptor, true),
+        logins_("ZitterVerifyLogins", networks, encryptor, false) {
+    cookies_.StartAsync();
+    logins_.StartAsync();
+  }
+
+  ~Verification() {
+    if (!cookies_.HasBeenJoined())
+      Finish();
+  }
+
+  bool Finish() {
+    TRACE_EVENT0("startup", "Zitter.WaitForStoreVerification");
+    cookies_.Join();
+    logins_.Join();
+    if (!cookies_.valid)
+      LOG(ERROR) << "The Content workspace could not verify its cookie stores";
+    if (!logins_.valid)
+      LOG(ERROR) << "The Content workspace could not verify its login stores";
+    return cookies_.valid && logins_.valid;
+  }
+
+ private:
+  class Job final : public base::SimpleThread {
+   public:
+    Job(const char* name, const std::vector<base::FilePath>& networks,
+        scoped_refptr<os_crypt_async::Encryptor> encryptor, bool cookies)
+        : SimpleThread(name), paths_(networks), encryptor_(std::move(encryptor)),
+          cookies_(cookies) {
+      if (!cookies_) {
+        for (auto& path : paths_)
+          path = path.DirName();
+      }
+    }
+
+    void Run() override {
+      if (cookies_) {
+        TRACE_EVENT0("startup", "Zitter.VerifyCookies");
+        valid = CheckCookieStores(paths_, *encryptor_);
+      } else {
+        TRACE_EVENT0("startup", "Zitter.VerifyLogins");
+        valid = CheckLoginStores(paths_, *encryptor_);
+      }
+    }
+
+    bool valid = false;
+
+   private:
+    std::vector<base::FilePath> paths_;
+    const scoped_refptr<os_crypt_async::Encryptor> encryptor_;
+    const bool cookies_;
+  };
+  Job cookies_;
+  Job logins_;
+};
 
 // static
 std::unique_ptr<CookieEncryptionWin> CookieEncryptionWin::Open(
@@ -96,6 +160,13 @@ std::unique_ptr<CookieEncryptionWin> CookieEncryptionWin::Open(
       result));
   if (!result->data || !result->data->IsEncryptionAvailable())
     return nullptr;
+  if (existing) {
+    encryption->verification_ =
+        std::make_unique<Verification>(network_paths, result->data);
+    return encryption;
+  }
+  // A new key must never be persisted over an existing store. On a fresh
+  // profile the checks only inspect missing files and need no workers.
   if (!CheckCookieStores(network_paths, *result->data)) {
     LOG(ERROR) << "The Content workspace could not verify its cookie stores";
     return nullptr;
@@ -109,16 +180,20 @@ std::unique_ptr<CookieEncryptionWin> CookieEncryptionWin::Open(
     return nullptr;
   }
 
-  if (!existing) {
-    auto json = base::WriteJson(
-        encryption->local_state_->GetPreferenceValues(
-            PrefService::EXCLUDE_DEFAULTS));
-    if (!json || !base::ImportantFileWriter::WriteFileAtomically(
-                     local_state_path, *json)) {
-      return nullptr;
-    }
-  }
+  auto json = base::WriteJson(encryption->local_state_->GetPreferenceValues(
+      PrefService::EXCLUDE_DEFAULTS));
+  if (!json || !base::ImportantFileWriter::WriteFileAtomically(local_state_path, *json))
+    return nullptr;
+  encryption->verified_ = true;
   return encryption;
+}
+
+os_crypt_async::OSCryptAsync* CookieEncryptionWin::FinishVerification() {
+  if (verification_) {
+    verified_ = verification_->Finish();
+    verification_.reset();
+  }
+  return verified_ ? &os_crypt_ : nullptr;
 }
 
 CookieEncryptionWin::CookieEncryptionWin(
@@ -131,6 +206,7 @@ CookieEncryptionWin::~CookieEncryptionWin() = default;
 
 void CookieEncryptionWin::Configure(
     network::mojom::NetworkContextParams& params) {
+  CHECK(verified_);
   params.enable_encrypted_cookies = true;
   params.cookie_encryption_provider = provider_.BindNewRemote();
 }

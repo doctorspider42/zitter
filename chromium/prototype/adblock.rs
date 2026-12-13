@@ -302,7 +302,7 @@ impl Engine {
     }
     fn page_scripts(&self) -> Vec<ffi::PageScript> {
         self.script_hosts.iter().filter_map(|host| {
-            let script = self.engine.url_cosmetic_resources(&format!("https://{host}/")).injected_script;
+            let script = self.engine.url_injected_script(&format!("https://{host}/"));
             // One closure, so the helpers never become the page's globals.
             (!script.trim().is_empty()).then(|| ffi::PageScript { host: host.clone(), script: format!("(function () {{\n{script}\n}})();") })
         }).collect()
@@ -526,6 +526,19 @@ mod tests {
         assert_eq!(image.redirect, "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==");
         assert_eq!(e.check_request("https://ads.test/other.css", "https://news.test/", "stylesheet").redirect, "");
         assert_eq!(base64(b"Ma"), "TWE=");
+    }
+
+    #[test]
+    fn startup_scripts_match_document_rules_and_exceptions() {
+        let e = engine("##div.sponsored\nexample.com##+js(set-constant, canRunAds, true)\n\
+                        except.example.com#@#+js(set-constant, canRunAds, true)\n\
+                        @@||allowed.example.com^$generichide");
+        for host in ["example.com", "allowed.example.com", "except.example.com", "other.test"] {
+            let url = format!("https://{host}/");
+            let script = e.engine.url_injected_script(&url);
+            assert_eq!(script, e.engine.url_cosmetic_resources(&url).injected_script);
+            assert_eq!(script.is_empty(), matches!(host, "except.example.com" | "other.test"));
+        }
     }
 
     #[test]

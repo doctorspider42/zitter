@@ -3,6 +3,8 @@
 
 #include <windows.h>
 #include <winhttp.h>
+#include <wintrust.h>
+#include <softpub.h>
 
 #include <array>
 #include <memory>
@@ -26,6 +28,7 @@
 #include "base/win/registry.h"
 #include "chromium/app/zitter_version.h"
 #include "crypto/hash.h"
+#include "crypto/sign.h"
 #include "url/gurl.h"
 
 namespace zitter {
@@ -102,13 +105,44 @@ base::FilePath InstallerPath(const base::FilePath& cache, const updates::Release
   return cache.AppendASCII("Zitter-" + release.version + "-setup.exe");
 }
 
+bool CheckAuthenticode(const base::FilePath& path, HANDLE handle) {
+  WINTRUST_FILE_INFO info = {};
+  info.cbStruct = sizeof(info);
+  info.pcwszFilePath = path.value().c_str();
+  info.hFile = handle;
+  WINTRUST_DATA data = {};
+  data.cbStruct = sizeof(data);
+  data.dwUIChoice = WTD_UI_NONE;
+  data.fdwRevocationChecks = WTD_REVOKE_WHOLECHAIN;
+  data.dwUnionChoice = WTD_CHOICE_FILE;
+  data.pFile = &info;
+  data.dwStateAction = WTD_STATEACTION_VERIFY;
+  data.dwProvFlags = WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT | WTD_DISABLE_MD2_MD4;
+  GUID policy = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+  const HWND no_ui = static_cast<HWND>(INVALID_HANDLE_VALUE);
+  const LONG result = WinVerifyTrust(no_ui, &policy, &data);
+  data.dwStateAction = WTD_STATEACTION_CLOSE;
+  WinVerifyTrust(no_ui, &policy, &data);
+  return result == ERROR_SUCCESS;
+}
+
 base::File OpenVerifiedInstaller(const base::FilePath& path, const updates::Release& release) {
+  if (!updates::VerifyManifest(release, updates::ManifestBody(release) + release.signature,
+                               updates::kUpdatePublicKeyHex))
+    return {};
   base::File file(path, base::File::FLAG_OPEN | base::File::FLAG_READ | base::File::FLAG_WIN_EXCLUSIVE_WRITE);
-  if (!file.IsValid() || file.GetLength() != release.size) return {};
-  std::array<uint8_t, crypto::hash::kSha256Size> hash;
-  if (!crypto::hash::HashFile(crypto::hash::kSha256, &file, hash) ||
-      !base::EqualsCaseInsensitiveASCII(base::HexEncode(hash), release.sha256)) return {};
+  if (!updates::MatchesInstallerDigest(file, release) ||
+      !updates::HasTrustedAuthenticode(path, file)) return {};
   return file;
+}
+
+bool FetchSignature(updates::Release& release, std::string_view key) {
+  std::string manifest;
+  if (key.empty() || !Fetch(release.url + ".update-signature", 1024, &manifest) ||
+      !updates::VerifyManifest(release, manifest, key))
+    return false;
+  release.signature = manifest.substr(updates::ManifestBody(release).size());
+  return true;
 }
 
 updates::CheckResult Download(const base::FilePath& cache, std::string_view current_version,
@@ -123,6 +157,8 @@ updates::CheckResult Download(const base::FilePath& cache, std::string_view curr
   }
   auto release = ParseReleaseFields(*value, current_version);
   if (!release) return {CheckStatus::kNoUpdate};
+  if (!FetchSignature(*release, updates::kUpdatePublicKeyHex))
+    return {CheckStatus::kFailed};
   const auto installer = InstallerPath(cache, *release);
   if (updates::VerifyInstaller(installer, *release))
     return {CheckStatus::kReady, std::move(release)};
@@ -133,10 +169,12 @@ updates::CheckResult Download(const base::FilePath& cache, std::string_view curr
     report = base::BindRepeating(progress, release->version);
     report.Run(0);
   }
-  const auto partial = installer.AddExtension(FILE_PATH_LITERAL("partial"));
+  base::FilePath partial;
   {
-    base::File file(partial, base::File::FLAG_CREATE_ALWAYS | base::File::FLAG_WRITE);
-    if (!file.IsValid() || !Fetch(release->url, release->size, nullptr, &file, report) || !file.Flush()) {
+    auto file = base::CreateAndOpenTemporaryFileInDirWithFlags(
+        cache, &partial, base::File::FLAG_WRITE | base::File::FLAG_WIN_EXCLUSIVE_WRITE);
+    if (!file.IsValid()) return {CheckStatus::kFailed, std::move(release)};
+    if (!Fetch(release->url, release->size, nullptr, &file, report) || !file.Flush()) {
       file.Close();
       base::DeleteFile(partial);
       return {CheckStatus::kFailed, std::move(release)};
@@ -184,6 +222,37 @@ std::optional<updates::Release> ParseReleaseFields(
 }  // namespace
 
 namespace updates {
+std::string ManifestBody(const Release& release) {
+  return "Zitter-Windows-x64-Update-v1\n" + release.version + "\n" +
+         base::NumberToString(release.size) + "\n" + release.sha256 + "\n";
+}
+
+bool VerifyManifest(const Release& release, std::string_view manifest,
+                    std::string_view public_key_hex) {
+  const auto body = ManifestBody(release);
+  std::array<uint8_t, 32> key;
+  std::array<uint8_t, 64> signature;
+  if (public_key_hex.size() != 64 || !base::HexStringToSpan(public_key_hex, key) ||
+      key == std::array<uint8_t, 32>{} ||
+      !manifest.starts_with(body) || manifest.size() != body.size() + 128 ||
+      !base::HexStringToSpan(manifest.substr(body.size()), signature))
+    return false;
+  return crypto::sign::Verify(crypto::sign::ED25519,
+      crypto::keypair::PublicKey::FromEd25519PublicKey(key),
+      base::as_byte_span(body), signature);
+}
+
+bool MatchesInstallerDigest(base::File& file, const Release& release) {
+  std::array<uint8_t, crypto::hash::kSha256Size> hash;
+  return file.IsValid() && file.GetLength() == release.size &&
+         crypto::hash::HashFile(crypto::hash::kSha256, &file, hash) &&
+         base::EqualsCaseInsensitiveASCII(base::HexEncode(hash), release.sha256);
+}
+
+bool HasTrustedAuthenticode(const base::FilePath& path, base::File& file) {
+  return file.IsValid() && CheckAuthenticode(path, file.GetPlatformFile());
+}
+
 CheckResult DownloadLatest(const base::FilePath& cache, std::string current_version) {
   return Download(cache, current_version, true);
 }
@@ -259,6 +328,7 @@ void WindowsUpdater::InstallOnExit() {
   base::CommandLine command(base::CommandLine::ForCurrentProcess()->GetProgram());
   command.AppendSwitchPath("zitter-update-installer", InstallerPath(cache_, *pending_));
   command.AppendSwitchASCII("zitter-update-sha256", pending_->sha256);
+  command.AppendSwitchASCII("zitter-update-signature", pending_->signature);
   command.AppendSwitchASCII("zitter-update-version", pending_->version);
   command.AppendSwitchASCII("zitter-update-size", base::NumberToString(pending_->size));
   command.AppendSwitchASCII("zitter-update-parent", base::NumberToString(base::GetCurrentProcId()));
@@ -277,9 +347,12 @@ std::optional<int> RunWindowsUpdateHelper() {
   updates::Release release;
   release.version = args->GetSwitchValueASCII("zitter-update-version");
   release.sha256 = args->GetSwitchValueASCII("zitter-update-sha256");
+  release.signature = args->GetSwitchValueASCII("zitter-update-signature");
   const base::Version candidate(release.version);
   if (!candidate.IsValid() || candidate.components().size() != 3 ||
-      candidate.GetString() != release.version) return 1;
+      candidate.GetString() != release.version ||
+      candidate.CompareTo(base::Version(base::WideToUTF8(ZITTER_VERSION_SHORT))) <= 0)
+    return 1;
   uint32_t parent = 0;
   if (!base::StringToInt64(args->GetSwitchValueASCII("zitter-update-size"), &release.size) ||
       release.size <= 0 || release.size > kMaxInstaller || release.sha256.size() != 64 ||

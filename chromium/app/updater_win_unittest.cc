@@ -7,6 +7,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/values.h"
 #include "crypto/hash.h"
+#include "crypto/sign.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace zitter::updates {
@@ -94,21 +95,57 @@ TEST(WindowsUpdater, RequiresBoundedIntegralDownloadSize) {
     EXPECT_FALSE(Parse(fixture));
   }
 }
+TEST(WindowsUpdater, ManifestBindsProductVersionSizeAndDigest) {
+  const auto secret = crypto::keypair::PrivateKey::GenerateEd25519();
+  const auto key = base::HexEncode(secret.ToEd25519PublicKey());
+  auto release = Parse(Fixture()).value();
+  const auto body = ManifestBody(release);
+  EXPECT_EQ(body, "Zitter-Windows-x64-Update-v1\n0.3.0\n4\n" + release.sha256 + "\n");
+  const auto signature = base::HexEncode(
+      crypto::sign::Sign(crypto::sign::ED25519, secret, base::as_byte_span(body)));
+  const auto manifest = body + signature;
+  EXPECT_TRUE(VerifyManifest(release, manifest, key));
+  EXPECT_FALSE(VerifyManifest(release, manifest, ""));
+  EXPECT_FALSE(VerifyManifest(release, manifest, std::string(64, '0')));
+  EXPECT_FALSE(VerifyManifest(release, manifest,
+      base::HexEncode(crypto::keypair::PrivateKey::GenerateEd25519().ToEd25519PublicKey())));
+  EXPECT_FALSE(VerifyManifest(release, manifest + "\n", key));
+  EXPECT_FALSE(VerifyManifest(release, manifest.substr(0, manifest.size() - 1), key));
+  EXPECT_FALSE(VerifyManifest(release, body + std::string(128, '0'), key));
+  EXPECT_FALSE(VerifyManifest(release, "other" + manifest, key));
+  for (int field = 0; field < 3; ++field) {
+    auto changed = release;
+    if (field == 0) changed.version = "0.3.1";
+    if (field == 1) ++changed.size;
+    if (field == 2) changed.sha256 = std::string(64, 'a');
+    EXPECT_FALSE(VerifyManifest(changed, ManifestBody(changed) + signature, key));
+  }
+}
+
 TEST(WindowsUpdater, DetectsCorruptionTruncationAndMissingInstaller) {
   base::ScopedTempDir directory;
   ASSERT_TRUE(directory.CreateUniqueTempDir());
   const auto path = directory.GetPath().AppendASCII("setup.exe");
   auto release = Parse(Fixture());
   ASSERT_TRUE(release);
-  EXPECT_FALSE(VerifyInstaller(path, *release));
+  const auto matches = [&]() {
+    base::File file(path, base::File::FLAG_OPEN | base::File::FLAG_READ);
+    return MatchesInstallerDigest(file, *release);
+  };
+  EXPECT_FALSE(matches());
   ASSERT_TRUE(base::WriteFile(path, "MZhi"));
-  EXPECT_TRUE(VerifyInstaller(path, *release));
+  EXPECT_TRUE(matches());
+  EXPECT_FALSE(VerifyInstaller(path, *release));
+  {
+    base::File file(path, base::File::FLAG_OPEN | base::File::FLAG_READ);
+    EXPECT_FALSE(HasTrustedAuthenticode(path, file));
+  }
   ASSERT_TRUE(base::WriteFile(path, "MZno"));
-  EXPECT_FALSE(VerifyInstaller(path, *release));
+  EXPECT_FALSE(matches());
   ASSERT_TRUE(base::WriteFile(path, "MZ"));
-  EXPECT_FALSE(VerifyInstaller(path, *release));
+  EXPECT_FALSE(matches());
   ASSERT_TRUE(base::WriteFile(path, "MZhiextra"));
-  EXPECT_FALSE(VerifyInstaller(path, *release));
+  EXPECT_FALSE(matches());
 }
 // Opt-in release smoke: real WinHTTP, redirects, streaming, digest and cache.
 // Downloads the public installer (~200 MB); never launches or installs it.

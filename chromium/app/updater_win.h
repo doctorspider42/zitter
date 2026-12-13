@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "base/files/file_path.h"
+#include "base/files/file.h"
 #include "base/functional/callback.h"
 #include "base/memory/weak_ptr.h"
 
@@ -22,7 +23,16 @@ struct Release {
   std::string url;
   std::string sha256;
   int64_t size = 0;
+  std::string signature = {};
 };
+// The release signing key is provisioned in source before distribution.
+// Never trust an update server, environment variable or switch for this key.
+inline constexpr char kUpdatePublicKeyHex[] = "";
+std::string ManifestBody(const Release& release);
+bool VerifyManifest(const Release& release, std::string_view manifest,
+                    std::string_view public_key_hex);
+bool MatchesInstallerDigest(base::File& file, const Release& release);
+bool HasTrustedAuthenticode(const base::FilePath& path, base::File& file);
 enum class CheckStatus { kReady, kAvailable, kNoUpdate, kFailed };
 struct CheckResult {
   CheckStatus status;

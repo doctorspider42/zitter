@@ -8,6 +8,8 @@
 #include "base/callback_list.h"
 #include "base/functional/bind.h"
 #include "base/i18n/rtl.h"
+#include "base/memory/weak_ptr.h"
+#include "base/task/bind_post_task.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
@@ -47,6 +49,33 @@ std::string DefaultAcceptLanguages() {
     return "pl,en-US,en";
   return "en-US,en";
 }
+
+// Wait only for this profile's first complete engine. Subsequent list updates
+// keep using the previous complete engine until its replacement is ready.
+class InitialAdblockThrottle final : public content::NavigationThrottle {
+ public:
+  explicit InitialAdblockThrottle(content::NavigationThrottleRegistry& registry)
+      : NavigationThrottle(registry) {}
+
+  const char* GetNameForLogging() override { return "ZitterInitialAdblock"; }
+
+  ThrottleCheckResult WillStartRequest() override {
+    auto* profile = static_cast<ProfileContext*>(
+        navigation_handle()->GetWebContents()->GetBrowserContext());
+    if (!profile->WaitingForInitialAdblock())
+      return PROCEED;
+    // The engine posts per-page renderer preference updates before notifying
+    // us. Queue Resume behind those updates, and cancel it with the navigation.
+    subscription_ = profile->OnInitialAdblockReady(base::BindPostTaskToCurrentDefault(
+        base::BindOnce(&InitialAdblockThrottle::ContinueNavigation, weak_.GetWeakPtr())));
+    return DEFER;
+  }
+
+ private:
+  void ContinueNavigation() { Resume(); }
+  base::CallbackListSubscription subscription_;
+  base::WeakPtrFactory<InitialAdblockThrottle> weak_{this};
+};
 
 class HttpsOnlyThrottle final : public content::NavigationThrottle {
  public:
@@ -177,6 +206,14 @@ void ApplyBrowsingNetworkPreferences(content::BrowserContext& context,
       prefs.BrowsingFlag("third_party_cookies"));
   partition->GetNetworkContext()->SetAcceptLanguage(
       net::HttpUtil::GenerateAcceptLanguageHeader(BrowsingAcceptLanguages(prefs)));
+}
+
+void AddInitialAdblockThrottle(content::NavigationThrottleRegistry& registry) {
+  auto& navigation = registry.GetNavigationHandle();
+  auto* profile = static_cast<ProfileContext*>(
+      navigation.GetWebContents()->GetBrowserContext());
+  if (navigation.GetURL().SchemeIsHTTPOrHTTPS() && profile->WaitingForInitialAdblock())
+    registry.AddThrottle(std::make_unique<InitialAdblockThrottle>(registry));
 }
 
 void AddHttpsOnlyThrottle(content::NavigationThrottleRegistry& registry) {

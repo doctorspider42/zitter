@@ -122,6 +122,8 @@ class ProfileContext final : public content::BrowserContext {
   void SetAdblockFilterTexts(std::shared_ptr<const std::vector<std::string>> texts,
                              base::OnceClosure ready);
   bool IsAdblockBuilding() const;
+  bool WaitingForInitialAdblock() const;
+  base::CallbackListSubscription OnInitialAdblockReady(base::OnceClosure ready);
   base::CallbackListSubscription ObserveAdblockSettings(base::RepeatingClosure changed);
   std::vector<std::string> AdblockRules() const;
   bool SetAdblockRules(std::vector<std::string> rules);

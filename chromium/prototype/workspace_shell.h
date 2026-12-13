@@ -693,6 +693,8 @@ class WorkspaceShell final : public ui::EventHandler,
     size_t extensions = 0;
     std::vector<std::u16string> workspace_names;
   };
+  void SetupSyncKey(std::string generated,
+                    base::OnceCallback<void(std::string, bool, bool)> done);
   void ReviewSyncRemoval(views::Widget* owner,
                          base::OnceCallback<void(std::optional<bool>)> done);
   void ReviewBookmarkImport(BookmarkImportPreview preview, bool has_local_data,

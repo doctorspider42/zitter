@@ -18,10 +18,16 @@ application benchmark disables update checks for that run.
 The updater accepts only a strictly newer three-component version and the exact
 `Zitter-vVERSION-windows-x64-setup.exe` asset from
 `doctorspider42/zitter`. Drafts, prereleases, missing Windows installers and
-assets without GitHub's SHA-256 digest are ignored. HTTPS requests use the system
+assets without GitHub's SHA-256 digest are ignored. Before offering a candidate,
+the browser fetches the installer URL with `.update-signature` appended. The
+Ed25519 signature must match the key compiled into the browser. Missing keys,
+missing manifests and incorrect signatures fail the check. HTTPS requests use the system
 proxy and certificate validation; HTTPS-to-HTTP redirects are refused. Downloads
 are bounded to the advertised size, with a 600 MiB upper limit, and their size
-and SHA-256 must match before they become installable. Partial downloads are
+and SHA-256 must match. Windows must also trust the embedded Authenticode
+signature. The helper repeats these checks on the installer before launch,
+using the same compiled key and refusing rollback relative to either the
+running or installed version. Partial downloads are
 never executed. Network errors leave the running browser untouched.
 
 The installer is cached in the current user-data directory's `Updates` folder.
@@ -42,9 +48,48 @@ again.
 
 An installation for the current user updates without elevation. An all-users
 installation requires the normal Windows UAC prompt; declining it leaves the
-installed version in place. Builds currently have no Authenticode certificate.
-The digest verifies the downloaded GitHub artifact; it does not constitute an
-Authenticode signature.
+installed version in place.
+
+## Manual distribution
+
+The Windows 1.0.0 build has no provisioned update key. Download the installer
+or portable ZIP from the project release page and compare its SHA-256 with
+the published checksum. The Windows files are unsigned. This build requires
+a manual upgrade even when a later release supplies signed updates.
+
+## Provisioning a signed Windows release
+
+The empty `kUpdatePublicKeyHex` in `chromium/app/updater_win.h` is intentional
+until the publisher provisions a key. An unprovisioned build cannot install
+updates. Before distributing the first signed build, pin the 32-byte Ed25519
+public key as 64 hex digits, review the fingerprint independently and rebuild.
+Keep the private key outside the checkout and GitHub. Distribute the first
+trusted installer independently. Changing the pin without a transition release
+requires another manual bootstrap.
+
+On the Windows release host install SignTool and OpenSSL 3 or later. Set
+`ZITTER_UPDATE_CERTIFICATE` to the thumbprint of the signing certificate in
+the current user store, `ZITTER_UPDATE_TIMESTAMP` to the HTTPS RFC 3161 service
+and `ZITTER_UPDATE_KEY_FILE` to the protected external Ed25519 PEM file.
+The unattended signer needs noninteractive access to both keys. The nightly
+packager checks the inputs, signs the final self-extracting EXE, verifies it,
+tests the embedded ZIP, then signs and verifies the manifest before collecting
+checksums. With no variables it produces an unsigned rehearsal. Partial
+configuration fails the run. For manual packaging use the same tool on the
+audited installer before computing release checksums.
+
+```powershell
+python tools/sign_windows_update.py $setup $freshDirectory --certificate $env:ZITTER_UPDATE_CERTIFICATE --timestamp $env:ZITTER_UPDATE_TIMESTAMP --key $env:ZITTER_UPDATE_KEY_FILE
+```
+
+The manifest is ASCII. Four LF-terminated lines contain
+`Zitter-Windows-x64-Update-v1`, the canonical three-component version without
+`v`, the decimal installer length, and lowercase SHA-256 hex. The remaining
+128 hex characters encode the Ed25519 signature of those exact four lines.
+There is no trailing newline. Publish the installer and its adjacent
+`.exe.update-signature` together. Before publication verify a signed install
+and upgrade on a disposable Windows machine. Never reuse an earlier manifest
+after timestamping or changing the installer.
 
 Versions before 0.3.0 have no updater and need one manual installer update.
 

@@ -99,6 +99,7 @@ mod ffi {
     struct TimelineMark { t_ms: i64, workspace: String, name: String }
     #[derive(Debug)]
     enum TimelineRecord { Skip, Append, Replace }
+    struct TimelineChange { frame: TimelineFrame, replace: bool }
     struct TimelineStats { frames: usize, marks: usize, bytes: usize }
     struct TimelineBounds { valid: bool, first_ms: i64, last_ms: i64 }
     struct TimelineMoment { tabs: Vec<TimelineTab>, active: i32, open_at_t: Vec<bool>, profile: String }
@@ -422,6 +423,8 @@ mod ffi {
         fn timeline_forget(self: &mut Timeline, profile: &str, from_ms: i64, to_ms: i64) -> bool;
         fn timeline_forget_workspace(self: &mut Timeline, workspace: &str, from_ms: i64, to_ms: i64) -> bool;
         fn timeline_clear(self: &mut Timeline);
+        fn timeline_snapshot(self: &mut Timeline) -> Box<Timeline>;
+        fn timeline_changes(self: &Timeline) -> Vec<TimelineChange>;
         fn timeline_frames(self: &Timeline) -> Vec<TimelineFrame>;
         fn timeline_marks(self: &Timeline) -> Vec<TimelineMark>;
         fn timeline_stats(self: &Timeline) -> TimelineStats;

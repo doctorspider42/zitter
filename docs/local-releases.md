@@ -325,8 +325,11 @@ built and verified output:
 python tools/package_win.py --out .chromium/src/out/ZitterWinContent --setup .chromium/src/out/ZitterWinContent/zitter_setup.exe --destination build/content-installer --third-party-licenses build/license-audit/windows-content/THIRD_PARTY_LICENSES.txt
 ```
 
-Inspect the actual outputs and Authenticode status; the documented installer
-currently ships unsigned. Never upload a lone browser EXE without its runtime
+Follow [Windows update signing](windows-updates.md#provisioning-a-signed-windows-release)
+before computing final checksums. Include the signed setup EXE and its
+`.exe.update-signature` in the release assets. If a publisher explicitly chooses a manual
+Windows release without signing, disclose the unsigned installer and lack of
+in-app updates in the release notes. Do not supply a placeholder signature. Never upload a lone browser EXE without its runtime
 resources. Earlier tags, including the original v0.1.0 source, predate this port:
 Windows changes on current main require a new product version rather than being
 attached as if built from the older tag. The version embedded in the executable

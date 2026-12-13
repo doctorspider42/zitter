@@ -1231,6 +1231,24 @@ def verify_windows_key_failure(executable, root, origin):
         raise SystemExit("A failed Windows key lookup changed the saved session")
     state_file.write_bytes(original)
 
+    # A valid provider and empty cookie stores must not let tabs load before
+    # the independently scheduled login verification completes.
+    with tempfile.TemporaryDirectory(prefix="zitter-content-probe-") as directory:
+        isolated = Path(directory).resolve()
+        (isolated / WINDOWS_LOCAL_STATE).write_text(json.dumps({
+            "os_crypt": {"encrypted_key": new_wrapped_windows_key()}}), encoding="utf-8")
+        (isolated / SESSION_FILE).write_text(json.dumps(seed_session(origin)), encoding="utf-8")
+        login = isolated / PROFILES[1] / "Login Data"
+        login.parent.mkdir()
+        with closing(sqlite3.connect(login)) as db, db:
+            db.execute("CREATE TABLE logins(password_value BLOB)")
+            db.execute("INSERT INTO logins VALUES (?)", (b"v10invalid",))
+        before = login.read_bytes()
+        require_rejection(launch(executable, isolated, origin, ["--enable-logging=stderr"]),
+                          "could not verify its login stores")
+        if login.read_bytes() != before:
+            raise SystemExit("Rejected startup changed the invalid login database")
+
 
 def make_signing_key(openssl, path):
     private_pem = subprocess.run(
@@ -5116,7 +5134,7 @@ for index in 0..<document.pageCount {
                     ])
                     markers = result.stdout.splitlines()
                     if result.returncode or COMMAND_CENTER_MARKER not in markers or MARKER not in markers:
-                        raise SystemExit(f"Command Center {phase} failed.\n{result.stdout}\n{result.stderr}")
+                        raise SystemExit(f"Command Center {phase} failed ({result.returncode:#x}).\n{result.stdout}\n{result.stderr}")
                     tools = json.loads((root / "ZitterTools.json").read_text(encoding="utf-8"))
                     shortcuts = {entry["id"]: entry["chord"] for entry in tools["shortcuts"]}
                     usage, = tools["command_usage"]

@@ -42,6 +42,7 @@ void AttachBrowsingPreferences(content::WebContents& page);
 // Upgrades top-level http:// navigations to https:// when the profile asks
 // for HTTPS only.
 void AddHttpsOnlyThrottle(content::NavigationThrottleRegistry& registry);
+void AddInitialAdblockThrottle(content::NavigationThrottleRegistry& registry);
 
 }  // namespace zitter::content_embedder
 

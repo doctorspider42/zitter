@@ -23,12 +23,13 @@ struct ShardSet {
   base::DictValue index;
   std::map<std::string, std::string> blobs;
 };
-std::optional<ShardSet> WriteShards(const base::DictValue& ledger);
-std::optional<base::DictValue> ReadIndex(std::string_view json);
+std::optional<ShardSet> WriteShards(const base::DictValue& ledger, const std::string& secret);
+std::optional<std::string> WriteIndex(base::DictValue shards, const std::string& secret);
+std::optional<base::DictValue> ReadIndex(std::string_view json, const std::string& secret);
 bool MatchesShardKey(std::string_view key, const base::DictValue& shard);
 std::optional<base::DictValue> ReadShard(std::string_view key, std::string_view digest,
-                                        std::string_view json);
-base::DictValue CacheShards(base::DictValue ledger);
+                                        std::string_view json, const std::string& secret);
+base::DictValue CacheShards(base::DictValue ledger, const std::string& secret);
 // A collection contains ordered pins. The ledger retains a version per pin,
 // including tombstones, so a device returning from offline cannot undo deletions.
 base::DictValue RecordEdits(const base::DictValue& previous,
@@ -50,6 +51,6 @@ struct FolderResult {
 };
 std::optional<FolderResult> ExchangeFolder(base::FilePath folder, std::string device,
                                            base::DictValue local, bool read_only,
-                                           base::DictValue cache);
+                                           base::DictValue cache, const std::string& secret);
 }
 #endif

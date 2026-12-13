@@ -8,6 +8,7 @@
 #include <string>
 
 #include "base/base64.h"
+#include "base/containers/heap_array.h"
 #include "base/feature_list.h"
 #include "base/features.h"
 #include "base/files/file_enumerator.h"
@@ -24,11 +25,128 @@
 #include "chromium/prototype/workspace_session.h"
 #include "chromium/prototype/workspace_shell.h"
 #include "chromium/prototype/workspace_urls.h"
+#include "crypto/hash.h"
 
 namespace zitter::content_embedder {
 namespace {
 
 constexpr size_t kMaxSessionBytes = 16 * 1024 * 1024;
+constexpr size_t kInlineFieldBytes = 128 * 1024;
+constexpr size_t kMaxPartBytes = 128 * 1024 * 1024;
+constexpr size_t kMaxExpandedBytes = 256 * 1024 * 1024;
+constexpr char kPartsKey[] = "session_parts_v1";
+
+std::string PartDigest(std::string_view bytes) {
+  return base::HexEncode(crypto::hash::Sha256(bytes));
+}
+
+bool ValidPartDigest(std::string_view name) {
+  return name.size() == 64 && std::ranges::all_of(name, [](char c) {
+    return base::IsAsciiDigit(c) || (c >= 'A' && c <= 'F');
+  });
+}
+
+bool ExpandSessionParts(const base::FilePath& path, base::DictValue& session) {
+  auto parts = session.Extract(kPartsKey);
+  if (!parts)
+    return true;
+  const auto dir = path.AddExtension(FILE_PATH_LITERAL("parts"));
+  if (!parts->is_dict() || parts->GetDict().empty() ||
+      parts->GetDict().size() > kMaxContentWorkspaces + 32 || base::IsLink(dir))
+    return false;
+  size_t remaining = kMaxExpandedBytes;
+  for (const auto [field, digest] : parts->GetDict()) {
+    if (field == kPartsKey || session.contains(field) || !digest.is_string() ||
+        !ValidPartDigest(digest.GetString()))
+      return false;
+    const auto file = dir.AppendASCII(digest.GetString());
+    std::string bytes;
+    if (base::IsLink(file) ||
+        !base::ReadFileToStringWithMaxSize(file, &bytes, std::min(kMaxPartBytes, remaining)) ||
+        PartDigest(bytes) != digest.GetString())
+      return false;
+    remaining -= bytes.size();
+    auto value = base::JSONReader::Read(bytes, base::JSON_PARSE_RFC);
+    if (!value)
+      return false;
+    session.Set(field, std::move(*value));
+  }
+  return true;
+}
+
+// Avoid materializing another copy of a potentially 128 MiB part just to
+// compare it. Check the length and every byte before reusing the file.
+bool SameSessionPart(const base::FilePath& path, std::string_view expected) {
+  base::File file(path, base::File::FLAG_OPEN | base::File::FLAG_READ);
+  if (!file.IsValid() || file.GetLength() != static_cast<int64_t>(expected.size()))
+    return false;
+  auto buffer = base::HeapArray<uint8_t>::Uninit(128 * 1024);
+  auto remaining = base::as_byte_span(expected);
+  while (!remaining.empty()) {
+    const size_t count = std::min(buffer.size(), remaining.size());
+    auto block = buffer.as_span().first(count);
+    if (!file.ReadAndCheck(expected.size() - remaining.size(), block) ||
+        block != remaining.first(count))
+      return false;
+    remaining = remaining.subspan(count);
+  }
+  return true;
+}
+
+// The workspace lock and sequenced writer serialize commits. A crash before
+// the index replacement leaves the old graph intact. A later successful save
+// also collects orphan parts from any interrupted commit.
+bool WriteSessionParts(const base::FilePath& path, const base::DictValue& session) {
+  const auto dir = path.AddExtension(FILE_PATH_LITERAL("parts"));
+  if (base::IsLink(path) || base::IsLink(dir))
+    return false;
+  base::DictValue index;
+  base::DictValue parts;
+  std::set<std::string> keep;
+  size_t remaining = kMaxExpandedBytes;
+  for (const auto [field, value] : session) {
+    const auto bytes = base::WriteJson(value);
+    if (!bytes || bytes->size() > kMaxPartBytes)
+      return false;
+    if (bytes->size() <= kInlineFieldBytes) {
+      index.Set(field, value.Clone());
+      continue;
+    }
+    if (bytes->size() > remaining)
+      return false;
+    remaining -= bytes->size();
+    if (keep.empty() && !base::CreateDirectory(dir))
+      return false;
+    auto digest = PartDigest(*bytes);
+    const auto file = dir.AppendASCII(digest);
+    if (base::IsLink(file))
+      return false;
+    if (base::PathExists(file)) {
+      if (!SameSessionPart(file, *bytes))
+        return false;
+    } else if (!base::ImportantFileWriter::WriteFileAtomically(file, *bytes)) {
+      return false;
+    }
+    keep.insert(digest);
+    parts.Set(field, std::move(digest));
+  }
+  if (!parts.empty())
+    index.Set(kPartsKey, std::move(parts));
+  const auto json = base::WriteJson(index);
+  if (!json || json->size() > kMaxSessionBytes ||
+      !base::ImportantFileWriter::WriteFileAtomically(path, *json))
+    return false;
+  if (base::DirectoryExists(dir) && !base::IsLink(dir)) {
+    base::FileEnumerator files(dir, false, base::FileEnumerator::FILES);
+    for (auto file = files.Next(); !file.empty(); file = files.Next()) {
+      const auto name = file.BaseName().MaybeAsASCII();
+      if (ValidPartDigest(name) && !keep.contains(name) && !base::IsLink(file) &&
+          !base::DeleteFile(file))
+        LOG(WARNING) << "Could not remove an obsolete session part";
+    }
+  }
+  return true;
+}
 constexpr char kFactoryResetMarker[] = "FactoryResetPending";
 constexpr std::string_view kFactoryResetValue = "zitter-factory-reset-v1\n";
 
@@ -417,6 +535,7 @@ std::optional<std::vector<prototype::PinnedItem>> ReadPins(
   std::vector<prototype::PinnedItem> pins;
   if (list.size() > prototype::kMaxWorkspaceSessionTabs)
     return std::nullopt;
+  pins.reserve(list.size());
   std::set<std::string_view> seen;
   std::set<std::string_view> folders;
   for (const auto& value : list) {
@@ -438,12 +557,12 @@ std::optional<std::vector<prototype::PinnedItem>> ReadPins(
         !folder || !profile_pin || (*profile_pin && (*folder || !parent->empty()))) {
       return std::nullopt;
     }
-    const GURL target(*url);
+    GURL target(*url);
     if (*folder ? !url->empty() : url->empty() || !CanRestoreWorkspaceURL(target))
       return std::nullopt;
     if (*folder)
       folders.insert(*id);
-    prototype::PinnedItem item{*id, *parent, *title, target, *folder, *profile_pin};
+    prototype::PinnedItem item{*id, *parent, *title, std::move(target), *folder, *profile_pin};
     if (pin->contains("custom_title")) {
       const auto* custom = pin->FindString("custom_title");
       if (!custom || custom->size() > 1024 || *folder)
@@ -515,6 +634,15 @@ std::optional<ProfileFavorites> ReadContentProfileFavorites(
     const auto* entry = session.FindDict(workspace.id);
     if (!entry)
       continue;
+    // Current sessions store favorites separately. IsValidSession still
+    // decodes and validates every local pin. Avoid doing that a second time
+    // here unless the workspace includes legacy profile favorites.
+    if (const auto* list = entry->FindList("pins");
+        list && std::ranges::all_of(*list, [](const auto& value) {
+          return value.is_dict() && value.GetDict().FindBool("profile_pin") == false;
+        })) {
+      continue;
+    }
     auto pins = ReadWorkspacePins(*entry);
     if (!pins)
       return std::nullopt;
@@ -540,6 +668,7 @@ std::optional<ProfileFavorites> ReadContentProfileFavorites(
 
 base::ListValue WriteWorkspacePins(const std::vector<prototype::PinnedItem>& pins) {
   base::ListValue result;
+  result.reserve(pins.size());
   for (const auto& pin : pins) {
     auto item = base::DictValue()
                     .Set("id", pin.id)
@@ -564,10 +693,10 @@ base::ListValue WriteWorkspacePins(const std::vector<prototype::PinnedItem>& pin
 }
 
 bool CanRestoreWorkspaceURL(const GURL& url) {
+  if (url.is_valid() && url.SchemeIsHTTPOrHTTPS())
+    return !url.has_username() && !url.has_password();
   return url.is_empty() || prototype::IsNativePageTabUrl(url) ||
-         url == GURL(prototype::kExtensionsTabUrl) ||
-         (url.is_valid() && url.SchemeIsHTTPOrHTTPS() &&
-          !url.has_username() && !url.has_password());
+         url == GURL(prototype::kExtensionsTabUrl);
 }
 
 bool ValidateContentWorkspaceSession(const base::DictValue& session) {
@@ -578,9 +707,7 @@ bool WriteContentWorkspaceSession(const base::FilePath& path,
                                   const base::DictValue& session) {
   if (!IsValidSession(session))
     return false;
-  const auto json = base::WriteJson(session);
-  return json && json->size() <= kMaxSessionBytes && !base::IsLink(path) &&
-         base::ImportantFileWriter::WriteFileAtomically(path, *json);
+  return WriteSessionParts(path, session);
 }
 
 void CleanRemovedContentProfiles(
@@ -719,7 +846,7 @@ std::optional<base::DictValue> ReadContentWorkspaceSession(
   if (!base::ReadFileToStringWithMaxSize(path, &json, kMaxSessionBytes))
     return std::nullopt;
   auto session = base::JSONReader::ReadDict(json, base::JSON_PARSE_RFC);
-  if (!session || !IsValidSession(*session))
+  if (!session || !ExpandSessionParts(path, *session) || !IsValidSession(*session))
     return std::nullopt;
   return session;
 }

@@ -18,6 +18,9 @@
 #include "chromium/prototype/workspace_session.h"
 #include "components/crx_file/id_util.h"
 #include "crypto/hash.h"
+#include "crypto/aead.h"
+#include "crypto/hmac.h"
+#include "base/rand_util.h"
 
 namespace zitter::content_embedder::bookmark_sync {
 bool CanSyncTabUrl(const GURL& url) {
@@ -509,7 +512,57 @@ bool ValidShardKey(std::string_view key) {
 }
 }
 
-std::optional<ShardSet> WriteShards(const base::DictValue& ledger) {
+namespace {
+// An empty secret is reserved for previously configured v2 connections.
+constexpr size_t kNonceBytes = 12;
+auto SyncSubkey(std::string_view secret, std::string_view purpose) {
+  return crypto::hmac::SignSha256(base::as_byte_span(secret), base::as_byte_span(purpose));
+}
+
+std::string BlobId(std::string_view json, const std::string& secret) {
+  if (secret.empty()) return Digest(json);
+  return base::HexEncodeLower(crypto::hmac::SignSha256(
+      SyncSubkey(secret, "Zitter v3 id"), base::as_byte_span(json)));
+}
+
+std::optional<std::string> Encode(std::string json, const std::string& secret,
+                                  std::string_view context, size_t limit) {
+  if (!secret.empty()) {
+    if (secret.size() != 32) return std::nullopt;
+    auto nonce = base::RandBytesAsVector(kNonceBytes);
+    auto sealed = crypto::aead::Seal(crypto::aead::AES_256_GCM,
+        SyncSubkey(secret, "Zitter v3 encryption"), base::as_byte_span(json),
+        nonce, base::as_byte_span(context));
+    if (sealed.empty()) return std::nullopt;
+    json.assign(base::as_string_view(nonce));
+    json.append(base::as_string_view(sealed));
+  }
+  if (json.size() > limit) return std::nullopt;
+  return json;
+}
+
+std::optional<std::string> Decode(std::string_view bytes, const std::string& secret,
+                                  std::string_view context, size_t limit) {
+  if (bytes.size() > limit) return std::nullopt;
+  if (secret.empty()) return std::string(bytes);
+  if (secret.size() != 32 || bytes.size() <= kNonceBytes) return std::nullopt;
+  auto input = base::as_byte_span(bytes);
+  auto opened = crypto::aead::Open(crypto::aead::AES_256_GCM,
+      SyncSubkey(secret, "Zitter v3 encryption"), input.subspan(kNonceBytes),
+      input.first(kNonceBytes), base::as_byte_span(context));
+  if (!opened) return std::nullopt;
+  return std::string(base::as_string_view(*opened));
+}
+}  // namespace
+
+std::optional<std::string> WriteIndex(base::DictValue shards, const std::string& secret) {
+  auto json = base::WriteJson(base::DictValue().Set("format", secret.empty() ? 2 : 3)
+                                             .Set("shards", std::move(shards)));
+  if (!json) return std::nullopt;
+  return Encode(std::move(*json), secret, "Zitter v3 index", kMaxIndexBytes);
+}
+
+std::optional<ShardSet> WriteShards(const base::DictValue& ledger, const std::string& secret) {
   std::map<std::string, base::DictValue> groups;
   for (const auto [scope, value] : ledger) {
     auto key = ShardKey(scope);
@@ -526,16 +579,21 @@ std::optional<ShardSet> WriteShards(const base::DictValue& ledger) {
   for (const auto& [key, group] : groups) {
     auto json = base::WriteJson(group);
     if (!json || json->size() > kMaxShardBytes) return std::nullopt;
-    result.index.Set(key, Digest(*json));
-    result.blobs.emplace(key, std::move(*json));
+    const auto digest = BlobId(*json, secret);
+    auto blob = Encode(std::move(*json), secret, digest, kMaxShardBytes);
+    if (!blob) return std::nullopt;
+    result.index.Set(key, digest);
+    result.blobs.emplace(key, std::move(*blob));
   }
   return result;
 }
 
-std::optional<base::DictValue> ReadIndex(std::string_view json) {
-  if (json.size() > kMaxIndexBytes) return std::nullopt;
+std::optional<base::DictValue> ReadIndex(std::string_view json, const std::string& secret) {
+  auto decoded = Decode(json, secret, "Zitter v3 index", kMaxIndexBytes);
+  if (!decoded) return std::nullopt;
+  json = *decoded;
   auto value = base::JSONReader::ReadDict(json, base::JSON_PARSE_RFC);
-  if (!value || value->FindInt("format") != 2 || value->size() != 2)
+  if (!value || value->FindInt("format") != (secret.empty() ? 2 : 3) || value->size() != 2)
     return std::nullopt;
   auto shards = value->Extract("shards");
   if (!shards || !shards->is_dict() || shards->GetDict().size() > kMaxScopes)
@@ -548,8 +606,10 @@ std::optional<base::DictValue> ReadIndex(std::string_view json) {
 }
 
 std::optional<base::DictValue> ReadShard(std::string_view key, std::string_view digest,
-                                        std::string_view json) {
-  if (json.size() > kMaxShardBytes || Digest(json) != digest) return std::nullopt;
+                                        std::string_view json, const std::string& secret) {
+  auto decoded = Decode(json, secret, digest, kMaxShardBytes);
+  if (!decoded || BlobId(*decoded, secret) != digest) return std::nullopt;
+  json = *decoded;
   auto shard = base::JSONReader::ReadDict(json, base::JSON_PARSE_RFC);
   if (!shard || !MatchesShardKey(key, *shard)) return std::nullopt;
   base::DictValue validated;
@@ -563,14 +623,14 @@ bool MatchesShardKey(std::string_view key, const base::DictValue& shard) {
   });
 }
 
-base::DictValue CacheShards(base::DictValue ledger) {
+base::DictValue CacheShards(base::DictValue ledger, const std::string& secret) {
   UpgradeLegacyTabs(ledger);
   base::DictValue cache;
-  auto shards = WriteShards(ledger);
+  auto shards = WriteShards(ledger, secret);
   if (!shards) return cache;
   for (const auto& [key, json] : shards->blobs) {
     const auto& digest = *shards->index.FindString(key);
-    if (auto shard = ReadShard(key, digest, json))
+    if (auto shard = ReadShard(key, digest, json, secret))
       cache.Set(digest, std::move(*shard));
   }
   return cache;
@@ -578,14 +638,14 @@ base::DictValue CacheShards(base::DictValue ledger) {
 
 std::optional<FolderResult> ExchangeFolder(base::FilePath folder, std::string device,
                                           base::DictValue local, bool read_only,
-                                          base::DictValue cache) {
+                                          base::DictValue cache, const std::string& secret) {
   if (!base::DirectoryExists(folder)) return std::nullopt;
   const auto dir = folder.AppendASCII("Zitter Bookmarks");
   if (base::IsLink(dir) || !base::CreateDirectory(dir)) return std::nullopt;
-  const auto shard_dir = dir.AppendASCII("sync-v2");
+  const auto shard_dir = dir.AppendASCII(secret.empty() ? "sync-v2" : "sync-v3");
   if (base::IsLink(shard_dir)) return std::nullopt;
   if (cache.empty() && !local.empty())
-    cache = CacheShards(local.Clone());
+    cache = CacheShards(local.Clone(), secret);
   base::DictValue next_cache;
   std::set<std::string> migrated;
   base::DictValue previous;
@@ -599,7 +659,7 @@ std::optional<FolderResult> ExchangeFolder(base::FilePath folder, std::string de
     std::string json;
     if (base::IsLink(path) ||
         !base::ReadFileToStringWithMaxSize(path, &json, kMaxIndexBytes)) return std::nullopt;
-    auto index = ReadIndex(json);
+    auto index = ReadIndex(json, secret);
     if (!index) return std::nullopt;
     for (const auto [key, value] : *index) {
       const auto& digest = value.GetString();
@@ -610,7 +670,7 @@ std::optional<FolderResult> ExchangeFolder(base::FilePath folder, std::string de
         auto cached = cache.Extract(digest);
         if (!cached) {
           if (!base::ReadFileToStringWithMaxSize(blob, &json, kMaxShardBytes)) return std::nullopt;
-          auto shard = ReadShard(key, digest, json);
+          auto shard = ReadShard(key, digest, json, secret);
           if (!shard) return std::nullopt;
           cached = base::Value(std::move(*shard));
         }
@@ -622,7 +682,7 @@ std::optional<FolderResult> ExchangeFolder(base::FilePath folder, std::string de
     if (peer == device) previous = std::move(*index);
   }
   base::FileEnumerator files(dir, false, base::FileEnumerator::FILES, FILE_PATH_LITERAL("*.json"));
-  for (auto path = files.Next(); !path.empty(); path = files.Next()) {
+  for (auto path = files.Next(); secret.empty() && !path.empty(); path = files.Next()) {
     const auto peer = path.BaseName().RemoveExtension().AsUTF8Unsafe();
     if (!base::Uuid::ParseLowercase(peer).is_valid() || migrated.contains(peer)) continue;
     std::string data;
@@ -634,7 +694,7 @@ std::optional<FolderResult> ExchangeFolder(base::FilePath folder, std::string de
   UpgradeLegacyTabs(local);
   if (!Materialize(local)) return std::nullopt;
   if (!read_only) {
-    auto plan = WriteShards(local);
+    auto plan = WriteShards(local, secret);
     if (!plan || !base::CreateDirectory(shard_dir)) return std::nullopt;
     for (const auto& [key, json] : plan->blobs) {
       const auto& digest = *plan->index.FindString(key);
@@ -642,13 +702,12 @@ std::optional<FolderResult> ExchangeFolder(base::FilePath folder, std::string de
       const auto blob = shard_dir.AppendASCII(digest + ".json");
       if (base::IsLink(blob) || !base::ImportantFileWriter::WriteFileAtomically(blob, json))
         return std::nullopt;
-      auto verified = ReadShard(key, digest, json);
+      auto verified = ReadShard(key, digest, json, secret);
       if (!verified) return std::nullopt;
       next_cache.Set(digest, std::move(*verified));
     }
     if (plan->index != previous || !migrated.contains(device)) {
-      auto json = base::WriteJson(base::DictValue().Set("format", 2)
-                                                .Set("shards", std::move(plan->index)));
+      auto json = WriteIndex(std::move(plan->index), secret);
       const auto own = shard_dir.AppendASCII("index-" + device + ".json");
       if (!json || base::IsLink(own) ||
           !base::ImportantFileWriter::WriteFileAtomically(own, *json)) return std::nullopt;

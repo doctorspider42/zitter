@@ -230,7 +230,8 @@ class WorkspaceLab final : private WorkspaceRuntime,
                std::string download_safe_browsing_key = {},
                bool offer_startup_import = false,
                std::string startup_import_probe = {},
-               bool allow_factory_reset = false);
+               bool allow_factory_reset = false,
+               bool defer_timeline = false);
   ~WorkspaceLab() override;
 
   void Start(base::OnceCallback<void(bool)> done,
@@ -323,8 +324,10 @@ class WorkspaceLab final : private WorkspaceRuntime,
   void PinSessionSaved(bool crash_probe, bool ok);
   void SessionSaved(bool ok);
   base::DictValue CaptureWindowPlacement() const;
-  base::DictValue CaptureSession() const;
-  base::DictValue CaptureWorkspaceSession(size_t workspace) const;
+  struct SessionPayload;
+  base::DictValue CaptureSession(SessionPayload* deferred = nullptr) const;
+  base::DictValue CaptureWorkspaceSession(size_t workspace,
+                                          SessionPayload* deferred = nullptr) const;
   std::vector<content::WebContents*> OpenPages() const;
   std::vector<content::WebContents*> WorkspacePages(size_t workspace) const;
   void CheckBeforeUnload(const std::vector<content::WebContents*>& pages,
@@ -392,6 +395,8 @@ class WorkspaceLab final : private WorkspaceRuntime,
       bool offer_undo,
       bool ok);
   void SetTimelineSettings(bool enabled, int days);
+  void LoadDeferredTimeline();
+  void TimelineLoaded(std::unique_ptr<prototype::TimelineStore> loaded);
   bool SaveTimelineSnapshot(std::string name);
   bool RestoreTimeline(int64_t time_ms, int64_t quantum_ms);
   bool ApplyTimelineLayout(size_t workspace,
@@ -564,6 +569,10 @@ class WorkspaceLab final : private WorkspaceRuntime,
   void ShowWelcome(bool first_run);
   void CompleteStartupImport();
   void ConfigureBookmarkSync(std::string method);
+  void ConnectBookmarks(std::string method);
+  bool SyncOpenTabs() const;
+  bool SyncUrlParameters() const;
+  std::string sync_secret_;
   void StartBookmarkSync(std::string method);
   void RunBookmarkSync();
   void RunPeriodicBookmarkSync();
@@ -1127,10 +1136,17 @@ class WorkspaceLab final : private WorkspaceRuntime,
   const std::string download_safe_browsing_key_;
   const scoped_refptr<base::SequencedTaskRunner> session_writer_;
   std::unique_ptr<prototype::TimelineStore> timeline_;
+  std::optional<base::DictValue> deferred_timeline_session_;
+  bool timeline_loading_ = false;
+  bool timeline_read_failed_ = false;
+  bool timeline_preferences_received_ = false;
+  std::set<std::string> timeline_invalidated_workspaces_;
   bool timeline_enabled_ = false;
   bool timeline_settings_ready_ = false;
   int timeline_days_ = 90;
   bool timeline_dirty_ = false;
+  // Accessed only by the sequenced writer, including queued saves on close.
+  std::shared_ptr<bool> timeline_write_failed_ = std::make_shared<bool>(false);
   bool replacing_timeline_ = false;
   bool clear_data_failed_ = false;
   std::unique_ptr<WorkspacePasswordClear> password_clear_;
@@ -1344,6 +1360,14 @@ class WorkspaceLab final : private WorkspaceRuntime,
   base::CancelableTaskTracker favicon_tasks_;
   base::OneShotTimer favicon_refresh_timer_;
   base::CancelableTaskTracker address_history_tasks_;
+  struct PinSearchText {
+    std::string source_title;
+    std::string source_url;
+    std::u16string title;
+    std::u16string folded_title;
+    std::u16string folded_url;
+  };
+  std::vector<PinSearchText> pin_search_text_;
   base::CancelableTaskTracker assistant_history_tasks_;
   base::CancelableTaskTracker history_removal_tasks_;
   std::optional<size_t> clearing_profile_;

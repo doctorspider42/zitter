@@ -27,7 +27,9 @@ class CookieEncryptionWin {
       const std::vector<base::FilePath>& network_paths);
   ~CookieEncryptionWin();
 
-  os_crypt_async::OSCryptAsync* os_crypt() { return &os_crypt_; }
+  // Joins startup verification before handing out the provider. A failure
+  // remains sticky for the lifetime of the workspace.
+  os_crypt_async::OSCryptAsync* FinishVerification();
   void Configure(network::mojom::NetworkContextParams& params);
 
  private:
@@ -36,6 +38,9 @@ class CookieEncryptionWin {
   std::unique_ptr<PrefService> local_state_;
   os_crypt_async::OSCryptAsync os_crypt_;
   CookieEncryptionProviderImpl provider_;
+  class Verification;
+  std::unique_ptr<Verification> verification_;
+  bool verified_ = false;
 };
 
 }  // namespace zitter::content_embedder

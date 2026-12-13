@@ -20,9 +20,9 @@ base::FilePath WorkspaceTimelinePath(const base::FilePath& session_path);
 std::unique_ptr<prototype::TimelineStore> ReadWorkspaceTimeline(
     const base::FilePath& path, const base::DictValue& session);
 bool WriteWorkspaceTimeline(const base::FilePath& path,
-                            rust::Vec<sidebar::TimelineFrame> frames,
-                            rust::Vec<sidebar::TimelineMark> marks,
-                            const base::DictValue& epochs);
+                            rust::Box<sidebar::Timeline> snapshot,
+                            const base::DictValue& epochs,
+                            std::shared_ptr<bool> failed, bool force_full);
 
 }  // namespace zitter::content_embedder
 

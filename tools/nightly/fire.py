@@ -369,7 +369,22 @@ class Run:
                     "--third-party-licenses", licenses, "--input-archive", portable])
                 checks.append("The portable package passed the Windows package runtime suite "
                               "(verify_content_windows_bundle.py).")
-            self.windows_release(version, portable, setup, licenses, checks)
+            signing = [os.environ.get(name) for name in (
+                "ZITTER_UPDATE_CERTIFICATE", "ZITTER_UPDATE_TIMESTAMP", "ZITTER_UPDATE_KEY_FILE")]
+            signature = None
+            if any(signing):
+                if not all(signing):
+                    raise ValueError("Incomplete Windows update signing configuration")
+                signed = wdir / "signed"
+                self.win_step("sign-update", [
+                    py, "tools/sign_windows_update.py", setup, signed,
+                    "--certificate", signing[0], "--timestamp", signing[1], "--key", signing[2]])
+                setup = signed / windows_release_names(version)["setup"]
+                signature = setup.with_suffix(".exe.update-signature")
+                checks.append("Verified Authenticode, installer ZIP and Ed25519 update manifest.")
+            else:
+                self.warn("Unsigned Windows rehearsal. This installer cannot be used for signed updates.")
+            self.windows_release(version, portable, setup, licenses, checks, signature)
             win["state"] = "succeeded"
         except Exception as e:
             win["state"] = "failed"
@@ -378,12 +393,15 @@ class Run:
         finally:
             self.save()
 
-    def windows_release(self, version, portable, setup, licenses, checks):
+    def windows_release(self, version, portable, setup, licenses, checks, signature=None):
         names = windows_release_names(version)
         rel = self.dir / "release"
         rel.mkdir(exist_ok=True)
         assets = []
-        for src, name in ((setup, names["setup"]), (portable, names["zip"])):
+        files = [(setup, names["setup"]), (portable, names["zip"])]
+        if signature:
+            files.append((signature, names["setup"] + ".update-signature"))
+        for src, name in files:
             dest = rel / name
             shutil.copy2(src, dest)
             assets.append({"name": name, "bytes": dest.stat().st_size, "sha256": sha256(dest)})

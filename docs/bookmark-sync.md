@@ -5,6 +5,42 @@ step to keep bookmarks local. Both options are also available in
 **Settings → Passwords and profiles → Workspace sync**. Turning off sync keeps
 your local state and the files at the destination.
 
+## Encrypted connections
+
+New folder and Dropbox connections show a random 256-bit key. Save it in
+a password manager before continuing. On each additional device paste the
+same 64 hexadecimal digits over the generated value. The dialog displays
+the full key. Do not share screenshots of it. Zitter protects the local key
+with Chromium OS Crypt. Turning off sync removes the stored key from the
+preferences. Without another copy, the encrypted backup cannot be restored.
+
+Open tabs and addresses with a query string or a fragment are separate
+opt-ins at connection time. This applies to both incoming and outgoing
+pages. The URL option also covers pinned pages and profile favorites.
+Secrets in paths, page titles or workspace names are not detected. To
+change options, save the key and reconnect. Opting out does not erase
+data previously uploaded by any device. Excluded pages can prevent a
+remote workspace deletion or reassignment.
+
+Existing v2 connections retain their previous behavior and display an
+unencrypted warning. To migrate, finish syncing on all devices, back
+up the local profiles, disconnect on each device, then connect a device
+with a complete local copy and use its new key on the others. Verify the
+v3 copy before separately retiring any plaintext backups and provider
+version history. v3 never falls back to reading v1 or v2 files.
+
+The wire format uses independent HMAC-SHA256 subkeys derived from the
+shared key with the labels `Zitter v3 id` and `Zitter v3 encryption`.
+A keyed digest of the plaintext identifies an immutable shard. AES-256-GCM
+encrypts the index and each shard with a fresh 12-byte nonce prepended
+to the ciphertext and tag. Associated data is `Zitter v3 index` or the
+shard digest. Dropbox uses `/sync-v3-index.json` and
+`/sync-v3-<digest>.json`. A key mismatch or failed authentication stops
+the exchange. The provider can still see file sizes, timing, reuse and
+device identifiers. It can withhold or replay older authenticated data.
+Local session files and the local reconciliation ledger remain readable
+to the OS user. Protect the entire profile and its backups.
+
 ## Import from another device
 
 When you connect to a destination that contains synced data, the preview shows
@@ -27,10 +63,9 @@ approval. Subsequent syncs do not install extensions.
 
 Select the same shared folder on each device. A cloud desktop client, Syncthing,
 or a network share can carry the files. Zitter creates a **Zitter Bookmarks**
-subfolder. Under `sync-v2`, each device writes its own small index. The indexes
-refer to verified files shared by content hash. These files contain tab and
-bookmark URLs, titles, and folder names in readable form. Choose a location
-accessible only to the people who should see them.
+subfolder. Under `sync-v3`, each device writes its own encrypted index.
+The indexes refer to shared encrypted files. Legacy `sync-v2` files
+contain readable URLs, titles and folder names.
 
 ## Dropbox
 
@@ -129,7 +164,7 @@ continue syncing.
 
 ### Upgrade from the original format
 
-Zitter can read the original shared-folder JSON files and the original Dropbox
+Legacy v2 connections can read the original shared-folder JSON files and the original Dropbox
 ledger. The first successful v2 write leaves the legacy files as a backup.
 Upgrade every device before relying on changes flowing between them in both
 directions. Older versions cannot read the new indexes.

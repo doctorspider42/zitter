@@ -792,7 +792,9 @@ def main():
             try:
                 click(sync_now)
                 failure = {
+                    "Brak szyfrowania. Wyłącz synchronizację i połącz ponownie. "
                     "Nie udało się zapisać sesji. Synchronizacja nie została uruchomiona.",
+                    "Unencrypted. Turn sync off and reconnect to enable encryption. "
                     "Could not save the session. Sync did not start.",
                 }
 

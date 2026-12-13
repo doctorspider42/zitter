@@ -18,6 +18,41 @@ pub(crate) struct FilterDataContext {
 
 impl FilterDataContext {
     pub(crate) fn new(memory: VerifiedFlatbufferMemory) -> FilterDataContextRef {
+        #[cfg(not(feature = "single-thread"))]
+        if memory.data().len() >= 64 * 1024 {
+            return Self::shared(memory);
+        }
+        Self::build(memory)
+    }
+
+    // Only immutable, verified filter bytes and their derived domain index
+    // are shared. Tags, regex caches and resources remain engine-local.
+    #[cfg(not(feature = "single-thread"))]
+    fn shared(memory: VerifiedFlatbufferMemory) -> FilterDataContextRef {
+        use std::hash::{DefaultHasher, Hash as _, Hasher};
+        use std::sync::{Mutex, Weak};
+
+        static LIVE: Mutex<Vec<(u64, Weak<FilterDataContext>)>> = Mutex::new(Vec::new());
+        let mut hash = DefaultHasher::new();
+        memory.data().hash(&mut hash);
+        let key = hash.finish();
+        let mut live = LIVE.lock().unwrap_or_else(|err| err.into_inner());
+        live.retain(|(_, weak)| weak.strong_count() != 0);
+        for (fingerprint, weak) in live.iter() {
+            if *fingerprint == key {
+                if let Some(context) = weak.upgrade() {
+                    if context.memory.data() == memory.data() {
+                        return context;
+                    }
+                }
+            }
+        }
+        let context = Self::build(memory);
+        live.push((key, FilterDataContextRef::downgrade(&context)));
+        context
+    }
+
+    fn build(memory: VerifiedFlatbufferMemory) -> FilterDataContextRef {
         // Reconstruct the unique_domains_hashes_map from the flatbuffer data
         let root = memory.root();
         let debug = root.debug();

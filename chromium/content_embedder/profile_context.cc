@@ -624,6 +624,10 @@ class ProfileContext::AdblockState {
   }
 
   bool building() const { return generation_ != built_; }
+  bool waiting_for_initial_engine() const { return texts_ && !initial_engine_ready_; }
+  base::CallbackListSubscription OnInitialReady(base::OnceClosure ready) {
+    return initial_ready_.Add(std::move(ready));
+  }
 
   void SetFilterTexts(prototype::AdblockFilterLists::Texts texts,
                       base::OnceClosure ready) {
@@ -722,6 +726,10 @@ class ProfileContext::AdblockState {
                const GURL& page, const std::string& type, std::string* redirect) {
               if (!state || !state->Matches(url) || !state->EnabledFor(page))
                 return false;
+              // Navigations wait in the throttle. A worker or subresource
+              // without a navigation must not use a partial startup ruleset.
+              if (state->waiting_for_initial_engine())
+                return true;
               const auto* trial = trial_lookup ? trial_lookup.Run(page) : nullptr;
               const auto result = (trial ? *trial : *state->engine_)
                                       .check_request(url.spec(), page.spec(), type);
@@ -769,7 +777,10 @@ class ProfileContext::AdblockState {
             state->engine_scripts_ = std::move(built.scripts);
             state->page_scripts_.reset();
             state->built_ = generation;
+            const bool first = !std::exchange(state->initial_engine_ready_, true);
             state->changed_.Notify();
+            if (first && state)
+              state->initial_ready_.Notify();
           }
           // `built` now holds the replaced (or a stale) engine. One built
           // from the full filter lists is large; free it off the UI thread.
@@ -806,6 +817,8 @@ class ProfileContext::AdblockState {
   prototype::AdblockFilterLists::Texts texts_;
   size_t generation_ = 0;
   size_t built_ = 0;
+  bool initial_engine_ready_ = false;
+  base::OnceClosureList initial_ready_;
   std::vector<std::string> allowed_sites_;
   // The engine's scriptlets, from the thread pool after a rebuild.
   mutable std::optional<std::vector<std::string>> engine_scripts_;
@@ -1319,6 +1332,16 @@ void ProfileContext::SetAdblockFilterTexts(
 
 bool ProfileContext::IsAdblockBuilding() const {
   return adblock_ && adblock_->building();
+}
+
+bool ProfileContext::WaitingForInitialAdblock() const {
+  return adblock_ && adblock_->waiting_for_initial_engine();
+}
+
+base::CallbackListSubscription ProfileContext::OnInitialAdblockReady(
+    base::OnceClosure ready) {
+  CHECK(WaitingForInitialAdblock());
+  return adblock_->OnInitialReady(std::move(ready));
 }
 
 base::CallbackListSubscription ProfileContext::ObserveAdblockSettings(

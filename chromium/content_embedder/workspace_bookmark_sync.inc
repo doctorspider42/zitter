@@ -4,7 +4,10 @@ namespace {
 constexpr std::string_view kDropboxCredentialPrefix = "zitter-bookmark-sync/dropbox/";
 
 constexpr char kDropboxRedirect[] = "http://127.0.0.1:53682/dropbox/callback";
-constexpr char kDropboxSyncIndex[] = "/sync-v2-index.json";
+constexpr std::string_view kSyncKeyPrefix = "zitter-bookmark-sync/v3/";
+std::string DropboxIndexPath(const std::string& secret) {
+  return secret.empty() ? "/sync-v2-index.json" : "/sync-v3-index.json";
+}
 constexpr char kDropboxDownload[] = "https://content.dropboxapi.com/2/files/download";
 constexpr char kDropboxUpload[] = "https://content.dropboxapi.com/2/files/upload";
 constexpr char kDropboxCursor[] = "https://api.dropboxapi.com/2/files/list_folder/get_latest_cursor";
@@ -14,8 +17,8 @@ constexpr int kDropboxWaitSeconds = 90;
 constexpr auto kBookmarkBatchDelay = base::Milliseconds(1500);
 constexpr auto kBookmarkSafetyCheck = base::Minutes(5);
 
-std::string DropboxShardPath(const std::string& digest) {
-  return "/sync-v2-" + digest + ".json";
+std::string DropboxShardPath(const std::string& digest, const std::string& secret) {
+  return (secret.empty() ? "/sync-v2-" : "/sync-v3-") + digest + ".json";
 }
 
 std::string DropboxFileArgument(std::string path) {
@@ -74,11 +77,14 @@ std::string DropboxAppKey() {
       .value_or(BUILDFLAG(ZITTER_DROPBOX_APP_KEY));
 }
 
-std::vector<prototype::PinnedItem> SyncablePins(const std::vector<prototype::PinnedItem>& pins) {
+std::vector<prototype::PinnedItem> SyncablePins(
+    const std::vector<prototype::PinnedItem>& pins, bool parameters) {
   std::vector<prototype::PinnedItem> result;
   std::set<std::string> excluded;
   for (const auto& pin : pins) {
-    if (pin.live_folder || excluded.contains(pin.parent_id)) {
+    if (pin.live_folder || excluded.contains(pin.parent_id) ||
+        (!pin.folder && (pin.url.has_username() || pin.url.has_password() ||
+         (!parameters && (pin.url.has_query() || pin.url.has_ref()))))) {
       excluded.insert(pin.id);
     } else {
       result.push_back(pin);
@@ -231,7 +237,8 @@ void WorkspaceLab::ConfigureBookmarkSync(std::string method) {
     sync_busy_ = false;
     bookmark_extension_import_.clear();
     dropbox_access_.clear();
-    for (const char* key : {"method", "folder", "credential", "device", "snapshot",
+    sync_secret_.clear();
+    for (const char* key : {"wrapped_key", "sync_tabs", "url_parameters", "method", "folder", "credential", "device", "snapshot",
                             "ledger", "scope_snapshot", "import_pending"})
       sync_prefs_->ClearPref(key);
     sync_prefs_->CommitPendingWrite();
@@ -243,6 +250,42 @@ void WorkspaceLab::ConfigureBookmarkSync(std::string method) {
     return;
   }
   if (!sync_prefs_->GetString("method").empty() || sync_busy_) return;
+  if (!os_crypt_ || (method != "folder" && method != "dropbox")) {
+    SetSyncStatus(prototype::T(u"Nie można zabezpieczyć klucza synchronizacji."));
+    return;
+  }
+  shell_->SetupSyncKey(base::HexEncodeLower(base::RandBytesAsVector(32)),
+      base::BindOnce([](base::WeakPtr<WorkspaceLab> lab, std::string method,
+                        std::string hex, bool tabs, bool parameters) {
+        if (!lab || lab->sync_busy_ || !lab->sync_prefs_->GetString("method").empty()) return;
+        std::string secret;
+        if (hex.size() != 64 || !base::HexStringToString(hex, &secret)) {
+          lab->SetSyncStatus(prototype::T(u"Klucz musi zawierać 64 cyfry szesnastkowe."));
+          return;
+        }
+        lab->sync_busy_ = true;
+        lab->os_crypt_->GetInstance(base::BindOnce(
+            [](base::WeakPtr<WorkspaceLab> lab, std::string method, std::string secret,
+               bool tabs, bool parameters, scoped_refptr<os_crypt_async::Encryptor> crypt) {
+              if (!lab) return;
+              lab->sync_busy_ = false;
+              std::string wrapped;
+              if (!crypt || !crypt->IsEncryptionAvailable() ||
+                  !crypt->EncryptString(base::StrCat({kSyncKeyPrefix, secret}), &wrapped)) {
+                lab->SetSyncStatus(prototype::T(u"Nie można zabezpieczyć klucza synchronizacji."));
+                return;
+              }
+              lab->sync_secret_ = std::move(secret);
+              lab->sync_prefs_->SetString("wrapped_key", base::Base64Encode(wrapped));
+              lab->sync_prefs_->SetBoolean("sync_tabs", tabs);
+              lab->sync_prefs_->SetBoolean("url_parameters", parameters);
+              lab->ConnectBookmarks(std::move(method));
+            }, lab, std::move(method), std::move(secret), tabs, parameters));
+      }, sync_weak_.GetWeakPtr(), std::move(method)));
+}
+
+void WorkspaceLab::ConnectBookmarks(std::string method) {
+  if (!CanEditWorkspace()) return;
   if (method == "folder") {
     if (!sync_picker_) sync_picker_ = std::make_unique<SyncPicker>(this);
     auto* welcome = shell_->welcome_widget_for_testing();
@@ -305,7 +348,7 @@ void WorkspaceLab::ConfigureBookmarkSync(std::string method) {
 void WorkspaceLab::StartBookmarkSync(std::string method) {
   sync_weak_.InvalidateWeakPtrs();
   sync_prefs_->SetString("device", base::Uuid::GenerateRandomV4().AsLowercaseString());
-  sync_prefs_->SetString("method", method);
+  sync_prefs_->SetString("method", method + "-v3");
   sync_prefs_->SetBoolean("import_pending", true);
   sync_prefs_->CommitPendingWrite();
   sync_busy_ = false;
@@ -323,7 +366,8 @@ base::DictValue WorkspaceLab::CaptureBookmarks() {
   base::DictValue result;
   for (size_t i = 0; i < pins_.size(); ++i) {
     const auto& workspace = model_.workspaces()[i];
-    result.Set("space/" + workspace.id, WriteWorkspacePins(SyncablePins(pins_[i])));
+    result.Set("space/" + workspace.id, WriteWorkspacePins(SyncablePins(pins_[i], SyncUrlParameters())));
+    if (!SyncOpenTabs()) continue;
     auto* tabs = result.EnsureList("tabs2/" + workspace.id);
     std::map<std::string, size_t> occurrences;
     std::set<std::string> used;
@@ -351,7 +395,7 @@ base::DictValue WorkspaceLab::CaptureBookmarks() {
     if (removed_profiles_.contains(profile.id)) continue;
     auto found = profile_favorites_.find(profile.id);
     result.Set("profile/" + profile.id, found == profile_favorites_.end()
-        ? base::ListValue() : WriteWorkspacePins(SyncablePins(found->second)));
+        ? base::ListValue() : WriteWorkspacePins(SyncablePins(found->second, SyncUrlParameters())));
   }
   return result;
 }
@@ -397,6 +441,16 @@ base::DictValue WorkspaceLab::CaptureBookmarkScopes() const {
   return result;
 }
 
+bool WorkspaceLab::SyncOpenTabs() const {
+  return !sync_prefs_->GetString("method").ends_with("-v3") ||
+         sync_prefs_->GetBoolean("sync_tabs");
+}
+
+bool WorkspaceLab::SyncUrlParameters() const {
+  return !sync_prefs_->GetString("method").ends_with("-v3") ||
+         sync_prefs_->GetBoolean("url_parameters");
+}
+
 GURL WorkspaceLab::BookmarkTabUrl(size_t workspace, size_t index) const {
   const auto& tab = tabs_[workspace][index];
   // Pins already sync in their own collections. The tab displaying a pin
@@ -410,10 +464,12 @@ GURL WorkspaceLab::BookmarkTabUrl(size_t workspace, size_t index) const {
     return {};
   const auto url = page && !page->GetLastCommittedURL().is_empty()
       ? page->GetLastCommittedURL() : tab.deferred_url;
+  if (!SyncUrlParameters() && (url.has_query() || url.has_ref())) return {};
   return bookmark_sync::CanSyncTabUrl(url) ? url : GURL();
 }
 
 bool WorkspaceLab::ApplyBookmarkTabs(const base::DictValue& collections) {
+  if (!SyncOpenTabs()) return false;
   bool changed = false;
   for (size_t workspace = 0; workspace < tabs_.size(); ++workspace) {
     const auto& space = model_.workspaces()[workspace];
@@ -444,6 +500,7 @@ bool WorkspaceLab::ApplyBookmarkTabs(const base::DictValue& collections) {
     for (const auto& value : *incoming) {
       const auto& remote = value.GetDict();
       const GURL url(*remote.FindString("url"));
+      if (!SyncUrlParameters() && (url.has_query() || url.has_ref())) continue;
       const auto& id = *remote.FindString("id");
       // A legacy copy of a tab already open at a local pin is redundant.
       if (pinned_tab_ids.contains(id))
@@ -463,7 +520,7 @@ bool WorkspaceLab::ApplyBookmarkTabs(const base::DictValue& collections) {
       }
     }
     const auto is_empty_placeholder = [&] {
-      if (previous_count != 1 || incoming->empty() || !tabs.front().pin.empty())
+      if (previous_count != 1 || order.empty() || !tabs.front().pin.empty())
         return false;
       const auto url = WorkspaceTabUrl(workspace, 0);
       return url.is_empty() || url == GURL("about:blank");
@@ -611,6 +668,19 @@ bool WorkspaceLab::PrepareBookmarkScopes(const base::DictValue& ledger,
 bool WorkspaceLab::ApplyBookmarks(const base::DictValue& ledger,
                                   const base::DictValue& collections, bool replace) {
   auto spaces = model_.workspaces();
+  // A remote deletion or profile change would discard the entire local
+  // workspace. Preserve excluded pages even during a replacement import.
+  const auto has_local_only_data = [&](size_t i) {
+    if (SyncablePins(pins_[i], SyncUrlParameters()).size() != pins_[i].size())
+      return true;
+    if (sync_secret_.empty()) return false;
+    for (size_t j = 0; j < tabs_[i].size(); ++j) {
+      const auto url = WorkspaceTabUrl(i, j);
+      if (url.is_empty() || url == GURL("about:blank")) continue;
+      if (!SyncOpenTabs() || !BookmarkTabUrl(i, j).is_valid()) return true;
+    }
+    return false;
+  };
   auto candidate = CaptureSession();
   auto tombstones = removed_workspaces_.Clone();
   for (const auto [scope, list] : collections) {
@@ -651,9 +721,7 @@ bool WorkspaceLab::ApplyBookmarks(const base::DictValue& ledger,
         const bool deleted = bookmark_sync::ScopeDeleted(ledger, "space/" + space.id);
         if ((!deleted && (!replace_catalogue || remote(space))) ||
             spaces.size() - discarded.size() <= 1 ||
-            std::ranges::any_of(pins_[i], [](const auto& pin) {
-              return pin.live_folder.has_value();
-            })) {
+            has_local_only_data(i)) {
           continue;
         }
         if (WorkspaceHasCapture(i) || (peek_workspace_id_ == space.id && PeekPage()) ||
@@ -727,7 +795,8 @@ bool WorkspaceLab::ApplyBookmarks(const base::DictValue& ledger,
     if (!decoded) return false;
     for (const auto& pin : *decoded)
       if (pin.profile_pin != profile || pin.live_folder) return false;
-    auto syncable = SyncablePins(dest);
+    auto syncable = SyncablePins(dest, SyncUrlParameters());
+    *decoded = SyncablePins(*decoded, SyncUrlParameters());
     if (*decoded == syncable) return true;
     for (const auto& pin : *decoded) {
       if (!pin.folder && pin.url.SchemeIsHTTPOrHTTPS() &&
@@ -738,6 +807,7 @@ bool WorkspaceLab::ApplyBookmarks(const base::DictValue& ledger,
     for (size_t i = 0; i < dest.size(); ++i) {
       auto pin = dest[i];
       if (std::ranges::contains(syncable, pin.id, &prototype::PinnedItem::id)) continue;
+      std::erase_if(*decoded, [&](const auto& other) { return other.id == pin.id; });
       size_t at = std::min(i, decoded->size());
       if (!pin.parent_id.empty()) {
         const auto parent = std::ranges::find(*decoded, pin.parent_id, &prototype::PinnedItem::id);
@@ -779,6 +849,7 @@ bool WorkspaceLab::ApplyBookmarks(const base::DictValue& ledger,
     const auto* info = BookmarkScope(ledger, "space/" + spaces[i].id);
     const auto* owner = info ? info->FindString("profile") : nullptr;
     if (i < tabs_.size() && owner && *owner != spaces[i].profile_id && HasProfile(*owner) &&
+        (sync_secret_.empty() || !has_local_only_data(i)) &&
         !bookmark_sync::ScopeDeleted(ledger, "profile/" + *owner) &&
         !bookmark_sync::ScopeDeleted(ledger, "space/" + spaces[i].id) &&
         !WorkspaceHasCapture(i) && !(peek_workspace_id_ == spaces[i].id && PeekPage()) &&
@@ -914,8 +985,36 @@ void WorkspaceLab::RunDebouncedBookmarkSync() {
 
 void WorkspaceLab::RunBookmarkSync() {
   if (!sync_prefs_ || sync_busy_ || !CanEditWorkspace() || base::Time::Now() < sync_retry_after_) return;
-  const auto method = sync_prefs_->GetString("method");
+  auto method = sync_prefs_->GetString("method");
   if (method.empty()) return;
+  if (method == "folder-v3" || method == "dropbox-v3") {
+    method.resize(method.size() - 3);
+    if (sync_secret_.size() != 32) {
+      if (!os_crypt_) {
+        SetSyncStatus(prototype::T(u"Nie można odczytać klucza synchronizacji."));
+        return;
+      }
+      sync_busy_ = true;
+      os_crypt_->GetInstance(base::BindOnce([](base::WeakPtr<WorkspaceLab> lab,
+                                           scoped_refptr<os_crypt_async::Encryptor> crypt) {
+        if (!lab) return;
+        lab->sync_busy_ = false;
+        std::string bytes, plain;
+        if (!crypt || !base::Base64Decode(lab->sync_prefs_->GetString("wrapped_key"), &bytes) ||
+            !crypt->DecryptString(bytes, &plain) || !plain.starts_with(kSyncKeyPrefix) ||
+            plain.size() != kSyncKeyPrefix.size() + 32) {
+          lab->SetSyncStatus(prototype::T(u"Nie można odczytać klucza synchronizacji."));
+          return;
+        }
+        lab->sync_secret_ = plain.substr(kSyncKeyPrefix.size());
+        lab->RunBookmarkSync();
+      }, sync_weak_.GetWeakPtr()));
+      return;
+    }
+  } else if (!sync_prefs_->GetString("wrapped_key").empty() || !sync_secret_.empty()) {
+    SetSyncStatus(prototype::T(u"Wyłącz synchronizację i skonfiguruj ją ponownie."));
+    return;
+  }
   if (!shell_->appearance_ready()) {
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
         FROM_HERE, base::BindOnce(&WorkspaceLab::RunBookmarkSync, sync_weak_.GetWeakPtr()),
@@ -957,7 +1056,7 @@ void WorkspaceLab::RunBookmarkSync() {
     session_writer_->PostTaskAndReplyWithResult(FROM_HERE, base::BindOnce(
         &bookmark_sync::ExchangeFolder, sync_prefs_->GetFilePath("folder"),
         sync_prefs_->GetString("device"), std::move(ledger), importing,
-        std::move(folder_shard_cache_)), base::BindOnce(
+        std::move(folder_shard_cache_), sync_secret_), base::BindOnce(
         [](base::WeakPtr<WorkspaceLab> lab, base::DictValue snapshot,
            std::optional<bookmark_sync::FolderResult> result) {
           if (!lab) return;
@@ -1023,6 +1122,7 @@ void WorkspaceLab::FinishBookmarkSync(base::DictValue snapshot,
     });
     const bool changed = merged && (deleted_space || std::ranges::any_of(*merged, [&](const auto& entry) {
       const auto [scope, items] = entry;
+      if (bookmark_sync::IsTabScope(scope) && !SyncOpenTabs()) return false;
       const auto* local = current.FindList(scope);
       const auto* info = BookmarkScope(reconciled, scope);
       const auto* local_info = current_scopes.FindDict(scope);
@@ -1061,7 +1161,7 @@ void WorkspaceLab::FinishBookmarkSync(base::DictValue snapshot,
           prefs.SetDict("ledger", std::move(reconciled));
           prefs.CommitPendingWrite();
         }
-        const auto destination = prefs.GetString("method") == "folder"
+        const auto destination = prefs.GetString("method").starts_with("folder")
             ? prefs.GetFilePath("folder").LossyDisplayName() : u"Dropbox";
         lab->SetSyncStatus(destination + u" · " + prototype::T(u"Zsynchronizowano") +
                            u" " + base::TimeFormatTimeOfDay(base::Time::Now()));
@@ -1117,14 +1217,21 @@ void WorkspaceLab::ReviewBookmarkImport(base::DictValue ledger) {
   }
   prototype::WorkspaceShell::BookmarkImportPreview preview;
   std::set<std::string> profiles;
+  std::map<std::string, size_t> preview_tabs;
   std::map<std::string, std::pair<int, std::string>> spaces;
   for (const auto [key, items] : *incoming) {
     if (key.starts_with("profile/")) {
       profiles.emplace(key.substr(8));
       preview.bookmarks += items.GetList().size();
     } else if (bookmark_sync::IsTabScope(key)) {
-      preview.tabs += items.GetList().size();
-      if (!items.GetList().empty())
+      if (!SyncOpenTabs()) continue;
+      auto& count = preview_tabs[std::string(key.substr(6))];
+      for (const auto& item : items.GetList()) {
+        const GURL url(*item.GetDict().FindString("url"));
+        if (SyncUrlParameters() || (!url.has_query() && !url.has_ref())) ++count;
+      }
+      preview.tabs += count;
+      if (count)
         spaces.try_emplace(std::string(key.substr(6)), kMaxContentWorkspaces, "");
     } else if (key.starts_with("space/")) {
       preview.bookmarks += items.GetList().size();
@@ -1150,9 +1257,8 @@ void WorkspaceLab::ReviewBookmarkImport(base::DictValue ledger) {
       if (const auto* local_space = model_.Find(id)) name = local_space->name;
     }
     if (name.empty()) continue;
-    const auto* tabs = incoming->FindList("tabs2/" + id);
     preview.workspace_names.push_back(prototype::TF(u"{} · Karty: {}",
-        {base::UTF8ToUTF16(name), base::NumberToString16(tabs ? tabs->size() : 0)}));
+        {base::UTF8ToUTF16(name), base::NumberToString16(preview_tabs[id])}));
   }
   preview.profiles = profiles.size();
   preview.workspaces = spaces.size();
@@ -1367,7 +1473,7 @@ void WorkspaceLab::DropboxRequest(std::string endpoint, std::string argument, st
 }
 
 void WorkspaceLab::PumpDropboxWatch() {
-  if (sync_prefs_->GetString("method") != "dropbox" ||
+  if (sync_prefs_->GetString("method") != (sync_secret_.empty() ? "dropbox" : "dropbox-v3") ||
       dropbox_watch_missing_scope_ || dropbox_watch_loader_ ||
       dropbox_watch_timer_.IsRunning() || sync_prefs_->GetBoolean("import_pending")) return;
   const auto step = dropbox_watch_step_;
@@ -1461,7 +1567,7 @@ void WorkspaceLab::OnDropboxWatchResponse(DropboxWatchStep step,
         for (const auto& value : *entries) {
           const auto* entry = value.GetIfDict();
           const auto* path = entry ? entry->FindString("path_lower") : nullptr;
-          if (!path || *path != kDropboxSyncIndex) continue;
+          if (!path || *path != DropboxIndexPath(sync_secret_)) continue;
           const auto* revision = entry->FindString("rev");
           dropbox_notified_revision_ = revision ? *revision : std::string();
         }
@@ -1489,7 +1595,7 @@ void WorkspaceLab::DownloadDropboxBookmarks(base::DictValue snapshot, base::Dict
   dropbox_exchange_->read_only = sync_prefs_->GetBoolean("import_pending");
   if (dropbox_shard_cache_.empty() && !sync_prefs_->GetDict("ledger").empty()) {
     base::ThreadPool::PostTaskAndReplyWithResult(FROM_HERE, {base::TaskPriority::USER_VISIBLE},
-        base::BindOnce(&bookmark_sync::CacheShards, sync_prefs_->GetDict("ledger").Clone()),
+        base::BindOnce(&bookmark_sync::CacheShards, sync_prefs_->GetDict("ledger").Clone(), sync_secret_),
         base::BindOnce([](base::WeakPtr<WorkspaceLab> lab, base::DictValue cache) {
           if (!lab) return;
           lab->dropbox_shard_cache_ = std::move(cache);
@@ -1507,11 +1613,15 @@ void WorkspaceLab::FetchDropboxIndex() {
   exchange.pending.clear();
   exchange.outgoing.reset();
   exchange.revision.clear();
-  DropboxRequest(kDropboxDownload, DropboxFileArgument(kDropboxSyncIndex), {}, {},
+  DropboxRequest(kDropboxDownload, DropboxFileArgument(DropboxIndexPath(sync_secret_)), {}, {},
       base::BindOnce([](base::WeakPtr<WorkspaceLab> lab, int status, std::string metadata,
                         std::string body) {
         if (!lab) return;
         if (DropboxError(status, body, "path/not_found")) {
+          if (!lab->sync_secret_.empty()) {
+            lab->MergeDropboxShards();
+            return;
+          }
           lab->DropboxRequest(kDropboxDownload, DropboxFileArgument("/bookmarks-v1.json"), {}, {},
               base::BindOnce([](base::WeakPtr<WorkspaceLab> lab, int status, std::string,
                                  std::string body) {
@@ -1532,7 +1642,7 @@ void WorkspaceLab::FetchDropboxIndex() {
         }
         const auto info = base::JSONReader::ReadDict(metadata, base::JSON_PARSE_RFC);
         const auto* revision = info ? info->FindString("rev") : nullptr;
-        auto index = status == 200 ? bookmark_sync::ReadIndex(body) : std::nullopt;
+        auto index = status == 200 ? bookmark_sync::ReadIndex(body, lab->sync_secret_) : std::nullopt;
         if (!index || !revision || revision->empty()) {
           lab->CompleteDropboxExchange(false);
           return;
@@ -1571,12 +1681,12 @@ void WorkspaceLab::FetchNextDropboxShard() {
   }
   auto [key, digest] = std::move(flow.pending.back());
   flow.pending.pop_back();
-  auto argument = DropboxFileArgument(DropboxShardPath(digest));
+  auto argument = DropboxFileArgument(DropboxShardPath(digest, sync_secret_));
   DropboxRequest(kDropboxDownload, std::move(argument), {}, {},
       base::BindOnce([](base::WeakPtr<WorkspaceLab> lab, std::string key, std::string digest,
                         int status, std::string, std::string body) {
         if (!lab) return;
-        auto shard = status == 200 ? bookmark_sync::ReadShard(key, digest, body) : std::nullopt;
+        auto shard = status == 200 ? bookmark_sync::ReadShard(key, digest, body, lab->sync_secret_) : std::nullopt;
         auto& exchange = *lab->dropbox_exchange_;
         if (!shard || !bookmark_sync::Merge(exchange.remote, *shard)) {
           lab->CompleteDropboxExchange(false);
@@ -1591,14 +1701,14 @@ void WorkspaceLab::MergeDropboxShards() {
   auto& flow = *dropbox_exchange_;
   base::ThreadPool::PostTaskAndReplyWithResult(FROM_HERE, {base::TaskPriority::USER_VISIBLE},
       base::BindOnce([](base::DictValue local, base::DictValue remote,
-                        bool read_only) -> std::optional<DropboxSyncExchange::Plan> {
+                        bool read_only, const std::string& secret) -> std::optional<DropboxSyncExchange::Plan> {
         if (!bookmark_sync::Merge(local, remote)) return std::nullopt;
         bookmark_sync::UpgradeLegacyTabs(local);
         if (!bookmark_sync::Materialize(local)) return std::nullopt;
-        auto shards = read_only ? std::nullopt : bookmark_sync::WriteShards(local);
+        auto shards = read_only ? std::nullopt : bookmark_sync::WriteShards(local, secret);
         if (!read_only && !shards) return std::nullopt;
         return DropboxSyncExchange::Plan{std::move(local), std::move(shards)};
-      }, flow.local.Clone(), std::move(flow.remote), flow.read_only),
+      }, flow.local.Clone(), std::move(flow.remote), flow.read_only, sync_secret_),
       base::BindOnce([](base::WeakPtr<WorkspaceLab> lab,
                         std::optional<DropboxSyncExchange::Plan> plan) {
         if (!lab) return;
@@ -1625,13 +1735,12 @@ void WorkspaceLab::MergeDropboxShards() {
 void WorkspaceLab::UploadNextDropboxShard() {
   auto& flow = *dropbox_exchange_;
   if (flow.pending.empty()) {
-    auto index = base::WriteJson(base::DictValue().Set("format", 2)
-                                .Set("shards", flow.outgoing->index.Clone()));
+    auto index = bookmark_sync::WriteIndex(flow.outgoing->index.Clone(), sync_secret_);
     if (!index) {
       CompleteDropboxExchange(false);
       return;
     }
-    DropboxRequest(kDropboxUpload, DropboxWriteArgument(kDropboxSyncIndex, flow.revision),
+    DropboxRequest(kDropboxUpload, DropboxWriteArgument(DropboxIndexPath(sync_secret_), flow.revision),
         std::move(*index), "application/octet-stream",
         base::BindOnce([](base::WeakPtr<WorkspaceLab> lab, int status, std::string, std::string body) {
           if (!lab) return;
@@ -1650,7 +1759,7 @@ void WorkspaceLab::UploadNextDropboxShard() {
   }
   auto [key, digest] = std::move(flow.pending.back());
   flow.pending.pop_back();
-  const auto argument = DropboxWriteArgument(DropboxShardPath(digest), "");
+  const auto argument = DropboxWriteArgument(DropboxShardPath(digest, sync_secret_), "");
   const auto body = flow.outgoing->blobs.at(key);
   DropboxRequest(kDropboxUpload, argument, body, "application/octet-stream",
       base::BindOnce([](base::WeakPtr<WorkspaceLab> lab, std::string key, std::string digest,
@@ -1658,7 +1767,7 @@ void WorkspaceLab::UploadNextDropboxShard() {
         if (!lab) return;
         if (status == 200) {
           auto shard = bookmark_sync::ReadShard(
-              key, digest, lab->dropbox_exchange_->outgoing->blobs.at(key));
+              key, digest, lab->dropbox_exchange_->outgoing->blobs.at(key), lab->sync_secret_);
           if (!shard) {
             lab->CompleteDropboxExchange(false);
             return;
@@ -1673,12 +1782,12 @@ void WorkspaceLab::UploadNextDropboxShard() {
         }
         // A concurrent writer may have uploaded the same immutable shard.
         // Verify it before publishing an index that references it.
-        auto argument = DropboxFileArgument(DropboxShardPath(digest));
+        auto argument = DropboxFileArgument(DropboxShardPath(digest, lab->sync_secret_));
         lab->DropboxRequest(kDropboxDownload, std::move(argument), {}, {},
             base::BindOnce([](base::WeakPtr<WorkspaceLab> lab, std::string key, std::string digest,
                               int status, std::string, std::string body) {
               if (!lab) return;
-              auto shard = status == 200 ? bookmark_sync::ReadShard(key, digest, body) : std::nullopt;
+              auto shard = status == 200 ? bookmark_sync::ReadShard(key, digest, body, lab->sync_secret_) : std::nullopt;
               if (!shard) {
                 lab->CompleteDropboxExchange(false);
                 return;

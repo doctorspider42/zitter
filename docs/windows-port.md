@@ -621,6 +621,42 @@ by name in the same directory: `sidebar_scene_unittests`,
   start loading after the first frame reveals the window. Measure with
   `--trace-startup=toplevel,startup --trace-startup-format=json`; the
   `startup` category names the extension and Workspace steps.
+- **Startup dependencies.** The ordinary launch holds the workspace lock from
+  the initial GPU preference read through session restore. A reset discards the
+  preloaded snapshot. With an existing DPAPI key, cookie and login verification
+  run concurrently. Both checks must finish successfully before opening profiles.
+  The restored window can appear while adblock engines build. HTTP(S) tabs wait
+  for their own profile's engine. Ordinary and automation launches read existing
+  Time Machine data on the session writer after reveal. A failed replay leaves
+  the original file untouched and disables recording and deletion for that run.
+  See [the Windows measurements](benchmarks/windows-startup-2026-12-13.md).
+- **Large sessions.** Back up `ContentWorkspaceSession.json` together with
+  `ContentWorkspaceSession.json.parts` while the browser is closed. The small
+  session format is unchanged. For top-level values over 128 KiB, the
+  `session_parts_v1` dictionary maps each field to an uppercase SHA-256 filename
+  in the adjacent directory. Readers check each digest and validate the expanded
+  session. The index is limited to 16 MiB, each part to 128 MiB and all referenced
+  parts together to 256 MiB. The writer commits new parts before atomically
+  replacing the index and then removes unreferenced parts. Older builds cannot
+  read a split session. Keep a pre-upgrade backup before testing a downgrade.
+  Run `python tools/verify_content_large_session.py .chromium/src/out/ZitterWinContent/zitter.exe`
+  to check large restores, part reuse and rejection of changed or missing data.
+  Ordinary saves take an owned snapshot of tab and pin data. The sequenced
+  writer converts titles, builds the JSON values, validates the session and
+  commits it. Catalogue operations that edit the dictionary still build it
+  synchronously. An unchanged large field is still encoded, hashed and compared
+  with the existing file before reuse.
+- **Time Machine writes.** Keep `ContentWorkspaceSession.timeline.jsonl.pending`
+  with its matching JSONL file if it exists. An append records the base length,
+  the SHA-256 of up to 4096 trailing bytes, the delta digest and the delta
+  before writing and flushing the JSONL file. Recovery verifies the partial
+  suffix and replays the reconstructed timeline before replacing the file.
+  A mismatch blocks writes. The hashes detect accidental changes and do not
+  authenticate files against the OS user. Marks, pruning, deletion, a prior
+  write failure, a base over 32 MiB or a delta over 2 MiB trigger a full
+  atomic rewrite. Snapshots share immutable Rust frames until the writer
+  releases them. Run `tools/verify_content_timeline_journal.py` with the
+  path to the executable to exercise recovery.
 - **Window moves.** A move that keeps the window size only translates the
   visible panel windows; the full `PositionPanels()` layout runs 200 ms after
   the last move or when a panel is shown. Measuring every panel on each move

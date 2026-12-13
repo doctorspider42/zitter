@@ -3,6 +3,15 @@
 // One entry per distinct Polish string, written exactly as in the source
 // (same escapes); `{}` placeholders keep their order.
 pub static EN: &[(&str, &str)] = &[
+    ("Szyfrowanie synchronizacji", "Sync encryption"),
+    ("Zapisz nowy klucz w menedżerze haseł lub wklej klucz z innego urządzenia. Bez niego nie odzyskasz kopii.", "Save this key in a password manager or paste your existing key. It is required for recovery."),
+    ("Klucz", "Key"),
+    ("Synchronizuj otwarte karty", "Sync open tabs"),
+    ("Uwzględnij adresy z parametrami lub fragmentem (#)", "Include URLs with query parameters or fragments (#)"),
+    ("Brak szyfrowania. Wyłącz synchronizację i połącz ponownie.", "Unencrypted. Turn sync off and reconnect to enable encryption."),
+    ("Nie można zabezpieczyć klucza synchronizacji.", "Unable to protect the sync key."),
+    ("Nie można odczytać klucza synchronizacji.", "Unable to read the sync key."),
+    ("Klucz musi zawierać 64 cyfry szesnastkowe.", "The key must contain 64 hexadecimal digits."),
     ("Folder współdzielony przez Twoje urządzenia", "A folder shared between your devices"),
     ("Folder aplikacji na Twoim koncie Dropbox", "An app folder in your Dropbox account"),
     ("Zachowaj zakładki na tym urządzeniu", "Keep bookmarks on this device"),

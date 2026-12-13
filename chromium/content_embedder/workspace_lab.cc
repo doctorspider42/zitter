@@ -2196,7 +2196,8 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
                            std::string download_safe_browsing_key,
                            bool offer_startup_import,
                            std::string startup_import_probe,
-                           bool allow_factory_reset)
+                           bool allow_factory_reset,
+                           bool defer_timeline)
     : devtools_path_(temporary_root.AppendASCII("devtools")),
       session_path_(std::move(session_path)),
       user_download_directory_(std::move(user_download_directory)),
@@ -2204,6 +2205,7 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
       session_writer_(base::ThreadPool::CreateSequencedTaskRunner(
           {base::MayBlock(), base::TaskShutdownBehavior::BLOCK_SHUTDOWN})),
       timeline_(std::move(timeline)),
+      timeline_loading_(defer_timeline),
       session_probe_url_(std::move(session_probe_url)),
       dark_(dark),
       smoke_(smoke),
@@ -2252,8 +2254,10 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
   prototype::WorkspaceShell::Callbacks callbacks;
   if (!private_owner_ && !session_path_.empty() && !smoke_) {
     auto registry = base::MakeRefCounted<PrefRegistrySimple>();
-    for (const char* key : {"method", "device", "credential"})
+    for (const char* key : {"method", "device", "credential", "wrapped_key"})
       registry->RegisterStringPref(key, {});
+    registry->RegisterBooleanPref("sync_tabs", false);
+    registry->RegisterBooleanPref("url_parameters", false);
     registry->RegisterBooleanPref("import_pending", false);
     registry->RegisterFilePathPref("folder", {});
     registry->RegisterDictionaryPref("ledger");
@@ -2278,6 +2282,9 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
     callbacks.bookmark_sync_appearance_changed = base::BindRepeating(
         &WorkspaceLab::ScheduleBookmarkSync, weak_factory_.GetWeakPtr());
     callbacks.bookmark_sync_status = base::BindRepeating([](WorkspaceLab* lab) {
+      const auto& method = lab->sync_prefs_->GetString("method");
+      if (method == "folder" || method == "dropbox")
+        return prototype::T(u"Brak szyfrowania. Wyłącz synchronizację i połącz ponownie.") + u" " + lab->sync_status_;
       if (!lab->sync_status_.empty()) return lab->sync_status_;
       return prototype::T(u"Synchronizuj przestrzenie, otwarte karty i zakładki między urządzeniami.");
     }, base::Unretained(this));
@@ -3221,6 +3228,8 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
   }
   if (const auto* active = session.FindString("active_workspace"))
     restored_workspace_ = WorkspaceIndex(*active).value();
+  if (defer_timeline)
+    deferred_timeline_session_ = std::move(session);
 }
 
 std::optional<size_t> WorkspaceLab::WorkspaceIndex(std::string_view id) const {
@@ -3520,6 +3529,7 @@ void WorkspaceLab::CommitWorkspaceRemoval(std::string id, bool from_cloud) {
         if (removed.was_active) {
           CHECK(lab->controller_.Activate(fallback));
         } else {
+          lab->preconnect_timer_.Stop();
           lab->address_history_tasks_.TryCancelAll();
           lab->shell_->CloseOverlays(true);
           lab->ad_blocking_rules_panel_.reset();
@@ -3785,6 +3795,7 @@ void WorkspaceLab::ReplaceWorkspaceProfile(size_t index, const std::string& epoc
     CloseAdblockShield();
     CancelPermissionPrompt();
     media_access_->Stop();
+    preconnect_timer_.Stop();
     address_history_tasks_.TryCancelAll();
     shell_->ResetDownloadPresentation();
     ad_blocking_rules_panel_.reset();
@@ -3805,7 +3816,9 @@ void WorkspaceLab::ReplaceWorkspaceProfile(size_t index, const std::string& epoc
   selected_[index] = 0;
   sleeping_[index] = false;
   timeline_epochs_.Set(id, epoch);
-  if (timeline_) {
+  if (timeline_loading_) {
+    timeline_invalidated_workspaces_.insert(id);
+  } else if (timeline_ && !timeline_read_failed_) {
     timeline_->current->timeline_forget_workspace(
         id, 0, base::Time::Max().InMillisecondsSinceUnixEpoch());
     timeline_dirty_ = true;
@@ -4724,6 +4737,8 @@ void WorkspaceLab::Start(base::OnceCallback<void(bool)> done,
 
 void WorkspaceLab::RebuildAdblockProfiles() {
   const bool resume = std::exchange(waiting_for_adblock_cache_, false);
+  const bool early_window = resume && !session_probe_url_.is_valid() &&
+                            !private_adblock_probe_url_.is_valid();
   const auto ready = base::BarrierClosure(
       contexts_.size() + private_sessions_.size(),
       base::BindOnce([](base::WeakPtr<WorkspaceLab> lab, bool resume) {
@@ -4732,11 +4747,20 @@ void WorkspaceLab::RebuildAdblockProfiles() {
         lab->shell_->RefreshAdBlockingPreferences();
         if (resume)
           lab->StartWorkspace();
-      }, weak_factory_.GetWeakPtr(), resume));
-  for (const auto& profile : contexts_)
-    profile->SetAdblockFilterTexts(adblock_filter_lists_->texts(), ready);
+      }, weak_factory_.GetWeakPtr(), resume && !early_window));
+  // Dispatch the visible workspace first. Mark every profile pending before
+  // creating any pages, including pages opened by sync or an external URL.
+  auto* first = early_window ? WorkspaceProfile(restored_workspace_) : nullptr;
+  if (first)
+    first->SetAdblockFilterTexts(adblock_filter_lists_->texts(), ready);
+  for (const auto& profile : contexts_) {
+    if (profile != first)
+      profile->SetAdblockFilterTexts(adblock_filter_lists_->texts(), ready);
+  }
   for (const auto& [source, session] : private_sessions_)
     session->profile->SetAdblockFilterTexts(adblock_filter_lists_->texts(), ready);
+  if (early_window && done_)
+    StartWorkspace();
 }
 
 void WorkspaceLab::StartWorkspace() {
@@ -4982,6 +5006,7 @@ void WorkspaceLab::StartWorkspace() {
   after_startup_reveal_ = base::BindOnce([](base::WeakPtr<WorkspaceLab> lab) {
         if (!lab || !lab->done_)
           return;
+        lab->LoadDeferredTimeline();
         // The shown space first, then the others in order.
         lab->QueueBackgroundProfileFavorites(lab->active_index_, false);
         for (size_t workspace = 0; workspace < lab->tabs_.size(); ++workspace) {
@@ -5060,6 +5085,7 @@ bool WorkspaceLab::Activate(std::string_view workspace_id,
       fingerprint_toolbar_->Close();
       if (user_agent_toolbar_)
         user_agent_toolbar_->Close();
+      preconnect_timer_.Stop();
       address_history_tasks_.TryCancelAll();
       shell_->CloseOverlays(true);
       shell_->HideToast();
@@ -7605,10 +7631,16 @@ void WorkspaceLab::SchedulePreconnect(const std::u16string& query) {
   preconnect_timer_.Start(
       FROM_HERE, base::Milliseconds(200),
       base::BindOnce(
-          [](base::WeakPtr<WorkspaceLab> lab, url::Origin origin) {
-            if (!lab || !lab->model_.active())
+          [](base::WeakPtr<WorkspaceLab> lab, url::Origin origin,
+             const std::string& workspace_id, const std::string& profile_id) {
+            if (!lab || !lab->model_.active() ||
+                lab->model_.active()->id != workspace_id ||
+                lab->model_.active()->profile_id != profile_id)
               return;
             auto& profile = *lab->WorkspaceProfile(lab->active_index_);
+            if (profile.IsOffTheRecord() ||
+                !profile.site_permissions().BrowsingFlag("preconnect"))
+              return;
             const auto site = net::SchemefulSite(origin);
             profile.GetDefaultStoragePartition()->GetNetworkContext()->PreconnectSockets(
                 /*num_streams=*/1, origin.GetURL(), network::mojom::CredentialsMode::kInclude,
@@ -7617,7 +7649,8 @@ void WorkspaceLab::SchedulePreconnect(const std::u16string& query) {
                 net::MutableNetworkTrafficAnnotationTag(kAddressPreconnectAnnotation),
                 /*keepalive_config=*/std::nullopt, mojo::NullRemote());
           },
-          weak_factory_.GetWeakPtr(), origin));
+          weak_factory_.GetWeakPtr(), origin, model_.active()->id,
+          model_.active()->profile_id));
 }
 
 void WorkspaceLab::SearchAddress(std::u16string query) {
@@ -7628,18 +7661,45 @@ void WorkspaceLab::SearchAddress(std::u16string query) {
   std::vector<prototype::PaletteResult> results;
   if (!query.empty() && !query.starts_with(u">")) {
     const auto needle = base::i18n::ToLower(query);
-    const auto pins = WorkspacePins(active_index_);
-    for (const auto& pin : pins) {
-      if (pin.folder || !pin.url.SchemeIsHTTPOrHTTPS() ||
-          IsGitHubFolder(pins, pin.parent_id)) continue;
-      const auto title = base::UTF8ToUTF16(pin.display_title());
-      if (base::i18n::ToLower(title).find(needle) == std::u16string::npos &&
-          base::i18n::ToLower(base::UTF8ToUTF16(pin.url.spec())).find(needle) ==
-              std::u16string::npos) continue;
-      if (!seen.insert(pin.url).second) continue;
-      results.push_back({title, base::UTF8ToUTF16(model_.active()->name), pin.url, std::nullopt,
-                         {}, pin.id});
-      if (results.size() == 12) break;
+    // Keep references local to this search. Pins can move, change title or
+    // arrive from sync between keystrokes, so validate cached text by value.
+    const auto favorites = profile_favorites_.find(profile_id);
+    std::vector<const prototype::PinnedItem*> items;
+    std::set<std::string_view> live;
+    auto collect = [&](const auto& pins) {
+      for (const auto& pin : pins) {
+        if (pin.live_folder)
+          live.insert(pin.id);
+        if (!pin.folder && pin.url.SchemeIsHTTPOrHTTPS())
+          items.push_back(&pin);
+      }
+    };
+    collect(pins_[active_index_]);
+    if (favorites != profile_favorites_.end())
+      collect(favorites->second);
+    pin_search_text_.resize(items.size());
+    const auto workspace_name = base::UTF8ToUTF16(model_.active()->name);
+    for (size_t i = 0; i < items.size(); ++i) {
+      const auto& pin = *items[i];
+      if (live.contains(pin.parent_id))
+        continue;
+      auto& text = pin_search_text_[i];
+      if (text.source_title != pin.display_title()) {
+        text.source_title = pin.display_title();
+        text.title = base::UTF8ToUTF16(text.source_title);
+        text.folded_title = base::i18n::ToLower(text.title);
+      }
+      if (text.source_url != pin.url.spec()) {
+        text.source_url = pin.url.spec();
+        text.folded_url = base::i18n::ToLower(base::UTF8ToUTF16(text.source_url));
+      }
+      if (!text.folded_title.contains(needle) && !text.folded_url.contains(needle))
+        continue;
+      if (!seen.insert(pin.url).second)
+        continue;
+      results.push_back({text.title, workspace_name, pin.url, std::nullopt, {}, pin.id});
+      if (results.size() == 12)
+        break;
     }
   }
   auto* service = query.starts_with(u">") ||
@@ -7720,6 +7780,11 @@ void WorkspaceLab::ConfirmFactoryReset() {
 
 void WorkspaceLab::RequestClearData(BrowsingDataSelection selection) {
   using Event = prototype::WorkspaceShell::ClearDataEvent;
+  if (selection.time_machine.value_or(selection.history) &&
+      (timeline_loading_ || timeline_read_failed_)) {
+    shell_->ReportClearData(timeline_loading_ ? Event::kBusy : Event::kFailed, {});
+    return;
+  }
   if (clearing_profile_ || replacing_timeline_ || saving_session_ || saving_catalogue_ ||
       before_unload_batch_.pending()) {
     shell_->ReportClearData(Event::kBusy, {});
@@ -7776,6 +7841,11 @@ void WorkspaceLab::OpenClearDataDialog(views::Widget* parent) {
 void WorkspaceLab::ClearData(size_t profile, BrowsingDataSelection selection) {
   using Event = prototype::WorkspaceShell::ClearDataEvent;
   using Remover = content::BrowsingDataRemover;
+  if (selection.time_machine.value_or(selection.history) &&
+      (timeline_loading_ || timeline_read_failed_)) {
+    shell_->ReportClearData(timeline_loading_ ? Event::kBusy : Event::kFailed, {});
+    return;
+  }
   if (profile != active_index_ || clearing_profile_ || replacing_timeline_ ||
       saving_session_ || saving_catalogue_ || before_unload_batch_.pending() ||
       WorkspaceProfile(profile)->IsOffTheRecord() || !HasClearableData(selection) ||
@@ -10673,6 +10743,13 @@ void WorkspaceLab::CheckCommandCenterProbe(bool reopening,
     fail();
     return;
   }
+  // Downloads opens a real tab. Restore the two-tab fixture before the
+  // second phase checks persisted ranking and the user shortcut.
+  if (!reopening && tabs_[0].size() == 3 && active_index_ == 0 &&
+      prototype::IsDownloadsTabUrl(TabUrl(2, {}))) {
+    SelectTab(kProbeSelection[0]);
+    CloseTab(2);
+  }
   SelectWorkspace(std::string(kWorkspaceIds[1]));
   std::puts("Zitter Content Command Center ranking passed");
   RequestClose();
@@ -10983,6 +11060,10 @@ void WorkspaceLab::LoadNextBackgroundPage() {
     TRACE_EVENT0("startup", "LoadNextBackgroundPage");
     EnsureHiddenTabPage(*workspace, *tab, tab->deferred_url);
     tab->view->LoadInitialURL(tab->deferred_url);
+    // The active fixture may have finished before the first background
+    // renderer was created. Recheck while this page is still hidden.
+    if (session_probe_url_.is_valid() && active_index_ == 1 && *workspace == 0)
+      CheckSessionProbePage();
     break;
   }
   // About one page every few frames leaves the UI room for input.
@@ -12793,7 +12874,8 @@ void WorkspaceLab::OpenRecoveredTab(ClosedTab tab) {
 }
 
 void WorkspaceLab::RecordTimeline(bool force) {
-  if (!timeline_ || !timeline_enabled_ || smoke_ || replacing_timeline_ ||
+  if (!timeline_ || !timeline_enabled_ || !timeline_settings_ready_ ||
+      smoke_ || replacing_timeline_ ||
       (clearing_profile_ && WorkspaceProfile(*clearing_profile_) ==
                                 WorkspaceProfile(active_index_)) ||
       WorkspaceProfile(active_index_)->IsOffTheRecord()) {
@@ -12819,7 +12901,7 @@ void WorkspaceLab::RecordTimeline(bool force) {
 }
 
 void WorkspaceLab::PersistTimeline(base::OnceCallback<void(bool)> done) {
-  if (!timeline_ || session_path_.empty()) {
+  if (!timeline_ || session_path_.empty() || timeline_loading_ || timeline_read_failed_) {
     if (done)
       std::move(done).Run(false);
     return;
@@ -12832,8 +12914,8 @@ void WorkspaceLab::PersistTimeline(base::OnceCallback<void(bool)> done) {
   session_writer_->PostTaskAndReplyWithResult(
       FROM_HERE,
       base::BindOnce(&WriteWorkspaceTimeline, WorkspaceTimelinePath(session_path_),
-                     timeline_->current->timeline_frames(),
-                     timeline_->current->timeline_marks(), timeline_epochs_.Clone()),
+                     timeline_->current->timeline_snapshot(), timeline_epochs_.Clone(),
+                     timeline_write_failed_, replacing_timeline_ || !done.is_null()),
       base::BindOnce([](base::WeakPtr<WorkspaceLab> lab,
                         base::OnceCallback<void(bool)> done, bool ok) {
         if (!ok) {
@@ -12847,7 +12929,7 @@ void WorkspaceLab::PersistTimeline(base::OnceCallback<void(bool)> done) {
 }
 
 bool WorkspaceLab::ClearTimeline() {
-  if (!timeline_ || !CanEditWorkspace() ||
+  if (!timeline_ || timeline_loading_ || timeline_read_failed_ || !CanEditWorkspace() ||
       WorkspaceProfile(active_index_)->IsOffTheRecord()) {
     return false;
   }
@@ -12891,10 +12973,47 @@ void WorkspaceLab::TimelineReplacementSaved(
           }, weak_factory_.GetWeakPtr(), std::move(previous)));
 }
 
+void WorkspaceLab::LoadDeferredTimeline() {
+  if (!deferred_timeline_session_)
+    return;
+  session_writer_->PostTaskAndReplyWithResult(
+      FROM_HERE, base::BindOnce(&ReadWorkspaceTimeline,
+                                WorkspaceTimelinePath(session_path_),
+                                std::move(*deferred_timeline_session_)),
+      base::BindOnce(&WorkspaceLab::TimelineLoaded, weak_factory_.GetWeakPtr()));
+  deferred_timeline_session_.reset();
+}
+
+void WorkspaceLab::TimelineLoaded(std::unique_ptr<prototype::TimelineStore> loaded) {
+  timeline_loading_ = false;
+  if (!loaded) {
+    // Keep the original file untouched. Never expose a partial replay or
+    // report a successful deletion of records that could not be decoded.
+    timeline_read_failed_ = true;
+    LOG(ERROR) << "Invalid Content workspace timeline; retaining original file";
+    return;
+  }
+  timeline_ = std::move(loaded);
+  for (const auto& id : timeline_invalidated_workspaces_) {
+    timeline_dirty_ |= timeline_->current->timeline_forget_workspace(
+        id, 0, base::Time::Max().InMillisecondsSinceUnixEpoch());
+  }
+  timeline_invalidated_workspaces_.clear();
+  if (timeline_preferences_received_)
+    SetTimelineSettings(timeline_enabled_, timeline_days_);
+  if (!saving_session_ && model_.active())
+    RecordTimeline(false);
+  if (history_panel_)
+    history_panel_->RefreshClosedTabs();
+}
+
 void WorkspaceLab::SetTimelineSettings(bool enabled, int days) {
-  timeline_settings_ready_ = true;
+  timeline_preferences_received_ = true;
   timeline_enabled_ = enabled;
   timeline_days_ = std::clamp(days, 1, kMaxTimelineRetentionDays);
+  if (timeline_loading_ || timeline_read_failed_)
+    return;
+  timeline_settings_ready_ = true;
   if (timeline_->current->timeline_prune(
           (base::Time::Now() - base::Days(timeline_days_))
               .InMillisecondsSinceUnixEpoch(),
@@ -14670,7 +14789,49 @@ base::DictValue WorkspaceLab::CaptureWindowPlacement() const {
       .Set("fullscreen", fullscreen);
 }
 
-base::DictValue WorkspaceLab::CaptureSession() const {
+// Own the values needed after leaving the UI thread. Catalogue transactions
+// still request a synchronous dictionary so they can edit it before committing.
+struct WorkspaceLab::SessionPayload {
+  struct TabData {
+    GURL url;
+    std::u16string title;
+    std::string pin;
+    std::u16string custom_title;
+    std::string sync_id;
+
+    base::DictValue Encode() const {
+      auto value = prototype::WriteWorkspaceSessionTab(url, title);
+      if (!pin.empty()) value.Set("pin", pin);
+      if (!custom_title.empty()) value.Set("custom_title", base::UTF16ToUTF8(custom_title));
+      if (!sync_id.empty()) value.Set("sync_id", sync_id);
+      return value;
+    }
+  };
+  struct Space {
+    std::vector<TabData> tabs;
+    std::vector<prototype::PinnedItem> pins;
+  };
+  std::map<std::string, Space> spaces;
+  std::map<std::string, std::vector<prototype::PinnedItem>> favorites;
+
+  static bool Write(const base::FilePath& path, base::DictValue session,
+                    SessionPayload payload) {
+    for (const auto& [id, space] : payload.spaces) {
+      auto* entry = session.FindDict(id);
+      if (!entry) return false;
+      base::ListValue tabs;
+      tabs.reserve(space.tabs.size());
+      for (const auto& tab : space.tabs) tabs.Append(tab.Encode());
+      entry->Set("tabs", std::move(tabs));
+      if (!space.pins.empty()) entry->Set("pins", WriteWorkspacePins(space.pins));
+    }
+    for (const auto& [id, pins] : payload.favorites)
+      session.EnsureDict("profile_favorites")->Set(id, WriteWorkspacePins(pins));
+    return WriteContentWorkspaceSession(path, session);
+  }
+};
+
+base::DictValue WorkspaceLab::CaptureSession(SessionPayload* deferred) const {
   base::DictValue session;
   session.Set("active_workspace", model_.active()->id);
   auto placement = window_placement_at_close_ ? window_placement_at_close_->Clone()
@@ -14714,7 +14875,10 @@ base::DictValue WorkspaceLab::CaptureSession() const {
   if (night_shift_config_.managed)
     session.Set("night_shift", night_shift_config_.ToValue());
   for (const auto& [profile, favorites] : profile_favorites_) {
-    if (!favorites.empty())
+    if (favorites.empty()) continue;
+    if (deferred)
+      deferred->favorites.emplace(profile, favorites);
+    else
       session.EnsureDict("profile_favorites")->Set(profile, WriteWorkspacePins(favorites));
   }
   for (const auto& profile : profiles_) {
@@ -14729,7 +14893,7 @@ base::DictValue WorkspaceLab::CaptureSession() const {
   }
   for (size_t index = 0; index < tabs_.size(); ++index) {
     const auto& workspace = model_.workspaces()[index];
-    session.Set(workspace.id, CaptureWorkspaceSession(index));
+    session.Set(workspace.id, CaptureWorkspaceSession(index, deferred));
     if (std::ranges::contains(kWorkspaceIds, workspace.id)) {
       SetCatalogueName(session, workspace.id, workspace.name,
                        "workspace_names", "extra_workspaces");
@@ -14743,33 +14907,40 @@ base::DictValue WorkspaceLab::CaptureSession() const {
   return session;
 }
 
-base::DictValue WorkspaceLab::CaptureWorkspaceSession(size_t workspace) const {
+base::DictValue WorkspaceLab::CaptureWorkspaceSession(size_t workspace,
+                                                       SessionPayload* deferred) const {
   base::ListValue tabs;
+  const auto& space = model_.workspaces()[workspace];
+  auto* payload = deferred ? &deferred->spaces[space.id] : nullptr;
+  if (payload) payload->tabs.reserve(tabs_[workspace].size());
   for (const auto& tab : tabs_[workspace]) {
     auto* page = tab.view->web_contents();
     const auto committed = page ? WorkspaceDocumentURL(*page) : GURL();
     const auto& url = committed.is_empty() ? tab.deferred_url : committed;
-    const auto title = page && !page->GetTitle().empty() ? page->GetTitle()
-                                                       : tab.deferred_title;
-    auto entry = prototype::WriteWorkspaceSessionTab(
+    const auto& title = page && !page->GetTitle().empty() ? page->GetTitle()
+                                                          : tab.deferred_title;
+    SessionPayload::TabData item{
         (CanRestoreWorkspaceURL(url) || prototype::IsSettingsTabUrl(url)) &&
                 url.spec().size() <= 32768 ? url : GURL(),
         url.SchemeIs(content::kViewSourceScheme) ? std::u16string()
-                                                  : title.substr(0, 8192));
-    if (!tab.pin.empty())
-      entry.Set("pin", tab.pin);
-    if (!tab.custom_title.empty())
-      entry.Set("custom_title", base::UTF16ToUTF8(tab.custom_title));
-    if (!tab.sync_id.empty() && bookmark_sync::CanSyncTabUrl(url))
-      entry.Set("sync_id", tab.sync_id);
-    tabs.Append(std::move(entry));
+                                                 : title.substr(0, 8192),
+        tab.pin, tab.custom_title,
+        !tab.sync_id.empty() && bookmark_sync::CanSyncTabUrl(url) ? tab.sync_id : std::string()};
+    if (payload)
+      payload->tabs.push_back(std::move(item));
+    else
+      tabs.Append(item.Encode());
   }
   auto entry = base::DictValue()
-                   .Set("profile_id", model_.workspaces()[workspace].profile_id)
-                   .Set("active", static_cast<int>(selected_[workspace]))
-                   .Set("tabs", std::move(tabs));
-  if (!pins_[workspace].empty())
-    entry.Set("pins", WriteWorkspacePins(pins_[workspace]));
+                   .Set("profile_id", space.profile_id)
+                   .Set("active", static_cast<int>(selected_[workspace]));
+  if (payload) {
+    payload->pins = pins_[workspace];
+  } else {
+    entry.Set("tabs", std::move(tabs));
+    if (!pins_[workspace].empty())
+      entry.Set("pins", WriteWorkspacePins(pins_[workspace]));
+  }
   if (sleeping_[workspace])
     entry.Set("sleeping", true);
   const auto& split = splits_[workspace];
@@ -14804,9 +14975,11 @@ void WorkspaceLab::CommitClose() {
 }
 
 void WorkspaceLab::SaveSession(base::OnceCallback<void(bool)> done) {
+  SessionPayload payload;
+  auto session = CaptureSession(&payload);
   session_writer_->PostTaskAndReplyWithResult(
       FROM_HERE,
-      base::BindOnce(&WriteContentWorkspaceSession, session_path_, CaptureSession()),
+      base::BindOnce(&SessionPayload::Write, session_path_, std::move(session), std::move(payload)),
       std::move(done));
 }
 
@@ -15004,6 +15177,13 @@ void WorkspaceLab::CheckSessionProbePage() {
   expect_background_work_page = !sleeping_[0] &&
                                 work_tab.deferred_url.SchemeIsHTTPOrHTTPS() &&
                                 IsProfileFavorite(0, work_tab);
+  // Favorites start after reveal, independently of the active page's title.
+  // LoadNextBackgroundPage resumes this check when the renderer is ready.
+  if (workspace == 1 && expect_background_work_page && !work_page &&
+      (after_startup_reveal_ || !background_pages_.empty() ||
+       !ready_for_external_urls_ || !widget_->IsVisible())) {
+    return;
+  }
 #endif
 #if BUILDFLAG(IS_MAC)
   if (std::ranges::any_of(tabs_[1 - workspace], [](const Tab& tab) {

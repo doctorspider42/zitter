@@ -393,6 +393,18 @@ impl Engine {
         )
     }
 
+    /// Resolve scriptlets without collecting the global CSS selectors for every
+    /// host during startup. Generic hiding does not participate in scriptlet
+    /// matching. Host-specific permissions and exceptions use the normal path.
+    pub fn url_injected_script(&self, url: &str) -> String {
+        let Ok(request) = Request::new(url, url, "document", "get") else {
+            return String::new();
+        };
+        self.cosmetic_cache
+            .hostname_cosmetic_resources(&self.resources, &request.hostname, true)
+            .injected_script
+    }
+
     pub fn set_regex_discard_policy(&self, new_discard_policy: RegexManagerDiscardPolicy) {
         self.blocker.set_regex_discard_policy(new_discard_policy);
     }

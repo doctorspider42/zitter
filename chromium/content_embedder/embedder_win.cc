@@ -153,8 +153,27 @@ std::optional<base::FilePath> NormalizeProbeRoot(const base::FilePath& path) {
   return root;
 }
 
+base::File LockWorkspace(const base::FilePath& root) {
+  const auto path = root.AppendASCII("WorkspaceLock");
+  if (base::IsLink(path))
+    return {};
+  base::File lock(path, base::File::FLAG_OPEN_ALWAYS | base::File::FLAG_WRITE);
+  if (!lock.IsValid() ||
+      lock.Lock(base::File::LockMode::kExclusive) != base::File::FILE_OK)
+    return {};
+  return lock;
+}
+
+// Keep the lock across Chromium startup so the GPU preference and restored
+// tabs come from the same validated snapshot.
+struct StartupSession {
+  base::FilePath root;
+  base::File lock;
+  std::optional<base::DictValue> session;
+};
+
 using OpenEncryptionCallback =
-    base::OnceCallback<os_crypt_async::OSCryptAsync*(
+    base::OnceCallback<CookieEncryptionWin*(
         const base::FilePath&, bool, std::vector<base::FilePath>)>;
 
 class WindowsLabMainParts final : public content::BrowserMainParts,
@@ -162,8 +181,9 @@ class WindowsLabMainParts final : public content::BrowserMainParts,
                                   private views::WidgetObserver {
  public:
   WindowsLabMainParts(OpenEncryptionCallback open_encryption,
-                      LabBrowserClientBase& browser)
-      : open_encryption_(std::move(open_encryption)), browser_(browser) {}
+                      LabBrowserClientBase& browser, StartupSession startup)
+      : open_encryption_(std::move(open_encryption)),
+        startup_(std::move(startup)), browser_(browser) {}
 
   int PreCreateThreads() override {
     const auto& command_line = *base::CommandLine::ForCurrentProcess();
@@ -226,6 +246,16 @@ class WindowsLabMainParts final : public content::BrowserMainParts,
       return 0;
     if (workspace_lab_) {
       const auto& command = *base::CommandLine::ForCurrentProcess();
+      // No profile, extension, automation or network access before both
+      // encrypted stores have passed verification.
+      if (pending_encryption_) {
+        os_crypt_ = pending_encryption_->FinishVerification();
+        pending_encryption_ = nullptr;
+        if (!os_crypt_) {
+          WriteStderr("The Content workspace could not open its DPAPI key or verify its stores\n");
+          return 1;
+        }
+      }
       if (command.HasSwitch(kUiAutomation)) {
         if (!ui_automation_allowed_) {
           LOG(ERROR) << "--zitter-automation requires a temporary probe workspace";
@@ -379,6 +409,8 @@ class WindowsLabMainParts final : public content::BrowserMainParts,
   }
 
   void PostDestroyThreads() override {
+    if (pending_encryption_)
+      pending_encryption_->FinishVerification();
     profile_lock_.Close();
     if (directory_.IsValid())
       (void)directory_.Delete();
@@ -394,15 +426,9 @@ class WindowsLabMainParts final : public content::BrowserMainParts,
                          : "The Content workspace requires a temporary probe root\n");
       return false;
     }
-    const auto lock_path = root->AppendASCII("WorkspaceLock");
-    if (!base::IsLink(lock_path)) {
-      profile_lock_.Initialize(lock_path,
-                               base::File::FLAG_OPEN_ALWAYS |
-                                   base::File::FLAG_WRITE);
-    }
-    if (!profile_lock_.IsValid() ||
-        profile_lock_.Lock(base::File::LockMode::kExclusive) !=
-            base::File::FILE_OK) {
+    const bool reuse = startup_.lock.IsValid() && startup_.root == *root;
+    profile_lock_ = reuse ? std::move(startup_.lock) : LockWorkspace(*root);
+    if (!profile_lock_.IsValid()) {
       WriteStderr("Could not lock the Content workspace root\n");
       if (HasPendingFactoryReset(*root)) {
         factory_reset_error_ = FactoryResetError{*root};
@@ -421,7 +447,9 @@ class WindowsLabMainParts final : public content::BrowserMainParts,
       return true;
     }
     factory_reset_applied_ = *reset;
-    auto session = ReadContentWorkspaceSession(root->AppendASCII(kWorkspaceSession));
+    auto session = reuse && !factory_reset_applied_
+        ? std::move(startup_.session)
+        : ReadContentWorkspaceSession(root->AppendASCII(kWorkspaceSession));
     if (!session || base::IsLink(root->AppendASCII("WorkspaceSettings.json"))) {
       WriteStderr("Invalid Content workspace session or settings path\n");
       return false;
@@ -429,8 +457,14 @@ class WindowsLabMainParts final : public content::BrowserMainParts,
     CleanRemovedContentProfiles(root->AppendASCII(kWorkspaceSession),
                                 kProfileDirectories, *session);
     const auto* removed = session->FindDict("removed_profiles");
-    workspace_timeline_ = ReadWorkspaceTimeline(
-        WorkspaceTimelinePath(root->AppendASCII(kWorkspaceSession)), *session);
+    const auto timeline_path = WorkspaceTimelinePath(root->AppendASCII(kWorkspaceSession));
+    defer_timeline_ = (g_ordinary_launch ||
+                       base::CommandLine::ForCurrentProcess()->HasSwitch(kUiAutomation)) &&
+                      base::PathExists(timeline_path) &&
+                      !base::IsLink(timeline_path);
+    workspace_timeline_ = defer_timeline_
+        ? std::make_unique<prototype::TimelineStore>()
+        : ReadWorkspaceTimeline(timeline_path, *session);
     if (!workspace_timeline_) {
       LOG(ERROR) << "Invalid Content workspace timeline";
       return false;
@@ -497,9 +531,9 @@ class WindowsLabMainParts final : public content::BrowserMainParts,
       for (const auto& network : network_paths)
         workspace_extension_profiles_.push_back(network.DirName());
     }
-    os_crypt_ = std::move(open_encryption_).Run(*root, can_create_key,
-                                              std::move(network_paths));
-    if (!os_crypt_) {
+    pending_encryption_ = std::move(open_encryption_).Run(
+        *root, can_create_key, std::move(network_paths));
+    if (!pending_encryption_) {
       WriteStderr("The Content workspace could not open its DPAPI key\n");
       return false;
     }
@@ -591,7 +625,7 @@ class WindowsLabMainParts final : public content::BrowserMainParts,
         workspace_probe_url_, context_.get(),
         personal_context_.get(), dark, workspace_smoke_,
         nullptr, additional_profiles_, os_crypt_, std::move(user_downloads),
-        safe_browsing_key_, offer_startup_import, std::string(), durable);
+        safe_browsing_key_, offer_startup_import, std::string(), durable, defer_timeline_);
   }
 
   void FinishWorkspace(bool success) {
@@ -650,6 +684,8 @@ class WindowsLabMainParts final : public content::BrowserMainParts,
 
   base::ScopedTempDir directory_;
   OpenEncryptionCallback open_encryption_;
+  StartupSession startup_;
+  raw_ptr<CookieEncryptionWin> pending_encryption_ = nullptr;
   raw_ptr<os_crypt_async::OSCryptAsync> os_crypt_ = nullptr;
   base::File profile_lock_;
   std::array<std::optional<bool>, 2> password_saving_defaults_ = {true, true};
@@ -668,6 +704,7 @@ class WindowsLabMainParts final : public content::BrowserMainParts,
   std::unique_ptr<FactoryResetStartupDialog> factory_reset_dialog_;
   base::DictValue workspace_session_;
   std::unique_ptr<prototype::TimelineStore> workspace_timeline_;
+  bool defer_timeline_ = false;
   GURL workspace_probe_url_;
   std::unique_ptr<wm::WMState> wm_state_;
   std::unique_ptr<display::Screen> screen_;
@@ -692,12 +729,14 @@ class WindowsLabMainParts final : public content::BrowserMainParts,
 
 class WindowsLabBrowserClient final : public LabBrowserClientBase {
  public:
+  StartupSession startup;
+
   std::unique_ptr<content::BrowserMainParts> CreateBrowserMainParts(
       bool) override {
     return std::make_unique<WindowsLabMainParts>(
         base::BindOnce(&WindowsLabBrowserClient::OpenEncryption,
                        base::Unretained(this)),
-        *this);
+        *this, std::move(startup));
   }
 
   base::i18n::LanguageTag GetApplicationLocale() override {
@@ -731,14 +770,14 @@ class WindowsLabBrowserClient final : public LabBrowserClientBase {
   }
 
  private:
-  os_crypt_async::OSCryptAsync* OpenEncryption(const base::FilePath& root,
+  CookieEncryptionWin* OpenEncryption(const base::FilePath& root,
       bool can_create_key, std::vector<base::FilePath> network_paths) {
     encryption_ = CookieEncryptionWin::Open(
         root.AppendASCII(kWorkspaceLocalState), can_create_key, network_paths);
     if (!encryption_)
       return nullptr;
     workspace_root_ = root;
-    return encryption_->os_crypt();
+    return encryption_.get();
   }
 
   base::FilePath workspace_root_;
@@ -862,7 +901,7 @@ bool ForwardToRunningWorkspace(const base::CommandLine& command,
 // opens the user's durable Workspace in %LOCALAPPDATA%\Zitter Content, as
 // macOS opens its Application Support root. The first launch writes the
 // DPAPI layout marker into the new, empty directory.
-bool PrepareOrdinaryWorkspace(base::CommandLine& command) {
+bool PrepareOrdinaryWorkspace(base::CommandLine& command, StartupSession& startup) {
   const auto root = OrdinaryWorkspaceRoot();
   if (root.empty() || base::IsLink(root) || !base::CreateDirectory(root))
     return false;
@@ -900,9 +939,13 @@ bool PrepareOrdinaryWorkspace(base::CommandLine& command) {
       return false;
     // Settings > Hardware acceleration takes effect at the next start.
     if (!HasPendingFactoryReset(root)) {
-      if (const auto session = ReadContentWorkspaceSession(root.AppendASCII(kWorkspaceSession));
-          session && !session->FindBool("hardware_acceleration").value_or(true)) {
-        command.AppendSwitch(switches::kDisableGpu);
+      startup.lock = LockWorkspace(root);
+      if (startup.lock.IsValid()) {
+        startup.root = root;
+        startup.session = ReadContentWorkspaceSession(root.AppendASCII(kWorkspaceSession));
+        if (startup.session &&
+            !startup.session->FindBool("hardware_acceleration").value_or(true))
+          command.AppendSwitch(switches::kDisableGpu);
       }
     }
   }
@@ -940,7 +983,7 @@ class WindowsLabMainDelegate final : public content::ContentMainDelegate {
       const auto root = OrdinaryWorkspaceRoot();
       if (!root.empty() && ForwardToRunningWorkspace(command, root))
         return 0;
-      if (!PrepareOrdinaryWorkspace(command)) {
+      if (!PrepareOrdinaryWorkspace(command, browser_client_.startup)) {
         WriteStderr("Could not open the Zitter Content profile directory\n");
         return 1;
       }

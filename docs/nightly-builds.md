@@ -64,7 +64,9 @@ building: Windows stages and runs a Siso dry run, macOS runs
 `build/nightly/<YYYYMMDD-HHMM>-<commit>/`:
 
 - `release/`: the files for `gh release upload`, named like published releases:
-  `Zitter-v<version>-windows-x64-setup.exe`, `Zitter-v<version>-windows-x64.zip`,
+  `Zitter-v<version>-windows-x64-setup.exe`, its `.update-signature` when
+  [signing is configured](windows-updates.md#provisioning-a-signed-windows-release),
+  `Zitter-v<version>-windows-x64.zip`,
   `SHA256SUMS-windows-x64.txt`, `Zitter-v<version>-windows-x64-build.json`,
   `Zitter-v<version>-macos-content-arm64.dmg`,
   `SHA256SUMS-macos-content-arm64-dmg.txt`,

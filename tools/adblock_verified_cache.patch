@@ -2,7 +2,23 @@ diff --git a/third_party/rust/adblock/src/engine.rs b/third_party/rust/adblock/s
 index e0852a2..67feb51 100644
 --- a/third_party/rust/adblock/src/engine.rs
 +++ b/third_party/rust/adblock/src/engine.rs
-@@ -448,9 +448,26 @@ impl Engine {
+@@ -396,3 +396,15 @@ impl Engine {
++    /// Resolve scriptlets without collecting the global CSS selectors for every
++    /// host during startup. Generic hiding does not participate in scriptlet
++    /// matching. Host-specific permissions and exceptions use the normal path.
++    pub fn url_injected_script(&self, url: &str) -> String {
++        let Ok(request) = Request::new(url, url, "document", "get") else {
++            return String::new();
++        };
++        self.cosmetic_cache
++            .hostname_cosmetic_resources(&self.resources, &request.hostname, true)
++            .injected_script
++    }
++
+     pub fn set_regex_discard_policy(&self, new_discard_policy: RegexManagerDiscardPolicy) {
+         self.blocker.set_regex_discard_policy(new_discard_policy);
+     }
+@@ -448,9 +460,26 @@ impl Engine {
      /// no guarantee that later versions of the format will be deserializable across minor versions
      /// of adblock-rust; the format is provided only as a caching optimization.
      pub fn deserialize(&mut self, serialized: &[u8]) -> Result<(), DeserializationError> {
@@ -30,3 +46,48 @@ index e0852a2..67feb51 100644
          let memory = load_flatbuffer_memory(payload)?;
 
          let context = FilterDataContext::new(memory);
+diff --git a/third_party/rust/adblock/src/filters/filter_data_context.rs b/third_party/rust/adblock/src/filters/filter_data_context.rs
+index 4b393a7..08ff4fc 100644
+--- a/third_party/rust/adblock/src/filters/filter_data_context.rs
++++ b/third_party/rust/adblock/src/filters/filter_data_context.rs
+@@ -19,5 +19,40 @@ pub(crate) struct FilterDataContext {
+ impl FilterDataContext {
+     pub(crate) fn new(memory: VerifiedFlatbufferMemory) -> FilterDataContextRef {
++        #[cfg(not(feature = "single-thread"))]
++        if memory.data().len() >= 64 * 1024 {
++            return Self::shared(memory);
++        }
++        Self::build(memory)
++    }
++
++    // Only immutable, verified filter bytes and their derived domain index
++    // are shared. Tags, regex caches and resources remain engine-local.
++    #[cfg(not(feature = "single-thread"))]
++    fn shared(memory: VerifiedFlatbufferMemory) -> FilterDataContextRef {
++        use std::hash::{DefaultHasher, Hash as _, Hasher};
++        use std::sync::{Mutex, Weak};
++
++        static LIVE: Mutex<Vec<(u64, Weak<FilterDataContext>)>> = Mutex::new(Vec::new());
++        let mut hash = DefaultHasher::new();
++        memory.data().hash(&mut hash);
++        let key = hash.finish();
++        let mut live = LIVE.lock().unwrap_or_else(|err| err.into_inner());
++        live.retain(|(_, weak)| weak.strong_count() != 0);
++        for (fingerprint, weak) in live.iter() {
++            if *fingerprint == key {
++                if let Some(context) = weak.upgrade() {
++                    if context.memory.data() == memory.data() {
++                        return context;
++                    }
++                }
++            }
++        }
++        let context = Self::build(memory);
++        live.push((key, FilterDataContextRef::downgrade(&context)));
++        context
++    }
++
++    fn build(memory: VerifiedFlatbufferMemory) -> FilterDataContextRef {
+         // Reconstruct the unique_domains_hashes_map from the flatbuffer data
+         let root = memory.root();
+         let debug = root.debug();
