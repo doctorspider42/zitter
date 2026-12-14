@@ -1440,6 +1440,8 @@ class WorkspaceShell final : public ui::EventHandler,
   std::string EditedWorkspaceId() const;
   void RebuildWorkspaceProfileRows();
   void PickWorkspaceProfile(std::string profile_id);
+  // The copy action of a profile row in the space settings.
+  void DuplicateWorkspaceProfile(std::string profile_id);
   void SaveWorkspaceName();
   void RefreshWorkspaceDanger();
   void RefreshRustWorkspacePresentation();

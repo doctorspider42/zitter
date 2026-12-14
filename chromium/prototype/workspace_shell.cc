@@ -18848,11 +18848,26 @@ void WorkspaceShell::RebuildWorkspaceProfileRows() {
     spec.stacked=true;spec.height=48;spec.active=new_profile_choice_?id.empty():id==selected;
     // Picking rebuilds the list (and may save the space), which destroys the
     // pressed row: the pick runs after the press returns.
-    auto* row=workspace_profile_list_->AddChildView(CreateSceneRow(base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell,std::string id){
-      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE,base::BindOnce(&WorkspaceShell::PickWorkspaceProfile,shell,std::move(id)));},weak,id),std::move(spec),{},{}));
+    auto pick=CreateSceneRow(base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell,std::string id){
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE,base::BindOnce(&WorkspaceShell::PickWorkspaceProfile,shell,std::move(id)));},weak,id),std::move(spec),{},{});
+    views::View* row=nullptr;views::View* entry=nullptr;
+    if(!id.empty()&&callbacks_.duplicate_profile){
+      // A profile row also offers a copy, the same action as in the profile panel.
+      auto* line=workspace_profile_list_->AddChildView(std::make_unique<views::View>());
+      row=line->AddChildView(std::move(pick));
+      std::u16string name;for(const auto& p:state_.profiles)if(p.id==id)name=base::UTF8ToUTF16(p.name);
+      auto* copy=line->AddChildView(CreateSceneAction(base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell,std::string id){
+        base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE,base::BindOnce(&WorkspaceShell::DuplicateWorkspaceProfile,shell,std::move(id)));},weak,id),
+        TF(u"Duplikuj profil {}",{name}),ControlGlyph::kVector,&zitter_icons::kContentCopyIcon,{},{}));
+      copy->SetEnabled(enabled);
+      SetSidebarPanelLayout(line,false,gfx::Insets(),2,row,true);
+      entry=line;
+    }else{
+      row=workspace_profile_list_->AddChildView(std::move(pick));entry=row;
+    }
     row->SetEnabled(enabled && (creating_workspace_ ||
                                 callbacks_.can_reassign_workspace || id == selected));
-    workspace_profile_rows_.push_back(row);workspace_profile_row_ids_.push_back(std::move(id));
+    workspace_profile_rows_.push_back(entry);workspace_profile_row_ids_.push_back(std::move(id));
   };
   for(const auto& r:rows){
     const std::string id(r.id);RowRecipe::Spec spec;
@@ -18866,6 +18881,11 @@ void WorkspaceShell::RebuildWorkspaceProfileRows() {
   new_profile_strip_->SetVisible(creating_workspace_&&new_profile_choice_);
   if(creating_workspace_)SetActionText(edit_workspace_,new_profile_choice_?T(u"Utwórz przestrzeń i profil"):T(u"Utwórz przestrzeń"));
   workspace_profile_list_->InvalidateLayout();
+}
+void WorkspaceShell::DuplicateWorkspaceProfile(std::string profile_id) {
+  if(!state_.configuration_ready||state_.profiles_busy)return;
+  if(!callbacks_.duplicate_profile||!callbacks_.duplicate_profile.Run(std::move(profile_id)))
+    ShowToast(T(u"Nie udało się utworzyć profilu. Spróbuj ponownie."),{},{});
 }
 void WorkspaceShell::PickWorkspaceProfile(std::string profile_id) {
   if(!state_.configuration_ready||state_.profiles_busy)return;
@@ -21867,6 +21887,15 @@ void WorkspaceShell::SetProfileStatus(ProfileStatusEvent event) {
   const auto index = static_cast<size_t>(event);
   std::u16string text(kViewsCopy.at(index));
   if (profile_form_) text = base::UTF8ToUTF16(std::string(sidebar::profile_status_copy(sidebar::ProfileStatusEvent{static_cast<uint8_t>(index)})));
+  // A copy made outside the profile panel (space settings) still says when
+  // its data arrives, and a profile that could not be saved says so.
+  if ((event == ProfileStatusEvent::kDuplicated || event == ProfileStatusEvent::kCreateNotSaved) &&
+      (!profiles_widget_ || !profiles_widget_->IsVisible())) {
+    ShowToast(event == ProfileStatusEvent::kDuplicated
+                  ? T(u"Kopia dodana. Dane trafią do niej po restarcie.")
+                  : text,
+              {}, {});
+  }
   SetProfileStatus(std::move(text));
 }
 void WorkspaceShell::SetProfileStatus(std::u16string message) {
