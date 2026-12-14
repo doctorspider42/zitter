@@ -454,6 +454,8 @@ class WindowsLabMainParts final : public content::BrowserMainParts,
       WriteStderr("Invalid Content workspace session or settings path\n");
       return false;
     }
+    ApplyPendingProfileCopies(root->AppendASCII(kWorkspaceSession),
+                              kProfileDirectories, *session);
     CleanRemovedContentProfiles(root->AppendASCII(kWorkspaceSession),
                                 kProfileDirectories, *session);
     const auto* removed = session->FindDict("removed_profiles");

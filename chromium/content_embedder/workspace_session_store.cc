@@ -3,6 +3,7 @@
 #include "workspace_session_store.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <set>
 #include <string>
@@ -183,6 +184,7 @@ bool IsValidSession(const base::DictValue& session) {
                                          session.contains("workspace_names") +
                                          session.contains("profile_names") +
                                          session.contains("removed_profiles") +
+                                         session.contains("pending_profile_copies") +
                                          session.contains("removed_workspaces") +
                                          session.contains("sync_deletions") +
                                          session.contains("timeline_epochs") +
@@ -232,6 +234,26 @@ bool IsValidSession(const base::DictValue& session) {
       const auto value = placement->FindInt(key);
       if (!value || *value < -100000 || *value > 100000)
         return false;
+    }
+  }
+  if (session.contains("pending_profile_copies")) {
+    // Each new profile is filled from its source profile at the next start.
+    // Either profile may have been deleted before that start.
+    const auto* copies = session.FindDict("pending_profile_copies");
+    const auto profiles = ReadContentProfiles(session);
+    const auto* removed = session.FindDict("removed_profiles");
+    if (!copies || copies->empty() || !profiles)
+      return false;
+    const auto known = [&](std::string_view id) {
+      return std::ranges::contains(*profiles, id, &ContentProfileInfo::id) ||
+             (removed && removed->contains(id));
+    };
+    for (const auto [target, source] : *copies) {
+      if (!IsExtraProfileId(target) || !source.is_string() ||
+          source.GetString() == target || !known(target) ||
+          !known(source.GetString())) {
+        return false;
+      }
     }
   }
   if (session.contains("night_shift") && !session.FindDict("night_shift"))
@@ -742,6 +764,140 @@ void CleanRemovedContentProfiles(
   candidate.Set("removed_profiles", std::move(cleaned));
   if (WriteContentWorkspaceSession(session_path, candidate))
     session = std::move(candidate);
+}
+
+namespace {
+
+// Caches are rebuilt on demand; NetworkBootstrap must start empty.
+constexpr auto kUncopiedProfileEntries = std::to_array<std::string_view>({
+    "Cache", "Code Cache", "GPUCache", "GrShaderCache", "ShaderCache",
+    "GraphiteDawnCache", "DawnGraphiteCache", "DawnWebGPUCache",
+    "NetworkBootstrap"});
+
+// Copies the entries of `from` into a new directory `to`.
+bool CopyProfileEntries(const base::FilePath& from,
+                        const base::FilePath& to,
+                        bool skip_network) {
+  if (base::IsLink(from) || !base::DirectoryExists(from) ||
+      !base::CreateDirectory(to)) {
+    return false;
+  }
+  base::FileEnumerator entries(
+      from, /*recursive=*/false,
+      base::FileEnumerator::FILES | base::FileEnumerator::DIRECTORIES |
+          base::FileEnumerator::SHOW_SYM_LINKS);
+  for (auto path = entries.Next(); !path.empty(); path = entries.Next()) {
+    const auto name = path.BaseName().AsUTF8Unsafe();
+    if (std::ranges::contains(kUncopiedProfileEntries, name) ||
+        (skip_network && name == "Network") || base::IsLink(path)) {
+      continue;
+    }
+    const auto target = to.Append(path.BaseName());
+    if (entries.GetInfo().IsDirectory()
+            ? !base::CopyDirectory(path, target, /*recursive=*/true)
+            : !base::CopyFile(path, target)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
+void ApplyPendingProfileCopies(
+    const base::FilePath& session_path,
+    const std::array<const char*, kWorkspaceIds.size()>& builtin_directories,
+    base::DictValue& session) {
+  // The caller holds the workspace lock and no profile store is open yet, so
+  // every database is copied in a consistent state.
+  const auto* pending = session.FindDict("pending_profile_copies");
+  if (!pending)
+    return;
+  const auto profiles = ReadContentProfiles(session);
+  const auto root = session_path.DirName();
+  const auto network_root = root.AppendASCII(kWorkspaceNetworkRoot);
+  const auto directory = [&](std::string_view id) {
+    const auto builtin = std::ranges::find(kWorkspaceIds, id);
+    return builtin == kWorkspaceIds.end()
+               ? root.AppendASCII(id)
+               : root.AppendASCII(builtin_directories[builtin - kWorkspaceIds.begin()]);
+  };
+  const auto network = [&](const ContentProfileInfo& profile) {
+    return profile.separate_network ? network_root.AppendASCII(profile.id)
+                                    : directory(profile.id).AppendASCII("Network");
+  };
+  for (const auto [target_id, source_id] : *pending) {
+    const auto target = profiles ? std::ranges::find(*profiles, target_id,
+                                                     &ContentProfileInfo::id)
+                                 : std::vector<ContentProfileInfo>::const_iterator();
+    const auto source = profiles ? std::ranges::find(*profiles, source_id.GetString(),
+                                                     &ContentProfileInfo::id)
+                                 : std::vector<ContentProfileInfo>::const_iterator();
+    if (!profiles || target == profiles->end() || source == profiles->end())
+      continue;  // A profile was deleted; the copy keeps its empty start.
+    const auto staging = root.AppendASCII(std::string(target_id) + ".copy");
+    const auto staging_network =
+        target->separate_network
+            ? network_root.AppendASCII(std::string(target_id) + ".copy")
+            : staging.AppendASCII("Network");
+    (void)base::DeletePathRecursively(staging);
+    if (target->separate_network)
+      (void)base::DeletePathRecursively(staging_network);
+    const auto source_network = network(*source);
+    bool copied =
+        !base::IsLink(network_root) &&
+        CopyProfileEntries(directory(source->id), staging, /*skip_network=*/true) &&
+        (base::DirectoryExists(source_network)
+             ? CopyProfileEntries(source_network, staging_network, false)
+             : base::CreateDirectory(staging_network)) &&
+        (target->separate_network ||
+         base::CreateDirectory(staging.AppendASCII("NetworkBootstrap")));
+    if (copied) {
+      // Set the new profile's empty directories aside, then move the copies
+      // in. On any failure the empty profile is put back as it was.
+      std::vector<std::pair<base::FilePath, base::FilePath>> moves = {
+          {staging, directory(target->id)}};
+      if (target->separate_network)
+        moves.emplace_back(staging_network, network(*target));
+      size_t aside = 0, placed = 0;
+      for (const auto& [from, into] : moves) {
+        (void)base::DeletePathRecursively(into.AddExtensionASCII("old"));
+        if (!base::Move(into, into.AddExtensionASCII("old")))
+          break;
+        ++aside;
+      }
+      if (aside == moves.size()) {
+        for (const auto& [from, into] : moves) {
+          if (!base::Move(from, into))
+            break;
+          ++placed;
+        }
+      }
+      copied = placed == moves.size();
+      for (size_t i = 0; i < moves.size(); ++i) {
+        const auto& into = moves[i].second;
+        if (copied) {
+          (void)base::DeletePathRecursively(into.AddExtensionASCII("old"));
+        } else if (i < aside) {
+          if (i < placed)
+            (void)base::DeletePathRecursively(into);
+          (void)base::Move(into.AddExtensionASCII("old"), into);
+        }
+      }
+    }
+    if (!copied) {
+      LOG(WARNING) << "Could not copy a Content profile; it starts empty";
+      (void)base::DeletePathRecursively(staging);
+      if (target->separate_network)
+        (void)base::DeletePathRecursively(staging_network);
+    }
+  }
+  // Each copy runs once: a retry would replace what the profile has saved since.
+  auto candidate = session.Clone();
+  candidate.Remove("pending_profile_copies");
+  if (!WriteContentWorkspaceSession(session_path, candidate))
+    LOG(WARNING) << "Could not record finished Content profile copies";
+  session = std::move(candidate);
 }
 
 bool IsPreparedContentWorkspace(const base::FilePath& root,

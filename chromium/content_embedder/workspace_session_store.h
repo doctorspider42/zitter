@@ -82,6 +82,12 @@ void CleanRemovedContentProfiles(
     const base::FilePath& session_path,
     const std::array<const char*, kWorkspaceIds.size()>& builtin_directories,
     base::DictValue& session);
+// Fills each profile made by "Duplikuj profil" from its source profile.
+// Run while holding the workspace lock, before opening any profile stores.
+void ApplyPendingProfileCopies(
+    const base::FilePath& session_path,
+    const std::array<const char*, kWorkspaceIds.size()>& builtin_directories,
+    base::DictValue& session);
 
 }  // namespace zitter::content_embedder
 

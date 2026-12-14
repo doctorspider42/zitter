@@ -51,7 +51,7 @@ mod ffi {
     enum ImportStage { Reading, Preview, Importing, SavingBrowsingData, Finished }
     struct ImportStatusReport { stage: ImportStage, browser: String, error: String, profiles: usize, spaces: usize, folders: usize, tabs: usize, skipped: usize, ok: bool, added_profiles: usize, added_spaces: usize, browsing_data: bool, history: usize, cookies: usize, data_skipped: usize, data_failed: bool }
     #[derive(Debug)]
-    enum ProfileStatusEvent { DuplicateName, Creating, CreateFailed, Created, CreateNotSaved, Renamed, RenameFailed, Deleting, Deleted, DeleteNotSaved, LoadFailed }
+    enum ProfileStatusEvent { DuplicateName, Creating, CreateFailed, Created, CreateNotSaved, Renamed, RenameFailed, Deleting, Deleted, DeleteNotSaved, LoadFailed, Duplicated }
     struct PreferenceControlView { enabled: bool, tooltip: String }
     struct PreferenceStatus { text: String, error: bool }
     enum ToolsNodeKind { Hint, Heading, Editor, Choice, Action, BeginActions, EndActions }
@@ -123,7 +123,7 @@ mod ffi {
     // edit: row actions (pencil, trash) accept input; rename: the pencil may open the editor.
     struct ProfileControls { create: bool, edit: bool, rename: bool, confirming: String, status: String }
     // One profile row: the initial stands in for an avatar; detail names the spaces using it.
-    struct ProfileRow { id: String, name: String, initial: String, detail: String, current: bool, rename_ax: String, remove_ax: String }
+    struct ProfileRow { id: String, name: String, initial: String, detail: String, current: bool, rename_ax: String, duplicate_ax: String, remove_ax: String }
     struct NoticeCopy { title: String, body: String, accept: String, cancel: String, default_cancel: bool }
     enum FolderNoticeAction { None, Delete, Acknowledge }
     struct FolderNoticeRequest { action: FolderNoticeAction, workspace: String, folder: String }
@@ -874,7 +874,7 @@ fn profile_rows(profiles:&[ffi::ProfileOption],uses:&[ffi::ProfileUse],current:&
         let names:Vec<&str>=uses.iter().filter(|w|w.profile==p.id).map(|w|w.name.as_str()).collect();
         let usage=if names.is_empty(){t("Nieprzypisany do żadnej przestrzeni").to_string()}else{format!("{}: {}",spaces_count(names.len()),names.join(", "))};
         let current=!current.is_empty()&&p.id==current;
-        ffi::ProfileRow{id:p.id.clone(),name:p.name.clone(),initial:p.name.chars().next().map(|c|c.to_uppercase().collect()).unwrap_or_default(),detail:if current{tf("Ta przestrzeń · {}",&[&usage])}else{usage},current,rename_ax:tf("Zmień nazwę profilu {}",&[&p.name]),remove_ax:tf("Usuń profil {}",&[&p.name])}
+        ffi::ProfileRow{id:p.id.clone(),name:p.name.clone(),initial:p.name.chars().next().map(|c|c.to_uppercase().collect()).unwrap_or_default(),detail:if current{tf("Ta przestrzeń · {}",&[&usage])}else{usage},current,rename_ax:tf("Zmień nazwę profilu {}",&[&p.name]),duplicate_ax:tf("Duplikuj profil {}",&[&p.name]),remove_ax:tf("Usuń profil {}",&[&p.name])}
     }).collect()
 }
 fn profile_confirm_copy(name:&str)->String{tf("Usunąć profil „{}”? Logowania, cookies i dane stron tego profilu zostaną trwale usunięte. Tej operacji nie można cofnąć.",&[name])}
@@ -1285,6 +1285,7 @@ fn profile_status_copy(event:ffi::ProfileStatusEvent)->String{
         E::Deleted=>t("Profil usunięty. Dane przeglądania znikną po ponownym uruchomieniu Zittera."),
         E::DeleteNotSaved=>t("Nie udało się zapisać zmian. Profil nie został usunięty."),
         E::LoadFailed=>t("Nie udało się wczytać profili. Uruchom aplikację ponownie."),
+        E::Duplicated=>t("Kopia dodana. Dane skopiują się po ponownym uruchomieniu Zittera."),
         _=>"",
     }.into()
 }
@@ -4429,7 +4430,7 @@ mod tests {
         let c=password_prompt_copy(false,"o","","p");assert_eq!((c.title.as_str(),c.accept.as_str()),("Zapisać hasło?","Zapisz"));assert_eq!(c.lines[1],"Użytkownik: ");
     }
     #[test] fn profile_status_events_have_distinct_copy_and_unknown_is_empty() {
-        use ffi::ProfileStatusEvent as E;let all=[E::DuplicateName,E::Creating,E::CreateFailed,E::Created,E::CreateNotSaved,E::Renamed,E::RenameFailed,E::Deleting,E::Deleted,E::DeleteNotSaved,E::LoadFailed];let copies=all.iter().map(|e|profile_status_copy(*e)).collect::<std::collections::BTreeSet<_>>();assert_eq!(copies.len(),all.len());assert!(copies.iter().all(|c|!c.is_empty()));
+        use ffi::ProfileStatusEvent as E;let all=[E::DuplicateName,E::Creating,E::CreateFailed,E::Created,E::CreateNotSaved,E::Renamed,E::RenameFailed,E::Deleting,E::Deleted,E::DeleteNotSaved,E::LoadFailed,E::Duplicated];let copies=all.iter().map(|e|profile_status_copy(*e)).collect::<std::collections::BTreeSet<_>>();assert_eq!(copies.len(),all.len());assert!(copies.iter().all(|c|!c.is_empty()));
         assert_eq!(profile_status_copy(E::Creating),"Tworzenie profilu…");assert_eq!(profile_status_copy(E::DuplicateName),"Profil o tej nazwie już istnieje.");assert!(profile_status_copy(E{repr:200}).is_empty());
     }
     #[test] fn preference_control_views_cover_missing_managed_and_editable_states() {

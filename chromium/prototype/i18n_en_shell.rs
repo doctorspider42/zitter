@@ -1005,4 +1005,5 @@ pub static EN: &[(&str, &str)] = &[
     ("POBIERANE", "DOWNLOADING"),
     ("Wszystkie pobrane", "All downloads"),
     ("Nic nowego", "Nothing new"),
+    ("Kopia dodana. Dane skopiują się po ponownym uruchomieniu Zittera.", "Copy added. Its data will be copied when Zitter restarts."),
 ];

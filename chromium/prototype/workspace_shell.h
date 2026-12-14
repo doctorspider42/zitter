@@ -248,6 +248,8 @@ class WorkspaceShell final : public ui::EventHandler,
     base::RepeatingCallback<bool(std::string)> remove_workspace;
     base::RepeatingCallback<void(std::string, size_t)> reorder_workspace;
     base::RepeatingCallback<bool(std::string, std::string)> create_profile;
+    // Adds a profile that gets a copy of the given profile's data at the next start.
+    base::RepeatingCallback<bool(std::string)> duplicate_profile;
     base::RepeatingCallback<bool(std::string, std::string)> rename_profile;
     base::RepeatingCallback<bool(std::string, std::string)> assign_profile;
     base::RepeatingCallback<bool(std::string)> remove_profile;
@@ -865,7 +867,7 @@ class WorkspaceShell final : public ui::EventHandler,
   views::View* import_profiles() const { return import_profiles_; }
   views::Widget* import_widget() const { return import_widget_.get(); }
   // Profile service outcomes; wording comes from Rust (or the Views table).
-  enum class ProfileStatusEvent { kDuplicateName, kCreating, kCreateFailed, kCreated, kCreateNotSaved, kRenamed, kRenameFailed, kDeleting, kDeleted, kDeleteNotSaved, kLoadFailed };
+  enum class ProfileStatusEvent { kDuplicateName, kCreating, kCreateFailed, kCreated, kCreateNotSaved, kRenamed, kRenameFailed, kDeleting, kDeleted, kDeleteNotSaved, kLoadFailed, kDuplicated };
   // Browsing-data removal outcomes and confirmation copy (Rust in Rust mode).
   enum class ClearDataEvent { kBusy, kNothingSelected, kHistoryForbidden, kClearing, kCleared, kFailed };
   void ReportClearData(ClearDataEvent event, const std::u16string& profile);
@@ -1466,6 +1468,8 @@ class WorkspaceShell final : public ui::EventHandler,
   void LayoutProfileStrips();
   void SelectManagedProfile(std::string profile_id);
   void StartProfileRename(std::string profile_id);
+  // The copy is added at once; its data follows at the next start.
+  void DuplicateManagedProfile(std::string profile_id);
   void RequestProfileDelete(std::string profile_id);
   void ReviewProfileWorkspaces(std::string profile_id);
   void CancelProfileRow();

@@ -610,4 +610,6 @@ pub static EN: &[(&str, &str)] = &[
     ("Własne User-Agenty", "Your own user agents"),
     ("Katalog Zittera", "Zitter catalogue"),
     ("Przedstawiaj się jako", "Introduce yourself as"),
+    ("Duplikuj profil {}", "Duplicate profile {}"),
+    ("Kopia dodana. Dane skopiują się po ponownym uruchomieniu Zittera.", "Copy added. Its data will be copied when Zitter restarts."),
 ];

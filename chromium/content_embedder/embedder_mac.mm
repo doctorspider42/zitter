@@ -1628,6 +1628,10 @@ class LabMainParts final : public content::BrowserMainParts,
       return false;
     }
 
+    ApplyPendingProfileCopies(
+        WorkspaceSessionPath(root),
+        {WorkspaceProfileDirectory(0, true), WorkspaceProfileDirectory(1, true)},
+        *restored);
     CleanRemovedContentProfiles(
         WorkspaceSessionPath(root),
         {WorkspaceProfileDirectory(0, true), WorkspaceProfileDirectory(1, true)},

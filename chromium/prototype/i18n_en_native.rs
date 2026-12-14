@@ -1133,4 +1133,6 @@ pub static EN: &[(&str, &str)] = &[
     ("Rozmowa: {}. Historia rozmów", "Conversation: {}. Conversation history"),
     ("Tryb", "Mode"),
     ("Zapytaj asystenta", "Ask the assistant"),
+    ("{} (kopia)", "{} (copy)"),
+    ("{} (kopia {})", "{} (copy {})"),
 ];

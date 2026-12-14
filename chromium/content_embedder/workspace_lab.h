@@ -560,6 +560,8 @@ class WorkspaceLab final : private WorkspaceRuntime,
   void SaveCatalogueChange(base::DictValue session,
                            base::OnceCallback<void(bool)> done);
   bool CreateProfile(std::string name, std::string workspace_id);
+  // Adds a profile that gets a copy of `source_id`'s data at the next start.
+  bool DuplicateProfile(std::string source_id);
   std::unique_ptr<ProfileContext> OpenNewProfile(const ContentProfileInfo& profile);
   void PublishProfile(ContentProfileInfo profile, std::unique_ptr<ProfileContext> context);
   void ConfigureProfileForWorkspace(ProfileContext& profile);
@@ -1178,6 +1180,8 @@ class WorkspaceLab final : private WorkspaceRuntime,
   std::map<std::string, std::string> imported_workspace_sources_;
   base::DictValue removed_workspaces_;
   base::DictValue removed_profiles_;
+  // New profile id -> source profile id, copied at the next start.
+  base::DictValue pending_profile_copies_;
   base::DictValue sync_deletions_;
   base::DictValue timeline_epochs_;
   base::DictValue link_rules_;

@@ -989,7 +989,8 @@ void SetUnavailable(base::RepeatingCallback<Result(Args...)>& callback) {
 void SetUnavailableActions(prototype::WorkspaceShell::Callbacks& callbacks) {
   auto set = [&](auto&... fields) { (SetUnavailable(fields), ...); };
   set(callbacks.add_workspace, callbacks.edit_workspace, callbacks.remove_workspace,
-      callbacks.create_profile, callbacks.rename_profile,
+      callbacks.create_profile, callbacks.duplicate_profile,
+      callbacks.rename_profile,
       callbacks.move_profile_workspaces,
       callbacks.assign_profile, callbacks.preview_import, callbacks.invalidate_import,
       callbacks.apply_import, callbacks.dismiss_import, callbacks.open_pin,
@@ -2232,6 +2233,8 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
   CHECK(!private_owner_ || (!personal && work && work->IsOffTheRecord()));
   if (const auto* removed = session.FindDict("removed_profiles"))
     removed_profiles_ = removed->Clone();
+  if (const auto* copies = session.FindDict("pending_profile_copies"))
+    pending_profile_copies_ = copies->Clone();
   if (!views::LayoutProvider::Get())
     layout_provider_ = std::make_unique<views::LayoutProvider>();
   if (!views::ViewsDelegate::GetInstance())
@@ -2456,6 +2459,10 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
   callbacks.create_profile = base::BindRepeating(
       [](base::WeakPtr<WorkspaceLab> lab, std::string name, std::string workspace) {
         return lab && lab->CreateProfile(std::move(name), std::move(workspace));
+      }, weak);
+  callbacks.duplicate_profile = base::BindRepeating(
+      [](base::WeakPtr<WorkspaceLab> lab, std::string source) {
+        return lab && lab->DuplicateProfile(std::move(source));
       }, weak);
   callbacks.preview_import =
       base::BindRepeating(&WorkspaceLab::PreviewBrowserImport, weak);
@@ -3416,6 +3423,89 @@ bool WorkspaceLab::CreateProfile(std::string name, std::string workspace_id) {
             lab->UpdateWorkspace(workspace_id, workspace->name, profile_id);
         }
       }, weak_factory_.GetWeakPtr(), profile, std::move(workspace_id)));
+  return true;
+}
+
+bool WorkspaceLab::DuplicateProfile(std::string source_id) {
+  using Event = prototype::WorkspaceShell::ProfileStatusEvent;
+  const auto source = std::ranges::find(profiles_, source_id, &ContentProfileInfo::id);
+  if (smoke_ || private_owner_ || !os_crypt_ || session_path_.empty() ||
+      !CanEditWorkspace() || !model_.active() ||
+      ProfileCount() >= kMaxContentProfiles || source == profiles_.end() ||
+      removed_profiles_.contains(source_id)) {
+    return false;
+  }
+  // "Work (kopia)", then "Work (kopia 2)", ... among the live profiles.
+  std::string base_name = source->name;
+  base::TruncateUTF8ToByteSize(base_name, 200, &base_name);
+  std::string name;
+  for (size_t copy = 1; copy <= kMaxContentProfiles + 1; ++copy) {
+    name = base::UTF16ToUTF8(
+        copy == 1 ? prototype::TF(u"{} (kopia)", {base::UTF8ToUTF16(base_name)})
+                  : prototype::TF(u"{} (kopia {})", {base::UTF8ToUTF16(base_name),
+                                                    base::NumberToString16(copy)}));
+    if (std::ranges::none_of(profiles_, [&](const auto& profile) {
+          return !removed_profiles_.contains(profile.id) &&
+                 base::EqualsCaseInsensitiveASCII(name, profile.name);
+        })) {
+      break;
+    }
+  }
+  if (!IsContentWorkspaceName(name))
+    return false;
+  ContentProfileInfo profile{
+      "profile-" + base::Uuid::GenerateRandomV4().AsLowercaseString(),
+      std::move(name), /*separate_network=*/BUILDFLAG(IS_MAC)};
+  // The data is copied at the next start, before any profile opens its
+  // databases. The copy shares the source's favorites and Night Shift choice
+  // right away.
+  auto night_shift = night_shift_config_;
+  if (night_shift.profiles.contains(source_id))
+    night_shift.profiles.insert(profile.id);
+  if (const auto override = night_shift.profile_overrides.find(source_id);
+      override != night_shift.profile_overrides.end()) {
+    night_shift.profile_overrides[profile.id] = override->second;
+  }
+  auto session = CaptureSession();
+  session.EnsureList("extra_profiles")->Append(WriteProfileMetadata(profile));
+  session.EnsureDict("pending_profile_copies")->Set(profile.id, source_id);
+  if (auto* favorites = session.FindDict("profile_favorites")) {
+    if (const auto* pins = favorites->FindList(source_id))
+      favorites->Set(profile.id, pins->Clone());
+  }
+  if (night_shift.managed)
+    session.Set("night_shift", night_shift.ToValue());
+  FlushPendingWorkspaceSave();
+  saving_catalogue_ = true;
+  RefreshShell();
+  shell_->SetProfileStatus(Event::kCreating);
+  session_writer_->PostTaskAndReplyWithResult(
+      FROM_HERE, base::BindOnce(&ProvisionProfile, session_path_, profile,
+                                std::move(session)),
+      base::BindOnce([](base::WeakPtr<WorkspaceLab> lab, ContentProfileInfo profile,
+                        std::string source_id, prototype::NightShiftConfig night_shift,
+                        bool ok) {
+        if (!lab)
+          return;
+        lab->saving_catalogue_ = false;
+        if (ok) {
+          lab->pending_profile_copies_.Set(profile.id, source_id);
+          if (const auto favorites = lab->profile_favorites_.find(source_id);
+              favorites != lab->profile_favorites_.end()) {
+            auto pins = favorites->second;
+            lab->profile_favorites_[profile.id] = std::move(pins);
+          }
+          lab->night_shift_config_ = std::move(night_shift);
+          auto context = lab->OpenNewProfile(profile);
+          lab->PublishProfile(std::move(profile), std::move(context));
+          lab->ScheduleBookmarkSync();
+        }
+        lab->RefreshShell();
+        lab->shell_->SetProfileStatus(ok ? Event::kDuplicated : Event::kCreateNotSaved);
+        if (std::exchange(lab->close_after_catalogue_save_, false))
+          lab->RequestClose();
+      }, weak_factory_.GetWeakPtr(), profile, std::move(source_id),
+      std::move(night_shift)));
   return true;
 }
 
@@ -14862,6 +14952,8 @@ base::DictValue WorkspaceLab::CaptureSession(SessionPayload* deferred) const {
     session.Set("removed_workspaces", removed_workspaces_.Clone());
   if (!removed_profiles_.empty())
     session.Set("removed_profiles", removed_profiles_.Clone());
+  if (!pending_profile_copies_.empty())
+    session.Set("pending_profile_copies", pending_profile_copies_.Clone());
   if (!sync_deletions_.empty())
     session.Set("sync_deletions", sync_deletions_.Clone());
   if (!timeline_epochs_.empty())

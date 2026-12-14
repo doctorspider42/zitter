@@ -21656,6 +21656,7 @@ void WorkspaceShell::RebuildProfileRows(){
     RowRecipe::Spec spec;spec.title=text(r.name);spec.detail=text(r.detail);spec.monogram=text(r.initial);spec.monogram_color=ProfileAvatarColor(id);spec.stacked=true;spec.height=48;
     auto* row=line->AddChildView(CreateSceneRow(base::BindRepeating(&WorkspaceShell::SelectManagedProfile,weak,id),std::move(spec),{},{}));
     line->AddChildView(CreateSceneAction(base::BindRepeating(&WorkspaceShell::StartProfileRename,weak,id),text(r.rename_ax),ControlGlyph::kVector,&zitter_icons::kEditIcon,{},{}));
+    line->AddChildView(CreateSceneAction(base::BindRepeating(&WorkspaceShell::DuplicateManagedProfile,weak,id),text(r.duplicate_ax),ControlGlyph::kVector,&zitter_icons::kContentCopyIcon,{},{}));
     line->AddChildView(CreateSceneAction(base::BindRepeating(&WorkspaceShell::RequestProfileDelete,weak,id),text(r.remove_ax),ControlGlyph::kVector,&views::kDeleteIcon,{},{}));
     SetSidebarPanelLayout(line,false,gfx::Insets(),2,row,true);
     profile_rows_.push_back(line);profile_row_ids_.push_back(id);
@@ -21694,6 +21695,13 @@ void WorkspaceShell::StartProfileRename(std::string profile_id){
   if(!CurrentProfileControls().rename)return;
   for(const auto& p:state_.profiles)if(p.id==profile_id){const auto name=base::UTF8ToUTF16(p.name);profile_rename_input_->SetText(name);profile_rename_input_->SelectRange(gfx::Range(0,name.size()));}
   renaming_profile_id_=std::move(profile_id);LayoutProfileStrips();profile_rename_input_->RequestFocus();
+}
+void WorkspaceShell::DuplicateManagedProfile(std::string profile_id){
+  SelectManagedProfile(profile_id);
+  if(!CurrentProfileControls().create)return;
+  last_profile_action_=1;
+  if(!callbacks_.duplicate_profile||!callbacks_.duplicate_profile.Run(std::move(profile_id)))SetProfileStatus(ProfileStatusEvent::kCreateFailed);
+  RefreshProfileControls();
 }
 void WorkspaceShell::RequestProfileDelete(std::string profile_id){
   SelectManagedProfile(profile_id);
@@ -21843,7 +21851,7 @@ WorkspaceShell::ClearDataCopy WorkspaceShell::ClearDataConfirmCopy(
   return out;
 }
 void WorkspaceShell::SetProfileStatus(ProfileStatusEvent event) {
-  const std::array<std::u16string, 11> kViewsCopy = {
+  const std::array<std::u16string, 12> kViewsCopy = {
       T(u"Profil o tej nazwie już istnieje."),
       T(u"Tworzenie profilu…"),
       T(u"Nie udało się utworzyć profilu. Spróbuj ponownie."),
@@ -21854,7 +21862,8 @@ void WorkspaceShell::SetProfileStatus(ProfileStatusEvent event) {
       T(u"Usuwanie profilu…"),
       T(u"Profil usunięty. Dane przeglądania znikną po ponownym uruchomieniu Zittera."),
       T(u"Nie udało się zapisać zmian. Profil nie został usunięty."),
-      T(u"Nie udało się wczytać profili. Uruchom aplikację ponownie.")};
+      T(u"Nie udało się wczytać profili. Uruchom aplikację ponownie."),
+      T(u"Kopia dodana. Dane skopiują się po ponownym uruchomieniu Zittera.")};
   const auto index = static_cast<size_t>(event);
   std::u16string text(kViewsCopy.at(index));
   if (profile_form_) text = base::UTF8ToUTF16(std::string(sidebar::profile_status_copy(sidebar::ProfileStatusEvent{static_cast<uint8_t>(index)})));
