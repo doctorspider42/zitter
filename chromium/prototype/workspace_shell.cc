@@ -21440,22 +21440,22 @@ void WorkspaceShell::SubmitWorkspace(bool add) {
     const bool create=request.action==sidebar::WorkspaceFormAction::Create;
     const auto profile_name=std::u16string(base::TrimWhitespace(new_profile_input_->GetText(),base::TRIM_ALL));
     if(create&&new_profile_choice_&&profile_name.empty()){workspace_form_->form->finish_attempt(false);new_profile_input_->RequestFocus();RefreshRustWorkspacePresentation();return;}
-    std::set<std::string> before;for(const auto& w:state_.workspaces)before.insert(w.id);
     const auto draft_color=workspace_color(kDraftWorkspace);const auto draft_emoji=workspace_emoji(kDraftWorkspace);
     const bool import=create&&new_profile_choice_&&CheckValue(new_profile_import_);const bool make_profile=create&&new_profile_choice_;
     const auto alive=weak_factory_.GetWeakPtr();
-    const bool accepted=create?callbacks_.add_workspace.Run(std::string(request.name),std::string(request.profile)):callbacks_.edit_workspace.Run(std::string(request.name),std::string(request.profile));
+    // The space is saved in the background; its profile and import follow once
+    // it exists. The new profile is then made and assigned to the space.
+    auto committed=base::BindOnce([](base::WeakPtr<WorkspaceShell> shell,SkColor color,std::u16string emoji,std::string profile_name,bool make_profile,bool import,std::string added){
+      if(!shell||added.empty())return;
+      shell->SetWorkspaceColor(added,color);if(!emoji.empty())shell->SetWorkspaceEmoji(added,emoji);
+      if(make_profile)shell->callbacks_.create_profile.Run(std::move(profile_name),added);
+      if(import)shell->OpenImport();
+    },alive,draft_color,draft_emoji,base::UTF16ToUTF8(profile_name),make_profile,import);
+    const bool accepted=create?callbacks_.add_workspace.Run(std::string(request.name),std::string(request.profile),std::move(committed)):callbacks_.edit_workspace.Run(std::string(request.name),std::string(request.profile));
     if(!alive||!workspace_form_)return;
     workspace_form_->form->finish_attempt(accepted);SetConfigurationError(!accepted);
     if(!accepted){RefreshRustWorkspacePresentation();return;}
-    std::string added;for(const auto& w:state_.workspaces)if(!before.contains(w.id))added=w.id;
     RefreshWorkspaceSettings();
-    if(!added.empty()){
-      SetWorkspaceColor(added,draft_color);if(!draft_emoji.empty())SetWorkspaceEmoji(added,draft_emoji);
-      // The new profile is made in the background and then assigned to the space.
-      if(make_profile)callbacks_.create_profile.Run(base::UTF16ToUTF8(profile_name),added);
-      if(import)OpenImport();
-    }
     return;
   }
   std::string name;
@@ -21469,7 +21469,7 @@ void WorkspaceShell::SubmitWorkspace(bool add) {
   const auto index = PickerIndex(profile_picker_);
   if (!index || *index >= state_.profiles.size()) return;
   const std::string profile = state_.profiles[*index].id;
-  const bool ok = add ? callbacks_.add_workspace.Run(name, profile) : callbacks_.edit_workspace.Run(name, profile);
+  const bool ok = add ? callbacks_.add_workspace.Run(name, profile, base::NullCallback()) : callbacks_.edit_workspace.Run(name, profile);
   SetConfigurationError(!ok);
   if (ok) RefreshWorkspaceSettings();
 }

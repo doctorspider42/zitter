@@ -2368,7 +2368,7 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
         !private_owner_ && base::CommandLine::ForCurrentProcess()->HasSwitch(
                               kExtensionRegistryProbe);
   }
-  callbacks.can_create_profile = false;
+  callbacks.can_create_profile = !private_owner_;
   callbacks.can_reassign_workspace = !private_owner_;
 #if BUILDFLAG(ENABLE_PRINTING)
   callbacks.can_export_pdf = true;
@@ -2416,8 +2416,15 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
         return preview;
       }, weak);
   callbacks.add_workspace = base::BindRepeating(
-      [](base::WeakPtr<WorkspaceLab> lab, std::string name, std::string profile) {
-        return lab && lab->AddWorkspace(std::move(name), std::move(profile));
+      [](base::WeakPtr<WorkspaceLab> lab, std::string name, std::string profile,
+         base::OnceCallback<void(std::string)> committed) {
+        if (!lab) {
+          if (committed)
+            std::move(committed).Run({});
+          return false;
+        }
+        return lab->AddWorkspace(std::move(name), std::move(profile),
+                                 std::move(committed));
       }, weak);
   callbacks.edit_workspace = base::BindRepeating(
       [](base::WeakPtr<WorkspaceLab> lab, std::string name, std::string profile) {
@@ -3360,7 +3367,8 @@ bool WorkspaceLab::CreateProfile(std::string name, std::string workspace_id) {
   using Event = prototype::WorkspaceShell::ProfileStatusEvent;
   base::TrimWhitespaceASCII(name, base::TRIM_ALL, &name);
   if (smoke_ || private_owner_ || !os_crypt_ || session_path_.empty() ||
-      !workspace_id.empty() || !CanEditWorkspace() || !model_.active() ||
+      (!workspace_id.empty() && !WorkspaceIndex(workspace_id)) ||
+      !CanEditWorkspace() || !model_.active() ||
       ProfileCount() >= kMaxContentProfiles || !IsContentWorkspaceName(name)) {
     return false;
   }
@@ -3384,10 +3392,12 @@ bool WorkspaceLab::CreateProfile(std::string name, std::string workspace_id) {
       FROM_HERE, base::BindOnce(&ProvisionProfile, session_path_, profile,
                                 std::move(session)),
       base::BindOnce([](base::WeakPtr<WorkspaceLab> lab,
-                        ContentProfileInfo profile, bool ok) {
+                        ContentProfileInfo profile, std::string workspace_id,
+                        bool ok) {
         if (!lab)
           return;
         lab->saving_catalogue_ = false;
+        const auto profile_id = profile.id;
         if (ok) {
           auto context = lab->OpenNewProfile(profile);
           lab->PublishProfile(std::move(profile), std::move(context));
@@ -3395,9 +3405,17 @@ bool WorkspaceLab::CreateProfile(std::string name, std::string workspace_id) {
         }
         lab->RefreshShell();
         lab->shell_->SetProfileStatus(ok ? Event::kCreated : Event::kCreateNotSaved);
-        if (std::exchange(lab->close_after_catalogue_save_, false))
+        if (std::exchange(lab->close_after_catalogue_save_, false)) {
           lab->RequestClose();
-      }, weak_factory_.GetWeakPtr(), profile));
+          return;
+        }
+        // A profile made for a space replaces that space's profile, the same
+        // way picking it from the space menu does.
+        if (ok && !workspace_id.empty()) {
+          if (const auto* workspace = lab->model_.Find(workspace_id))
+            lab->UpdateWorkspace(workspace_id, workspace->name, profile_id);
+        }
+      }, weak_factory_.GetWeakPtr(), profile, std::move(workspace_id)));
   return true;
 }
 

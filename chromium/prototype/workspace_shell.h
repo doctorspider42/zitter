@@ -239,7 +239,11 @@ class WorkspaceShell final : public ui::EventHandler,
     ~Callbacks();
     base::RepeatingCallback<void(std::string)> select_workspace;
     base::RepeatingCallback<ShellState(std::string_view)> workspace_preview;
-    base::RepeatingCallback<bool(std::string, std::string)> add_workspace;
+    // Adds a space with a name and a profile. `committed` gets the new space's
+    // id once it is saved, or an empty id when saving fails.
+    base::RepeatingCallback<bool(std::string, std::string,
+                                 base::OnceCallback<void(std::string)>)>
+        add_workspace;
     base::RepeatingCallback<bool(std::string, std::string)> edit_workspace;
     base::RepeatingCallback<bool(std::string)> remove_workspace;
     base::RepeatingCallback<void(std::string, size_t)> reorder_workspace;
