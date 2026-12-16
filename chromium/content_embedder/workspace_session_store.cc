@@ -782,10 +782,11 @@ bool CopyProfileEntries(const base::FilePath& from,
       !base::CreateDirectory(to)) {
     return false;
   }
-  base::FileEnumerator entries(
-      from, /*recursive=*/false,
-      base::FileEnumerator::FILES | base::FileEnumerator::DIRECTORIES |
-          base::FileEnumerator::SHOW_SYM_LINKS);
+  int types = base::FileEnumerator::FILES | base::FileEnumerator::DIRECTORIES;
+#if BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
+  types |= base::FileEnumerator::SHOW_SYM_LINKS;
+#endif
+  base::FileEnumerator entries(from, /*recursive=*/false, types);
   for (auto path = entries.Next(); !path.empty(); path = entries.Next()) {
     const auto name = path.BaseName().AsUTF8Unsafe();
     if (std::ranges::contains(kUncopiedProfileEntries, name) ||
