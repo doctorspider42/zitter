@@ -120,6 +120,8 @@
     }
 
     function update(state) {
+        // Native dark detection must see the page's original colors.
+        globalThis.zitterNightShiftClearStartup?.();
         if (state.globallyDisabled) {
             dispose();
             return;

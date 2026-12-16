@@ -145,6 +145,7 @@ function render() {
     toggle.checked = quickPanel && profile
         ? config.profile_overrides[profile.id] ?? (config.enabled && (config.all_profiles || config.profiles.includes(profile.id)))
         : config.enabled;
+    if (quickPanel) return;
     for (const [id, all] of [["scope-all", true], ["scope-some", false]]) {
         get(id).setAttribute("aria-checked", String(config.all_profiles === all));
         get(id).disabled = !config.enabled;
@@ -160,7 +161,7 @@ function render() {
         `sepia(${config.sepia}%) grayscale(${config.grayscale}%)`;
 }
 
-async function openSiteRepair(key) {
+async function openSiteRepair(key, hasRepair) {
     const tabId = Number(params.get("tab"));
     const documentId = params.get("document");
     if (!Number.isSafeInteger(tabId) || tabId <= 0 || !documentId) return;
@@ -172,10 +173,7 @@ async function openSiteRepair(key) {
     };
     const panel = get("site-repair");
     const undo = get("site-repair-undo");
-    const draft = await request("get-review");
-    const site = await request("tab-settings");
-    if (site.key !== key) return;
-    undo.hidden = !site.settings.repair;
+    undo.hidden = !hasRepair;
     const action = (id, callback) => {
         const control = get(id);
         control.addEventListener("click", async () => {
@@ -198,6 +196,10 @@ async function openSiteRepair(key) {
         const updated = await request("undo-review");
         undo.hidden = !updated.repair;
     });
+    // Avoid waking the worker on an ordinary panel open.
+    const draftKey = "night-shift-draft:" + tabId;
+    if (!(await chrome.storage.session.get(draftKey))[draftKey]) return;
+    const draft = await request("get-review");
     if (!draft || draft.key !== key || draft.documentId !== documentId) return;
 
     let previewing = false;
@@ -226,13 +228,12 @@ async function openSiteRepair(key) {
     panel.hidden = false;
 }
 
-async function openSiteTuning(key) {
+function openSiteTuning(key, values) {
     if (!zitter || !key?.startsWith("site:") || key.length <= 5 || key.length > 300)
         return;
 
     const fields = ["brightness", "contrast"];
     const inputs = fields.map(field => get("site-" + field));
-    const values = await chrome.storage.local.get([key, "defaults", "enabled"]);
     const ownDefaults = defaults(values.defaults);
     const saved = values[key] ?? {};
     const show = (input, value) => {
@@ -309,7 +310,7 @@ async function openSiteTuning(key) {
     });
     get("site-tuning-host").textContent = key.slice(5);
     get("site-tuning").hidden = false;
-    await openSiteRepair(key);
+    openSiteRepair(key, Boolean(siteSettings(saved, values.defaults).repair)).catch(console.error);
 }
 
 async function renderSites() {
@@ -383,8 +384,7 @@ async function standalone() {
     toggle.disabled = false;
 }
 
-async function managed() {
-    const own = await chrome.storage.local.get(["enabled", "defaults"]);
+function managed(own) {
     const look = defaults(own.defaults);
     const saved = zitter.config;
     const ids = zitter.profiles.map(profile => profile.id);
@@ -422,7 +422,7 @@ async function managed() {
 chrome.storage.onChanged.addListener((changes, area) => {
     if (area === "local" && Object.keys(changes).some(key => key.startsWith("site:"))) {
         if (zitter) history.replaceState(null, "", "#site-changed=" + (++revision));
-        renderSites().catch(console.error);
+        if (!quickPanel) renderSites().catch(console.error);
     }
 });
 
@@ -440,12 +440,14 @@ try {
         }
     }
     if (zitter && Array.isArray(zitter.profiles)) {
-        await managed();
-        await openSiteTuning(params.get("site"));
+        const key = params.get("site");
+        const values = await chrome.storage.local.get(["enabled", "defaults", ...(key ? [key] : [])]);
+        managed(values);
+        openSiteTuning(key, values);
     } else {
         await standalone();
     }
-    await renderSites();
+    if (!quickPanel) await renderSites();
 } catch (error) {
     status.textContent = copy.loadFailed;
     console.error(error);

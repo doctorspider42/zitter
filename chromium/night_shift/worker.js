@@ -13,7 +13,8 @@ const SCRIPTS = [
         "site_policy.js", "vendor/darkreader.js", "vendor/detector.js", "theme.js",
     ]},
 ];
-const SCRIPT_IDS = SCRIPTS.map(script => script.id);
+const STARTUP_ID = "night-shift-startup";
+const SCRIPT_IDS = [STARTUP_ID, ...SCRIPTS.map(script => script.id)];
 const extensionOrigin = chrome.runtime.getURL("");
 let pending = Promise.resolve();
 let compatibilityIndex;
@@ -24,7 +25,28 @@ function enqueue(operation) {
     return task;
 }
 
-async function configureScripts(enabled) {
+function startupScript(values) {
+    const profile = values[ENABLED] === true;
+    const exceptions = [];
+    for (const [key, record] of Object.entries(values)) {
+        if (!key.startsWith("site:") || active(profile, siteSettings(record)) === profile) continue;
+        const host = key.slice(5);
+        for (const scheme of ["http", "https"]) {
+            const url = scheme + "://" + host + "/";
+            if (siteKey(url) !== key || host.includes("*")) continue;
+            // A missing port in a match pattern would cover every port.
+            const port = new URL(url).port ? "" : scheme === "https" ? ":443" : ":80";
+            exceptions.push(scheme + "://" + host + port + "/*");
+        }
+    }
+    return {
+        id: STARTUP_ID, js: ["startup.js"], runAt: "document_start",
+        matches: profile ? ["http://*/*", "https://*/*"] : exceptions,
+        excludeMatches: profile ? exceptions : [],
+    };
+}
+
+async function configureScripts(enabled, values) {
     const registered = await chrome.scripting.getRegisteredContentScripts({ids: SCRIPT_IDS});
     if (!enabled) {
         if (registered.length) {
@@ -34,6 +56,14 @@ async function configureScripts(enabled) {
     }
 
     const existing = new Set(registered.map(script => script.id));
+    const startup = startupScript(values);
+    if (!existing.has(STARTUP_ID)) {
+        if (startup.matches.length) await chrome.scripting.registerContentScripts([startup]);
+    } else if (startup.matches.length) {
+        await chrome.scripting.updateContentScripts([startup]);
+    } else {
+        await chrome.scripting.unregisterContentScripts({ids: [STARTUP_ID]});
+    }
     const missing = SCRIPTS.filter(script => !existing.has(script.id));
     if (missing.length) {
         await chrome.scripting.registerContentScripts(missing.map(script => ({
@@ -85,7 +115,7 @@ async function restoreRegistration() {
     const values = await chrome.storage.local.get(null);
     const needed = values[ENABLED] === true || Object.entries(values).some(([key, value]) =>
         key.startsWith("site:") && active(false, siteSettings(value)));
-    await configureScripts(needed);
+    await configureScripts(needed, values);
     if (needed) await applyToOpenTabs(values);
 }
 

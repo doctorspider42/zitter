@@ -25,7 +25,10 @@ FIXTURE = """<!doctype html><meta charset=utf-8>
 RESPONSES = {
     "/test.css": ("body{background:#fff;color:#191919} #caption{color:#222} "
                   "#late{background:#eee;color:#111}", "text/css"),
-    "/test.js": ("""window.makeLate = () => {
+    "/test.js": ("""requestAnimationFrame(() => {
+        window.firstBackground = getComputedStyle(document.querySelector("#late")).backgroundColor;
+    });
+    window.makeLate = () => {
         const sheet = document.querySelector("link").sheet;
         sheet.insertRule("#late { background-color: #f1d29e; }", sheet.cssRules.length);
     };""", "application/javascript"),
@@ -176,6 +179,38 @@ def check_quick_panel(browser, key, page, other, message):
     print("Quick panel On, Off and Use profile setting passed in light and dark appearance")
 
 
+def check_startup_colors(browser, site, disabled_site):
+    worker = next(target for target in browser.call("Target.getTargets")["targetInfos"]
+                  if target["type"] == "service_worker" and target["url"].startswith(MANAGER.rsplit("/", 1)[0]))
+    session = browser.call("Target.attachToTarget", targetId=worker["targetId"], flatten=True)["sessionId"]
+    background = Tab(browser, session)
+    # Hold the worker's settings read while the renderer paints the light fixture.
+    background.eval("""(() => {
+        const storage = chrome.storage.local;
+        const get = storage.get;
+        const gate = new Promise(resolve => {
+            globalThis.resumeReads = () => { storage.get = get; resolve(); };
+        });
+        storage.get = async keys => { await gate; return get.call(storage, keys); };
+    })()""")
+    try:
+        page = browser.tab(site + "/startup")
+        until(lambda: page.eval("document.readyState === 'complete'"), "startup fixture")
+        assert not page.eval(DARK)
+        assert until(lambda: page.eval("window.firstBackground"), "first frame") == "rgb(24, 26, 27)"
+        other = browser.tab(disabled_site + "/startup")
+        until(lambda: other.eval("document.readyState === 'complete'"), "disabled fixture")
+        assert until(lambda: other.eval("window.firstBackground"), "disabled first frame") == "rgb(238, 238, 238)"
+    finally:
+        background.eval("resumeReads(); delete globalThis.resumeReads")
+        browser.call("Target.detachFromTarget", sessionId=session)
+    until(lambda: page.eval(DARK) and page.eval(BACKGROUND) not in ("rgb(24, 26, 27)", "rgb(238, 238, 238)"),
+          "handoff to the dynamic theme")
+    for tab in (page, other):
+        browser.call("Target.closeTarget", targetId=tab.call("Target.getTargetInfo")["targetInfo"]["targetId"])
+    print("Startup colors while the worker is blocked and disabled site exclusion passed")
+
+
 def check_extension(browser, port):
     site = f"http://127.0.0.1:{port}"
     check_contrast_sample(browser, site)
@@ -200,7 +235,8 @@ def check_extension(browser, port):
     key = "site:127.0.0.1:" + str(port)
     check_quick_panel(browser, key, page, other, message)
     message(type="set-site", tabId=tab_id, key=key, settings={"mode": "dark", "brightness": 105})
-    until(lambda: page.eval(DARK) and registered() == 2, "site override with profile default off")
+    until(lambda: page.eval(DARK) and registered() == 3, "site override with profile default off")
+    check_startup_colors(browser, site, f"http://localhost:{port}")
     assert not other.eval(DARK)
     until(lambda: not native.eval(DARK), "native dark detection for a site override")
     message(type="set-global", enabled=True)
@@ -217,7 +253,7 @@ def check_extension(browser, port):
     until(lambda: page.eval(DARK) and other.eval(DARK), "the theme on open tabs")
     until(lambda: native.eval("getComputedStyle(document.body).backgroundColor === 'rgb(16, 16, 16)'") and
           not native.eval(DARK), "native dark detection")
-    assert registered() == 2
+    assert registered() == 3
     cross = browser.tab(site + "/crossorigin")
     until(lambda: cross.eval("Boolean(document.querySelector('link')?.sheet)"), "the cross-origin stylesheet")
     assert cross.eval("""(() => {

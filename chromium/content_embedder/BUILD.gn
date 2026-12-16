@@ -62,6 +62,7 @@ night_shift_files = [
   "//zitter/chromium/night_shift/settings.html",
   "//zitter/chromium/night_shift/settings.js",
   "//zitter/chromium/night_shift/site_policy.js",
+  "//zitter/chromium/night_shift/startup.js",
   "//zitter/chromium/night_shift/theme.js",
   "//zitter/chromium/night_shift/worker.js",
 ]
