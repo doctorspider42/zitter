@@ -120,7 +120,6 @@ if (is_win) {
     libs = [
       "advapi32.lib",
       "winhttp.lib",
-      "wintrust.lib",
     ]
   }
 

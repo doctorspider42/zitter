@@ -24,8 +24,8 @@ Ed25519 signature must match the key compiled into the browser. Missing keys,
 missing manifests and incorrect signatures fail the check. HTTPS requests use the system
 proxy and certificate validation; HTTPS-to-HTTP redirects are refused. Downloads
 are bounded to the advertised size, with a 600 MiB upper limit, and their size
-and SHA-256 must match. Windows must also trust the embedded Authenticode
-signature. The helper repeats these checks on the installer before launch,
+and SHA-256 must match. The pinned Ed25519 key authenticates the installer independently of
+Windows Authenticode. The helper repeats these checks on the installer before launch,
 using the same compiled key and refusing rollback relative to either the
 running or installed version. Partial downloads are
 never executed. Network errors leave the running browser untouched.
@@ -52,34 +52,34 @@ installed version in place.
 
 ## Manual distribution
 
-The Windows 1.0.0 build has no provisioned update key. Download the installer
-or portable ZIP from the project release page and compare its SHA-256 with
-the published checksum. The Windows files are unsigned. This build requires
-a manual upgrade even when a later release supplies signed updates.
+Windows 1.0.0 and 1.1.2 shipped without an update key. Install 1.1.3
+manually from the project release page after checking the published SHA-256.
+The installed copy can verify subsequent signed updates. The Ed25519 signature
+does not identify the publisher in Windows dialogs.
 
 ## Provisioning a signed Windows release
 
-The empty `kUpdatePublicKeyHex` in `chromium/app/updater_win.h` is intentional
-until the publisher provisions a key. An unprovisioned build cannot install
-updates. Before distributing the first signed build, pin the 32-byte Ed25519
-public key as 64 hex digits, review the fingerprint independently and rebuild.
-Keep the private key outside the checkout and GitHub. Distribute the first
-trusted installer independently. Changing the pin without a transition release
-requires another manual bootstrap.
+The public key in chromium/app/updater_win.h is the trust anchor. Keep the
+private key outside the checkout and GitHub. Changing the pin without a
+transition release requires another manual installation.
 
-On the Windows release host install SignTool and OpenSSL 3 or later. Set
-`ZITTER_UPDATE_CERTIFICATE` to the thumbprint of the signing certificate in
-the current user store, `ZITTER_UPDATE_TIMESTAMP` to the HTTPS RFC 3161 service
-and `ZITTER_UPDATE_KEY_FILE` to the protected external Ed25519 PEM file.
-The unattended signer needs noninteractive access to both keys. The nightly
-packager checks the inputs, signs the final self-extracting EXE, verifies it,
-tests the embedded ZIP, then signs and verifies the manifest before collecting
-checksums. With no variables it produces an unsigned rehearsal. Partial
-configuration fails the run. For manual packaging use the same tool on the
-audited installer before computing release checksums.
+Set ZITTER_UPDATE_KEY_FILE to the publisher's external key. The Windows build
+host uses a .dpapi file containing a 32-byte Ed25519 seed encrypted for the
+publishing account with Windows DPAPI. Signing requires pywin32 and
+cryptography 40 or newer. Copying that file alone to another account or PC
+does not transfer the key. An external Ed25519 PEM file with OpenSSL 3 is
+also supported. Never generate a replacement automatically.
+
+The nightly build signs and verifies the manifest after checking the installer
+ZIP. To also sign the executable with Authenticode, supply both
+ZITTER_UPDATE_CERTIFICATE (certificate thumbprint) and ZITTER_UPDATE_TIMESTAMP
+(HTTPS RFC 3161 endpoint) with SignTool available. Authenticode runs before
+manifest signing. A partial configuration fails. Without any variables the
+output is an unsigned rehearsal. For manual packaging use the same tool on
+the audited installer before computing release checksums.
 
 ```powershell
-python tools/sign_windows_update.py $setup $freshDirectory --certificate $env:ZITTER_UPDATE_CERTIFICATE --timestamp $env:ZITTER_UPDATE_TIMESTAMP --key $env:ZITTER_UPDATE_KEY_FILE
+python tools/sign_windows_update.py $setup $freshDirectory --key $env:ZITTER_UPDATE_KEY_FILE
 ```
 
 The manifest is ASCII. Four LF-terminated lines contain

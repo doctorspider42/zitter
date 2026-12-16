@@ -326,8 +326,8 @@ python tools/package_win.py --out .chromium/src/out/ZitterWinContent --setup .ch
 ```
 
 Follow [Windows update signing](windows-updates.md#provisioning-a-signed-windows-release)
-before computing final checksums. Include the signed setup EXE and its
-`.exe.update-signature` in the release assets. If a publisher explicitly chooses a manual
+before computing final checksums. Include the final setup EXE and its
+`.exe.update-signature` in the release assets. Ed25519 authenticates updates. Disclose the lack of an Authenticode publisher signature when applicable. If a publisher explicitly chooses a manual
 Windows release without signing, disclose the unsigned installer and lack of
 in-app updates in the release notes. Do not supply a placeholder signature. Never upload a lone browser EXE without its runtime
 resources. Earlier tags, including the original v0.1.0 source, predate this port:

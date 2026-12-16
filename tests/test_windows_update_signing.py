@@ -56,6 +56,15 @@ class WindowsUpdateSigningTest(unittest.TestCase):
             self.assertEqual(sidecar.name, "Zitter-v1.2.3-windows-x64-setup.exe.update-signature")
             self.assertEqual(sidecar.read_bytes()[:-128], signing.manifest_body(exe, "1.2.3"))
             self.assertNotEqual(sidecar.read_bytes()[:-128], signing.manifest_body(self.setup, "1.2.3"))
+            exe2, sidecar2 = signing.sign_release(self.setup, self.root / "ed25519", "1.2.3",
+                                                  None, None, secret)
+            self.assertEqual(calls, ["sign", "verify"])
+            self.assertEqual(exe2.read_bytes(), self.setup.read_bytes())
+            self.assertEqual(sidecar2.read_bytes()[:-128], signing.manifest_body(exe2, "1.2.3"))
+            for certificate, timestamp in [(None, "https://timestamp.invalid"), ("a" * 40, None)]:
+                with self.assertRaises(ValueError):
+                    signing.sign_release(self.setup, self.root / "partial", "1.2.3",
+                                         certificate, timestamp, secret)
             with self.assertRaises(FileExistsError):
                 signing.sign_release(self.setup, exe.parent, "1.2.3", "a" * 40,
                                      "https://timestamp.invalid", secret)

@@ -369,21 +369,23 @@ class Run:
                     "--third-party-licenses", licenses, "--input-archive", portable])
                 checks.append("The portable package passed the Windows package runtime suite "
                               "(verify_content_windows_bundle.py).")
-            signing = [os.environ.get(name) for name in (
-                "ZITTER_UPDATE_CERTIFICATE", "ZITTER_UPDATE_TIMESTAMP", "ZITTER_UPDATE_KEY_FILE")]
+            certificate = os.environ.get("ZITTER_UPDATE_CERTIFICATE")
+            timestamp = os.environ.get("ZITTER_UPDATE_TIMESTAMP")
+            key = os.environ.get("ZITTER_UPDATE_KEY_FILE")
             signature = None
-            if any(signing):
-                if not all(signing):
+            if certificate or timestamp or key:
+                if not key or bool(certificate) != bool(timestamp):
                     raise ValueError("Incomplete Windows update signing configuration")
                 signed = wdir / "signed"
-                self.win_step("sign-update", [
-                    py, "tools/sign_windows_update.py", setup, signed,
-                    "--certificate", signing[0], "--timestamp", signing[1], "--key", signing[2]])
+                command = [py, "tools/sign_windows_update.py", setup, signed, "--key", key]
+                if certificate:
+                    command.extend(["--certificate", certificate, "--timestamp", timestamp])
+                self.win_step("sign-update", command)
                 setup = signed / windows_release_names(version)["setup"]
                 signature = setup.with_suffix(".exe.update-signature")
-                checks.append("Verified Authenticode, installer ZIP and Ed25519 update manifest.")
+                checks.append("Verified installer ZIP and Ed25519 update manifest.")
             else:
-                self.warn("Unsigned Windows rehearsal. This installer cannot be used for signed updates.")
+                self.log("Unsigned Windows rehearsal. This installer cannot be used for signed updates.")
             self.windows_release(version, portable, setup, licenses, checks, signature)
             win["state"] = "succeeded"
         except Exception as e:
@@ -408,7 +410,7 @@ class Run:
         (rel / names["sums"]).write_text(
             "".join(f"{a['sha256']}  {a['name']}\n" for a in assets), encoding="utf-8")
         args_gn = (OUT / "args.gn").read_text(encoding="utf-8")
-        sig = sh(["powershell", "-NoProfile", "-Command",
+        sig = sh([shutil.which("pwsh") or "powershell", "-NoProfile", "-Command",
                   "(Get-AuthenticodeSignature '{}').Status; (Get-AuthenticodeSignature '{}').Status"
                   .format(rel / names["setup"], OUT / "zitter.exe")]).stdout.split()
         record = {

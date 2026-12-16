@@ -860,7 +860,6 @@ if (is_mac) {
       "advapi32.lib",
       "credui.lib",
       "winhttp.lib",
-      "wintrust.lib",
       "ole32.lib",
       "secur32.lib",
       "shell32.lib",

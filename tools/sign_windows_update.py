@@ -42,6 +42,19 @@ def run(*args):
 
 
 def signed_manifest(body, key, public_key, scratch):
+    if key.suffix == ".dpapi":
+        import win32crypt
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+
+        # Decrypt only in the publisher's process. Never stage a plaintext key.
+        seed = win32crypt.CryptUnprotectData(key.read_bytes(), None, None, None, 1)[1]
+        private = Ed25519PrivateKey.from_private_bytes(seed)
+        if private.public_key().public_bytes_raw() != public_key:
+            raise ValueError("Signing key does not match the compiled Windows update key")
+        signature = private.sign(body)
+        Ed25519PublicKey.from_public_bytes(public_key).verify(signature, body)
+        return body + signature.hex().encode("ascii")
+
     # OpenSSL Ed25519 uses one-shot signing and needs a seekable input.
     message = scratch / "message"
     signature = scratch / "signature"
@@ -61,7 +74,9 @@ def signed_manifest(body, key, public_key, scratch):
 
 
 def sign_release(source, destination, version, certificate, timestamp, key):
-    if not re.fullmatch("[0-9a-fA-F]{40}", certificate) or not timestamp.startswith("https://"):
+    if (certificate or timestamp) and (
+            not re.fullmatch("[0-9a-fA-F]{40}", certificate or "") or
+            not (timestamp or "").startswith("https://")):
         raise ValueError("Expected a certificate thumbprint and HTTPS timestamp URL")
     public = pinned_key()
     destination.mkdir(parents=True, exist_ok=True)
@@ -73,9 +88,10 @@ def sign_release(source, destination, version, certificate, timestamp, key):
         scratch = Path(folder)
         staged = scratch / "setup.exe"
         shutil.copyfile(source, staged)
-        run("signtool", "sign", "/sha1", certificate, "/fd", "SHA256",
-            "/tr", timestamp, "/td", "SHA256", staged)
-        run("signtool", "verify", "/pa", "/all", staged)
+        if certificate:
+            run("signtool", "sign", "/sha1", certificate, "/fd", "SHA256",
+                "/tr", timestamp, "/td", "SHA256", staged)
+            run("signtool", "verify", "/pa", "/all", staged)
         # A certificate table after the ZIP must leave its directory readable.
         with zipfile.ZipFile(staged) as archive:
             if "zitter.exe" not in archive.namelist() or archive.testzip() is not None:
@@ -96,9 +112,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("setup", type=Path)
     parser.add_argument("destination", type=Path)
-    parser.add_argument("--certificate", required=True, help="certificate store SHA-1 thumbprint")
-    parser.add_argument("--timestamp", required=True, help="RFC 3161 HTTPS endpoint")
-    parser.add_argument("--key", required=True, type=Path, help="external Ed25519 PEM file")
+    parser.add_argument("--certificate", help="certificate store SHA-1 thumbprint")
+    parser.add_argument("--timestamp", help="RFC 3161 HTTPS endpoint")
+    parser.add_argument("--key", required=True, type=Path, help="external Ed25519 PEM or DPAPI file")
     args = parser.parse_args()
     print(*sign_release(args.setup, args.destination, version(), args.certificate,
                         args.timestamp, args.key), sep="\n")

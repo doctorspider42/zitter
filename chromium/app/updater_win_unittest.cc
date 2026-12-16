@@ -1,10 +1,12 @@
 // Copyright 2026 Zitter contributors. SPDX-License-Identifier: Apache-2.0
 #include "chromium/app/updater_win.h"
 
+#include "base/command_line.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/json/json_writer.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_split.h"
 #include "base/values.h"
 #include "crypto/hash.h"
 #include "crypto/sign.h"
@@ -136,10 +138,8 @@ TEST(WindowsUpdater, DetectsCorruptionTruncationAndMissingInstaller) {
   ASSERT_TRUE(base::WriteFile(path, "MZhi"));
   EXPECT_TRUE(matches());
   EXPECT_FALSE(VerifyInstaller(path, *release));
-  {
-    base::File file(path, base::File::FLAG_OPEN | base::File::FLAG_READ);
-    EXPECT_FALSE(HasTrustedAuthenticode(path, file));
-  }
+  release->signature = std::string(128, '0');
+  EXPECT_FALSE(VerifyInstaller(path, *release));
   ASSERT_TRUE(base::WriteFile(path, "MZno"));
   EXPECT_FALSE(matches());
   ASSERT_TRUE(base::WriteFile(path, "MZ"));
@@ -147,6 +147,25 @@ TEST(WindowsUpdater, DetectsCorruptionTruncationAndMissingInstaller) {
   ASSERT_TRUE(base::WriteFile(path, "MZhiextra"));
   EXPECT_FALSE(matches());
 }
+// Check the actual release files before upload without launching the installer.
+TEST(WindowsUpdater, DISABLED_LocalSignedInstaller) {
+  const auto path = base::CommandLine::ForCurrentProcess()->GetSwitchValuePath("test-installer");
+  ASSERT_FALSE(path.empty());
+  std::string manifest;
+  ASSERT_TRUE(base::ReadFileToString(path.AddExtension(FILE_PATH_LITERAL("update-signature")), &manifest));
+  const auto parts = base::SplitString(manifest, "\n", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
+  ASSERT_EQ(parts.size(), 5u);
+  Release release;
+  release.version = parts[1];
+  ASSERT_TRUE(base::StringToInt64(parts[2], &release.size));
+  release.sha256 = parts[3];
+  release.signature = parts[4];
+  ASSERT_TRUE(VerifyManifest(release, manifest, kUpdatePublicKeyHex));
+  EXPECT_TRUE(VerifyInstaller(path, release));
+  release.signature[0] = release.signature[0] == '0' ? '1' : '0';
+  EXPECT_FALSE(VerifyInstaller(path, release));
+}
+
 // Opt-in release smoke: real WinHTTP, redirects, streaming, digest and cache.
 // Downloads the public installer (~200 MB); never launches or installs it.
 TEST(WindowsUpdater, DISABLED_PublishedInstallerDownloadsAndVerifies) {

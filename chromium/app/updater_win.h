@@ -27,12 +27,11 @@ struct Release {
 };
 // The release signing key is provisioned in source before distribution.
 // Never trust an update server, environment variable or switch for this key.
-inline constexpr char kUpdatePublicKeyHex[] = "";
+inline constexpr char kUpdatePublicKeyHex[] = "38cf5ec9a31f415306c36aa3d886870e898d175f24af0e2f5d1f91e467a50091";
 std::string ManifestBody(const Release& release);
 bool VerifyManifest(const Release& release, std::string_view manifest,
                     std::string_view public_key_hex);
 bool MatchesInstallerDigest(base::File& file, const Release& release);
-bool HasTrustedAuthenticode(const base::FilePath& path, base::File& file);
 enum class CheckStatus { kReady, kAvailable, kNoUpdate, kFailed };
 struct CheckResult {
   CheckStatus status;
