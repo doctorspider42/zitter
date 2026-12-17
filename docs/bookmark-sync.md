@@ -92,6 +92,24 @@ production approval in the Dropbox App Console for public distribution.
 
 ## What syncs
 
+### Duplicated profiles
+
+Duplicating a profile records its source profile ID. A receiving device creates
+the new profile and copies its own local source on restart, before opening the
+databases. Each device therefore starts with its own sign-ins and extensions.
+The source ID travels with the profile. Cookies, passwords, history and
+extension data stay on the device. Subsequent changes to the source do not
+repeat the copy.
+
+The Profiles panel shows pending copies. If the source is missing, the copy
+waits for it. If the destination already existed when the source ID arrived,
+select **Review copy from …** in Profiles to review the replacement on that
+device. Canceling keeps the existing data. Approving replaces local profile
+data at the next restart without changing space IDs or reassigning tabs.
+Older copies created without a source ID cannot be inferred from names.
+
+### Bookmarks and tabs
+
 Zitter synchronizes profile favorites, pinned pages, their custom titles,
 folders and ordering. It also carries workspace names, colors, icons and order,
 and the IDs of Chrome Web Store extensions available for the first import.

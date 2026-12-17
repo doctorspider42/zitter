@@ -7225,7 +7225,8 @@ void WorkspaceShell::Update(ShellState state) {
   }
   const bool ready_changed = state.configuration_ready != state_.configuration_ready || state.profiles_busy != state_.profiles_busy;
   const bool added_profile = state.profiles.size() > state_.profiles.size();
-  const bool profiles_changed = state.profiles != state_.profiles;
+  const bool profiles_changed = state.profiles != state_.profiles ||
+      state.copy_status != state_.copy_status || state.copy_review != state_.copy_review;
   const auto previous_workspace = state_.workspace_id;
   if (swipe_overlay_ && (changed || (state.workspace_id != previous_workspace &&
       (!swipe_committing_ || state.workspace_id != swipe_commit_target_)))) CancelWorkspaceSwipe();
@@ -18845,6 +18846,7 @@ void WorkspaceShell::RebuildWorkspaceProfileRows() {
   const auto rows=sidebar::profile_rows(rust::Slice<const sidebar::ProfileOption>(profiles.data(),profiles.size()),rust::Slice<const sidebar::ProfileUse>(uses.data(),uses.size()),state_.profile_id);
   const auto weak=weak_factory_.GetWeakPtr();const bool enabled=state_.configuration_ready&&!state_.profiles_busy;
   auto add=[&](std::string id,RowRecipe::Spec spec){
+    if (state_.copy_status.contains(id)) spec.detail = state_.copy_status.at(id);
     spec.stacked=true;spec.height=48;spec.active=new_profile_choice_?id.empty():id==selected;
     // Picking rebuilds the list (and may save the space), which destroys the
     // pressed row: the pick runs after the press returns.
@@ -21674,7 +21676,8 @@ void WorkspaceShell::RebuildProfileRows(){
     const std::string id(r.id);auto text=[](const rust::String& value){return base::UTF8ToUTF16(std::string(value));};
     auto* line=profile_list_->AddChildView(std::make_unique<views::View>());
     RowRecipe::Spec spec;spec.title=text(r.name);spec.detail=text(r.detail);spec.monogram=text(r.initial);spec.monogram_color=ProfileAvatarColor(id);spec.stacked=true;spec.height=48;
-    auto* row=line->AddChildView(CreateSceneRow(base::BindRepeating(&WorkspaceShell::SelectManagedProfile,weak,id),std::move(spec),{},{}));
+    if (state_.copy_status.contains(id)) spec.detail = state_.copy_status.at(id);
+    auto* row=line->AddChildView(CreateSceneRow(base::BindRepeating(&WorkspaceShell::ReviewProfileCopy,weak,id),std::move(spec),{},{}));
     line->AddChildView(CreateSceneAction(base::BindRepeating(&WorkspaceShell::StartProfileRename,weak,id),text(r.rename_ax),ControlGlyph::kVector,&zitter_icons::kEditIcon,{},{}));
     line->AddChildView(CreateSceneAction(base::BindRepeating(&WorkspaceShell::DuplicateManagedProfile,weak,id),text(r.duplicate_ax),ControlGlyph::kVector,&zitter_icons::kContentCopyIcon,{},{}));
     line->AddChildView(CreateSceneAction(base::BindRepeating(&WorkspaceShell::RequestProfileDelete,weak,id),text(r.remove_ax),ControlGlyph::kVector,&views::kDeleteIcon,{},{}));
@@ -21702,6 +21705,22 @@ void WorkspaceShell::LayoutProfileStrips(){
   profile_rename_strip_->SetVisible(renaming);profile_confirm_strip_->SetVisible(confirm);
   if(confirm)for(const auto& p:state_.profiles)if(p.id==selected)SetPanelText(profile_confirm_text_,base::UTF8ToUTF16(std::string(sidebar::profile_confirm_copy(p.name))));
   profile_list_->InvalidateLayout();PositionPanels();
+}
+void WorkspaceShell::ReviewProfileCopy(std::string id) {
+  SelectManagedProfile(id);
+  if (!state_.copy_review.contains(id) || state_.profiles_busy ||
+      !callbacks_.accept_profile_copy) return;
+  const auto profile = std::ranges::find(state_.profiles, id, &ProfileInfo::id);
+  if (profile == state_.profiles.end()) return;
+  ConfirmDanger(profiles_widget_.get(),
+      TF(u"Zastąpić dane profilu {}?", {base::UTF8ToUTF16(profile->name)}),
+      TF(u"Po restarcie Zitter skopiuje lokalne dane z profilu {}.", {state_.copy_review.at(id)}),
+      T(u"Obecne logowania, hasła, rozszerzenia i historia tego profilu zostaną zastąpione."),
+      T(u"Zastąp dane"),
+      base::BindOnce([](base::WeakPtr<WorkspaceShell> shell, std::string id, bool accepted) {
+        if (shell && accepted && shell->state_.copy_review.contains(id))
+          shell->callbacks_.accept_profile_copy.Run(id);
+      }, weak_factory_.GetWeakPtr(), id));
 }
 void WorkspaceShell::SelectManagedProfile(std::string profile_id){
   if(!profile_form_)return;

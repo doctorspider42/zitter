@@ -435,8 +435,10 @@ base::DictValue WorkspaceLab::CaptureBookmarkScopes() const {
       if (extension->from_webstore() && extensions.size() < 128)
         extensions.Append(extension->id());
     }
-    result.Set("profile/" + profile.id, base::DictValue().Set("profile", profile.id)
-        .Set("name", profile.name).Set("extensions", std::move(extensions)));
+    auto info = base::DictValue().Set("profile", profile.id)
+        .Set("name", profile.name).Set("extensions", std::move(extensions));
+    if (!profile.copy_from.empty()) info.Set("copy_from", profile.copy_from);
+    result.Set("profile/" + profile.id, std::move(info));
   }
   return result;
 }
@@ -612,6 +614,20 @@ bool WorkspaceLab::ApplyBookmarkTabs(const base::DictValue& collections) {
 bool WorkspaceLab::PrepareBookmarkScopes(const base::DictValue& ledger,
                                          const base::DictValue& collections,
                                          base::OnceClosure resume, bool restore) {
+  // Older clients may already have provisioned this ID without provenance.
+  // Never authorize an overwrite from sync, even if the remote source changes.
+  for (auto& local : profiles_) {
+    if (removed_profiles_.contains(local.id) || !local.copy_from.empty()) continue;
+    const auto key = "profile/" + local.id;
+    const auto* info = BookmarkScope(ledger, key);
+    const auto* origin = info ? info->FindString("copy_from") : nullptr;
+    if (!origin || !ValidProfileCopy(local.id, *origin) ||
+        bookmark_sync::ScopeDeleted(ledger, key)) continue;
+    local.copy_from = *origin;
+    local.copy_state = "review";
+    PersistWorkspaceChanges();
+    RefreshShell();
+  }
   // Create only containers needed by incoming bookmarks. Keep local profile
   // isolation, including on a second computer with no existing custom profiles.
   for (const auto [scope, items] : collections) {
@@ -637,6 +653,11 @@ bool WorkspaceLab::PrepareBookmarkScopes(const base::DictValue& ledger,
       const auto* label = identity ? identity->FindString("name") : nullptr;
       if (!label || !IsContentWorkspaceName(*label)) return false;
       ContentProfileInfo incoming{*profile, *label, BUILDFLAG(IS_MAC)};
+      if (const auto* origin = identity->FindString("copy_from");
+          origin && ValidProfileCopy(*profile, *origin)) {
+        incoming.copy_from = *origin;
+        incoming.copy_state = "new";
+      }
       auto session = CaptureSession();
       session.EnsureList("extra_profiles")->Append(WriteProfileMetadata(incoming));
       saving_catalogue_ = true;

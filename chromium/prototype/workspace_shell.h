@@ -168,6 +168,8 @@ struct ShellState {
   bool onboarding_complete = true;
   bool profiles_busy = false;
   std::vector<ProfileInfo> profiles;
+  std::map<std::string, std::u16string> copy_status;
+  std::map<std::string, std::u16string> copy_review;
   std::vector<LinkRule> link_rules;
   std::set<std::string> sleeping_workspaces;
   std::vector<PinnedItem> pins;
@@ -250,6 +252,7 @@ class WorkspaceShell final : public ui::EventHandler,
     base::RepeatingCallback<bool(std::string, std::string)> create_profile;
     // Adds a profile that gets a copy of the given profile's data at the next start.
     base::RepeatingCallback<bool(std::string)> duplicate_profile;
+    base::RepeatingCallback<void(std::string)> accept_profile_copy;
     base::RepeatingCallback<bool(std::string, std::string)> rename_profile;
     base::RepeatingCallback<bool(std::string, std::string)> assign_profile;
     base::RepeatingCallback<bool(std::string)> remove_profile;
@@ -1467,6 +1470,7 @@ class WorkspaceShell final : public ui::EventHandler,
   void RefreshProfileControls();
   sidebar::ProfileControls CurrentProfileControls();
   void RebuildProfileRows();
+  void ReviewProfileCopy(std::string id);
   void LayoutProfileStrips();
   void SelectManagedProfile(std::string profile_id);
   void StartProfileRename(std::string profile_id);

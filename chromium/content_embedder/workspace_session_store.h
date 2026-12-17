@@ -34,6 +34,9 @@ struct ContentProfileInfo {
   std::string name;
   bool separate_network = false;
   std::string import_source = {};
+  // Only the source ID travels. The receiving device owns the decision.
+  std::string copy_from = {};
+  std::string copy_state = {};  // Empty once handled, otherwise "new" or "review".
 };
 inline constexpr char kWorkspaceNetworkRoot[] = "NetworkProfiles";
 
@@ -50,6 +53,7 @@ base::expected<bool, FactoryResetError> ApplyPendingFactoryReset(
     const base::FilePath& root,
     std::string_view replacement_layout = {},
     bool preserve_probe_key = false);
+bool ValidProfileCopy(std::string_view target, std::string_view source);
 bool IsContentWorkspaceName(std::string_view name);
 std::optional<std::vector<ContentProfileInfo>> ReadContentProfiles(
     const base::DictValue& session);

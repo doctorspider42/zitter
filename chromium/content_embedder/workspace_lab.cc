@@ -866,6 +866,10 @@ std::string GitHubPullKey(const GURL& url) {
 
 base::DictValue WriteProfileMetadata(const ContentProfileInfo& profile) {
   auto metadata = base::DictValue().Set("id", profile.id).Set("name", profile.name);
+  if (!profile.copy_from.empty())
+    metadata.Set("copy_from", profile.copy_from);
+  if (!profile.copy_state.empty())
+    metadata.Set("copy_state", profile.copy_state);
   if (profile.separate_network)
     metadata.Set("separate_network", true);
   if (!profile.import_source.empty())
@@ -2464,6 +2468,25 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
       [](base::WeakPtr<WorkspaceLab> lab, std::string source) {
         return lab && lab->DuplicateProfile(std::move(source));
       }, weak);
+  callbacks.accept_profile_copy = base::BindRepeating(
+      [](base::WeakPtr<WorkspaceLab> lab, std::string id) {
+        if (!lab || lab->private_owner_ || !lab->CanEditWorkspace() || !lab->HasProfile(id))
+          return;
+        const auto& profile = *std::ranges::find(lab->profiles_, id, &ContentProfileInfo::id);
+        if (profile.copy_state != "review" || !lab->HasProfile(profile.copy_from) ||
+            lab->pending_profile_copies_.contains(id))
+          return;
+        auto session = lab->CaptureSession();
+        session.EnsureDict("pending_profile_copies")->Set(id, profile.copy_from);
+        lab->SaveCatalogueChange(std::move(session), base::BindOnce(
+            [](base::WeakPtr<WorkspaceLab> lab, std::string id, std::string source, bool ok) {
+              if (!lab) return;
+              if (ok) lab->pending_profile_copies_.Set(id, source);
+              lab->RefreshShell();
+              if (!ok) lab->shell_->SetProfileStatus(
+                  prototype::WorkspaceShell::ProfileStatusEvent::kCreateNotSaved);
+            }, lab, id, profile.copy_from));
+      }, weak);
   callbacks.preview_import =
       base::BindRepeating(&WorkspaceLab::PreviewBrowserImport, weak);
   callbacks.invalidate_import =
@@ -3456,6 +3479,7 @@ bool WorkspaceLab::DuplicateProfile(std::string source_id) {
   ContentProfileInfo profile{
       "profile-" + base::Uuid::GenerateRandomV4().AsLowercaseString(),
       std::move(name), /*separate_network=*/BUILDFLAG(IS_MAC)};
+  profile.copy_from = source_id;
   // The data is copied at the next start, before any profile opens its
   // databases. The copy shares the source's favorites and Night Shift choice
   // right away.
@@ -13852,6 +13876,20 @@ void WorkspaceLab::RefreshShell() {
   for (const auto& profile : profiles_) {
     if (removed_profiles_.contains(profile.id))
       continue;
+    if (!private_owner_ && (!profile.copy_state.empty() ||
+                            pending_profile_copies_.contains(profile.id))) {
+      const auto source = std::ranges::find(profiles_, profile.copy_from, &ContentProfileInfo::id);
+      if (source == profiles_.end() || removed_profiles_.contains(profile.copy_from) ||
+          !source->copy_state.empty() || pending_profile_copies_.contains(profile.copy_from)) {
+        state.copy_status[profile.id] = prototype::T(u"Oczekiwanie na profil źródłowy");
+      } else if (profile.copy_state == "review" && !pending_profile_copies_.contains(profile.id)) {
+        state.copy_review[profile.id] = base::UTF8ToUTF16(source->name);
+        state.copy_status[profile.id] = prototype::TF(
+            u"Sprawdź kopię z profilu {}", {base::UTF8ToUTF16(source->name)});
+      } else {
+        state.copy_status[profile.id] = prototype::T(u"Kopiowanie po restarcie");
+      }
+    }
     state.profiles.push_back({profile.id,
                               private_owner_ ? base::UTF16ToUTF8(state.profile_name)
                                              : profile.name,

@@ -485,6 +485,88 @@ def verify_concurrent_workspace_edits(executable, folder, first, second, fixture
     print("Independent bookmark deletions, space appearance, name and profile changes merged.")
 
 
+def verify_profile_copy(executable):
+    """Only provenance crosses the wire. Each receiver uses its own files."""
+    titles = {"Zitter — Profiles", "Zitter — Profile"}
+    with temporary_workspace() as a, temporary_workspace() as b, tempfile.TemporaryDirectory() as shared:
+        first, second, folder = map(lambda value: Path(value).resolve(), (a, b, shared))
+        prepare(first, folder, "sender")
+        prepare(second, folder, "receiver")
+        with running(executable, first, panel="profiles") as channel:
+            click_control(channel, {"Duplicate profile Work", "Duplikuj profil Work"}, titles)
+            copies = wait(lambda: read_json(first / "ContentWorkspaceSession.json").get(
+                "pending_profile_copies"), 15)
+            assert copies
+            target, = copies
+            assert copies[target] == "work"
+            key = "profile/" + target
+            index = device_index(first, folder)
+            assert wait(lambda: index.exists() and key in read_json(index)["shards"], 30)
+            scope = read_partition(index, key)[key][""]["scope"]
+            assert scope["copy_from"] == "work"
+        with running(executable, second):
+            assert wait(lambda: any(p["id"] == target and p.get("copy_state") == "new"
+                                   for p in read_json(second / "ContentWorkspaceSession.json").get(
+                                       "extra_profiles", [])), 30)
+        (second / "workspace-work" / "only-here").write_text("receiver")
+        with running(executable, second):
+            assert (second / target / "only-here").read_text() == "receiver"
+
+    with temporary_workspace() as tmp, tempfile.TemporaryDirectory() as shared:
+        root, folder = Path(tmp).resolve(), Path(shared).resolve()
+        target = "profile-" + str(uuid.uuid4())
+        key = "profile/" + target
+        peer = str(uuid.uuid4())
+        prepare(root, folder, "local")
+        session = root / "ContentWorkspaceSession.json"
+        def metadata():
+            return next((entry for entry in read_json(session).get("extra_profiles", [])
+                         if entry["id"] == target), {})
+        write_partition_fixture(folder, peer, key, {
+            key: {"": {"clock": 1, "device": peer, "scope": {
+                "profile": target, "name": "Copy", "extensions": [], "copy_from": "work",
+            }}}})
+        with running(executable, root):
+            assert wait(lambda: metadata().get("copy_state") == "new", 25), metadata()
+        data = read_json(session)
+        item = next(p for p in data["extra_profiles"] if p["id"] == target)
+        item["copy_from"] = "profile-" + str(uuid.uuid4())
+        write_json(session, data)
+        with running(executable, root):
+            assert metadata().get("copy_state") == "new", "Missing source consumed the copy"
+            assert not (root / target / "ProfileCopyComplete").exists()
+        item["copy_from"] = "work"
+        write_json(session, data)
+        source = root / "workspace-work" / "local-copy-test"
+        source.write_text("first")
+        copied = root / target / source.name
+        with running(executable, root):
+            assert copied.read_text() == "first"
+            assert metadata().get("copy_from") == "work" and "copy_state" not in metadata()
+        source.write_text("second")
+        with running(executable, root):
+            assert copied.read_text() == "first", "Repeated sync overwrote local data"
+        data = read_json(session)
+        item = next(p for p in data["extra_profiles"] if p["id"] == target)
+        # Simulate a destination created by a client that predates provenance.
+        (root / target / "ProfileCopyComplete").unlink()
+        item.pop("copy_from")
+        write_json(session, data)
+        with running(executable, root):
+            assert wait(lambda: metadata().get("copy_state") == "review", 25), metadata()
+            assert copied.read_text() == "first"
+        with running(executable, root, panel="profiles") as channel:
+            click_control(channel, {"Copy"}, titles)
+            click_control(channel, {"Replace data", "Zastąp dane"},
+                          {"Replace data in Copy?", "Zastąpić dane profilu Copy?"})
+            assert wait(lambda: read_json(session).get("pending_profile_copies", {}).get(target)
+                        == "work", 10)
+        with running(executable, root):
+            assert copied.read_text() == "second"
+            assert "copy_state" not in metadata()
+    print("Synchronized profile uses the local source once and protects existing profiles.")
+
+
 def verify_sync_removal(executable, folder, first, second):
     profile = "profile-" + str(uuid.uuid4())
     space = "space-" + str(uuid.uuid4())
@@ -726,11 +808,16 @@ def verify_pinned_tab_names(executable):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", type=Path, nargs="?", default=ROOT / "build/ZitterContentLab.app")
-    app = parse_probe_args(parser, __file__).app.resolve(strict=True)
+    parser.add_argument("--profile-copy-only", action="store_true")
+    args = parse_probe_args(parser, __file__)
+    app = args.app.resolve(strict=True)
     executable = app
     if app.is_dir():
         executable = app / "Contents/MacOS" / plistlib.loads(
             (app / "Contents/Info.plist").read_bytes())["CFBundleExecutable"]
+    verify_profile_copy(executable)
+    if args.profile_copy_only:
+        return
     with (temporary_workspace() as a,
           temporary_workspace() as b,
           tempfile.TemporaryDirectory() as shared):

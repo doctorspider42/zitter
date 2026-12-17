@@ -16,6 +16,7 @@
 #include "base/files/file.h"
 #include "base/files/file_util.h"
 #include "base/files/important_file_writer.h"
+#include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/logging.h"
@@ -27,6 +28,8 @@
 #include "chromium/prototype/workspace_shell.h"
 #include "chromium/prototype/workspace_urls.h"
 #include "crypto/hash.h"
+#include "sql/database.h"
+#include "sql/statement.h"
 
 namespace zitter::content_embedder {
 namespace {
@@ -380,6 +383,11 @@ bool IsValidSession(const base::DictValue& session) {
 
 }  // namespace
 
+bool ValidProfileCopy(std::string_view target, std::string_view source) {
+  return IsExtraProfileId(target) && target != source &&
+         (IsExtraProfileId(source) || std::ranges::contains(kWorkspaceIds, source));
+}
+
 bool IsContentWorkspaceName(std::string_view name) {
   return !name.empty() && name.size() <= 256 && base::IsStringUTF8(name) &&
          name.find_first_of("\r\n\t") == std::string_view::npos &&
@@ -497,17 +505,23 @@ std::optional<std::vector<ContentProfileInfo>> ReadContentProfiles(
     const auto* id = entry ? entry->FindString("id") : nullptr;
     const auto* name = entry ? entry->FindString("name") : nullptr;
     const auto* source = entry ? entry->FindString("import_source") : nullptr;
+    const auto* origin = entry ? entry->FindString("copy_from") : nullptr;
+    const auto* state = entry ? entry->FindString("copy_state") : nullptr;
     const auto separate_network = entry ? entry->FindBool("separate_network")
                                         : std::nullopt;
     if (!id || !IsExtraProfileId(*id) || (removed && removed->contains(*id)) ||
         !ids.insert(*id).second || !name || !IsContentWorkspaceName(*name) ||
-        entry->size() != 2u + separate_network.has_value() + (source != nullptr) ||
+        entry->size() != 2u + separate_network.has_value() + (source != nullptr) +
+                             (origin != nullptr) + (state != nullptr) ||
+        (origin && !ValidProfileCopy(*id, *origin)) ||
+        (state && (!origin || (*state != "new" && *state != "review"))) ||
         (source && (!IsContentWorkspaceName(*source) ||
                     !sources.insert(*source).second))) {
       return std::nullopt;
     }
     profiles.push_back({*id, *name, separate_network.value_or(false),
-                        source ? *source : std::string()});
+                        source ? *source : std::string(), origin ? *origin : std::string(),
+                        state ? *state : std::string()});
   }
   return profiles;
 }
@@ -768,11 +782,23 @@ void CleanRemovedContentProfiles(
 
 namespace {
 
+// Chromium creates empty databases even for profiles never used for browsing.
+// An unreadable database is not evidence that the profile is empty.
+bool HasProfileRows(const base::FilePath& path, sql::Database::Tag tag,
+                    base::cstring_view query) {
+  if (!base::PathExists(path)) return false;
+  sql::Database db(sql::DatabaseOptions().set_read_only(true), tag);
+  db.set_error_callback(base::DoNothing());
+  if (base::IsLink(path) || !db.Open(path)) return true;
+  sql::Statement rows(db.GetUniqueStatement(query));
+  return !rows.is_valid() || rows.Step() || !rows.Succeeded();
+}
+
 // Caches are rebuilt on demand; NetworkBootstrap must start empty.
 constexpr auto kUncopiedProfileEntries = std::to_array<std::string_view>({
     "Cache", "Code Cache", "GPUCache", "GrShaderCache", "ShaderCache",
     "GraphiteDawnCache", "DawnGraphiteCache", "DawnWebGPUCache",
-    "NetworkBootstrap"});
+    "NetworkBootstrap", "ProfileCopyComplete"});
 
 // Copies the entries of `from` into a new directory `to`.
 bool CopyProfileEntries(const base::FilePath& from,
@@ -786,7 +812,9 @@ bool CopyProfileEntries(const base::FilePath& from,
 #if BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
   types |= base::FileEnumerator::SHOW_SYM_LINKS;
 #endif
-  base::FileEnumerator entries(from, /*recursive=*/false, types);
+  base::FileEnumerator entries(from, /*recursive=*/false, types, {},
+      base::FileEnumerator::FolderSearchPolicy::MATCH_ONLY,
+      base::FileEnumerator::ErrorPolicy::STOP_ENUMERATION);
   for (auto path = entries.Next(); !path.empty(); path = entries.Next()) {
     const auto name = path.BaseName().AsUTF8Unsafe();
     if (std::ranges::contains(kUncopiedProfileEntries, name) ||
@@ -800,7 +828,7 @@ bool CopyProfileEntries(const base::FilePath& from,
       return false;
     }
   }
-  return true;
+  return entries.GetError() == base::File::FILE_OK;
 }
 
 }  // namespace
@@ -811,10 +839,23 @@ void ApplyPendingProfileCopies(
     base::DictValue& session) {
   // The caller holds the workspace lock and no profile store is open yet, so
   // every database is copied in a consistent state.
-  const auto* pending = session.FindDict("pending_profile_copies");
-  if (!pending)
-    return;
+  const auto* requested = session.FindDict("pending_profile_copies");
+  auto pending = requested ? requested->Clone() : base::DictValue();
   const auto profiles = ReadContentProfiles(session);
+  if (!profiles) return;
+  if (!requested && std::ranges::none_of(*profiles, [](const auto& profile) {
+        return profile.copy_state == "new";
+      })) return;
+  auto candidate = session.Clone();
+  auto set_state = [&](std::string_view id, bool review) {
+    for (auto& item : *candidate.FindList("extra_profiles")) {
+      auto& entry = item.GetDict();
+      if (*entry.FindString("id") != id) continue;
+      if (review && entry.contains("copy_from")) entry.Set("copy_state", "review");
+      else entry.Remove("copy_state");
+      return;
+    }
+  };
   const auto root = session_path.DirName();
   const auto network_root = root.AppendASCII(kWorkspaceNetworkRoot);
   const auto directory = [&](std::string_view id) {
@@ -827,35 +868,70 @@ void ApplyPendingProfileCopies(
     return profile.separate_network ? network_root.AppendASCII(profile.id)
                                     : directory(profile.id).AppendASCII("Network");
   };
-  for (const auto [target_id, source_id] : *pending) {
-    const auto target = profiles ? std::ranges::find(*profiles, target_id,
-                                                     &ContentProfileInfo::id)
-                                 : std::vector<ContentProfileInfo>::const_iterator();
-    const auto source = profiles ? std::ranges::find(*profiles, source_id.GetString(),
-                                                     &ContentProfileInfo::id)
-                                 : std::vector<ContentProfileInfo>::const_iterator();
-    if (!profiles || target == profiles->end() || source == profiles->end())
-      continue;  // A profile was deleted; the copy keeps its empty start.
+  for (const auto& profile : *profiles) {
+    if (profile.copy_state != "new" || pending.contains(profile.id)) continue;
+    // A synchronized placeholder can be used before its first restart.
+    const auto path = directory(profile.id);
+    if (base::PathExists(path.AppendASCII("ProfileCopyComplete"))) {
+      set_state(profile.id, false);
+      continue;
+    }
+    if (base::IsLink(path) || base::IsLink(network(profile)) ||
+        HasProfileRows(path.AppendASCII("History"), "History", "SELECT 1 FROM visits LIMIT 1") ||
+        HasProfileRows(path.AppendASCII("Login Data"), "Passwords", "SELECT 1 FROM logins LIMIT 1") ||
+        base::PathExists(network(profile).AppendASCII("Cookies")) ||
+        base::PathExists(path.AppendASCII("Extensions")) ||
+        base::PathExists(path.AppendASCII("IndexedDB")) ||
+        base::PathExists(path.AppendASCII("Service Worker")) ||
+        base::PathExists(path.AppendASCII("Content Site Permissions"))) {
+      set_state(profile.id, true);
+      continue;
+    }
+    pending.Set(profile.id, profile.copy_from);
+  }
+  candidate.Remove("pending_profile_copies");
+  for (const auto [target_id, source_id] : pending) {
+    const auto target = std::ranges::find(*profiles, target_id, &ContentProfileInfo::id);
+    const auto source = std::ranges::find(*profiles, source_id.GetString(), &ContentProfileInfo::id);
+    if (target == profiles->end()) continue;
+    if (source == profiles->end() || !source->copy_state.empty() ||
+        pending.contains(source->id)) {
+      // A late source or a chain can become ready on a subsequent start.
+      if (target->copy_state.empty() && source != profiles->end())
+        candidate.EnsureDict("pending_profile_copies")->Set(target_id, source_id.Clone());
+      continue;
+    }
+    // The session write can fail after the directory swap. Never replay a
+    // successful copy over data the target saved in the meantime.
+    if (base::PathExists(directory(target_id).AppendASCII("ProfileCopyComplete"))) {
+      set_state(target_id, false);
+      continue;
+    }
     const auto staging = root.AppendASCII(std::string(target_id) + ".copy");
     const auto staging_network =
         target->separate_network
             ? network_root.AppendASCII(std::string(target_id) + ".copy")
             : staging.AppendASCII("Network");
+    if (base::IsLink(network_root) || base::IsLink(staging) ||
+        base::IsLink(staging_network) || base::IsLink(directory(target_id)) ||
+        base::IsLink(network(*target))) {
+      set_state(target_id, true);
+      continue;
+    }
     (void)base::DeletePathRecursively(staging);
     if (target->separate_network)
       (void)base::DeletePathRecursively(staging_network);
     const auto source_network = network(*source);
     bool copied =
-        !base::IsLink(network_root) &&
         CopyProfileEntries(directory(source->id), staging, /*skip_network=*/true) &&
         (base::DirectoryExists(source_network)
              ? CopyProfileEntries(source_network, staging_network, false)
              : base::CreateDirectory(staging_network)) &&
         (target->separate_network ||
-         base::CreateDirectory(staging.AppendASCII("NetworkBootstrap")));
+         base::CreateDirectory(staging.AppendASCII("NetworkBootstrap"))) &&
+        base::WriteFile(staging.AppendASCII("ProfileCopyComplete"), target_id);
     if (copied) {
-      // Set the new profile's empty directories aside, then move the copies
-      // in. On any failure the empty profile is put back as it was.
+      // Set the destination aside and restore it if either move fails.
       std::vector<std::pair<base::FilePath, base::FilePath>> moves = {
           {staging, directory(target->id)}};
       if (target->separate_network)
@@ -887,15 +963,14 @@ void ApplyPendingProfileCopies(
       }
     }
     if (!copied) {
-      LOG(WARNING) << "Could not copy a Content profile; it starts empty";
+      LOG(WARNING) << "Could not copy a Content profile; original data retained";
       (void)base::DeletePathRecursively(staging);
       if (target->separate_network)
         (void)base::DeletePathRecursively(staging_network);
     }
+    if (!target->copy_from.empty()) set_state(target_id, !copied);
   }
-  // Each copy runs once: a retry would replace what the profile has saved since.
-  auto candidate = session.Clone();
-  candidate.Remove("pending_profile_copies");
+  if (candidate == session) return;
   if (!WriteContentWorkspaceSession(session_path, candidate))
     LOG(WARNING) << "Could not record finished Content profile copies";
   session = std::move(candidate);

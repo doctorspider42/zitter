@@ -98,6 +98,12 @@ base::DictValue MergeScope(const base::DictValue& first,
                            const base::DictValue& second) {
   const auto& newer = Version(first) >= Version(second) ? first : second;
   auto result = newer.Clone();
+  // Immutable provenance has no field clock. Older readers reject unknown
+  // version fields but preserve extra scope metadata.
+  const auto* origin = first.FindDict("scope")->FindString("copy_from");
+  const auto* other = second.FindDict("scope")->FindString("copy_from");
+  if (origin || other)
+    result.EnsureDict("scope")->Set("copy_from", origin ? *origin : *other);
   for (const auto field : kScopeFields) {
     const auto* left = first.FindDict("scope")->Find(field);
     const auto* right = second.FindDict("scope")->Find(field);
@@ -324,6 +330,9 @@ void RecordScopeEdits(const base::DictValue& previous,
     }
     const auto& remote = *record->FindDict("scope");
     auto updated = record->Clone();
+    if (const auto* origin = value.GetDict().FindString("copy_from");
+        origin && !remote.contains("copy_from"))
+      updated.EnsureDict("scope")->Set("copy_from", *origin);
     for (const auto field : kScopeFields) {
       const auto* local = value.GetDict().Find(field);
       const auto* old = before ? before->Find(field) : nullptr;
@@ -336,7 +345,7 @@ void RecordScopeEdits(const base::DictValue& previous,
       // Keep the original fallback stamp for untouched legacy fields.
       for (const auto field : kScopeFields) {
         const auto* original = remote.Find(field);
-        if (original && !updated.FindDict("versions")->contains(field))
+        if (original && !updated.EnsureDict("versions")->contains(field))
           SetField(updated, field, *original, *record);
       }
       updated.Set("clock", *stamp.FindInt("clock"));
@@ -397,6 +406,13 @@ bool Merge(base::DictValue& target, const base::DictValue& source) {
               color > 0xffffff || !emoji || emoji->size() > 128)
             return false;
         }
+        if (scope_info->contains("copy_from")) {
+          const auto* origin = scope_info->FindString("copy_from");
+          if (!origin || !scope.starts_with("profile/") ||
+              scope.substr(8) != *scope_info->FindString("profile") ||
+              !ValidProfileCopy(scope.substr(8), *origin))
+            return false;
+        }
         if (scope_info->contains("extensions")) {
           const auto* extensions = scope_info->FindList("extensions");
           if (!scope.starts_with("profile/") ||
@@ -429,7 +445,13 @@ bool Merge(base::DictValue& target, const base::DictValue& source) {
       }
       const auto* existing = dest->FindDict(id);
       if (existing && id.empty() &&
-          (entry.contains("versions") || existing->contains("versions"))) {
+          (entry.contains("versions") || existing->contains("versions") ||
+           entry.FindDict("scope")->contains("copy_from") ||
+           existing->FindDict("scope")->contains("copy_from"))) {
+        // A conflict must never pick a different source for local credentials.
+        const auto* local = existing->FindDict("scope")->FindString("copy_from");
+        const auto* incoming = entry.FindDict("scope")->FindString("copy_from");
+        if (local && incoming && *local != *incoming) return false;
         dest->Set(id, MergeScope(*existing, entry));
         continue;
       }
