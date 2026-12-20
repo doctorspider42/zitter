@@ -274,6 +274,8 @@ class WorkspaceShell final : public ui::EventHandler,
     // Pages behind (or, with `forward`, ahead of) the current one, nearest first.
     base::RepeatingCallback<std::vector<NavigationHistoryEntry>(bool forward)> navigation_history;
     base::RepeatingCallback<void(int)> go_to_offset;
+    // Middle-click: that page in a new background tab.
+    base::RepeatingCallback<void(int)> open_offset_in_new_tab;
     base::RepeatingCallback<bool()> open_preferences_tab;
     base::RepeatingCallback<GURL(std::optional<size_t>, std::string_view)> tab_menu_url;
     base::RepeatingCallback<bool()> clean_address_copies;

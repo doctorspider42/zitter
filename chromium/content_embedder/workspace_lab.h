@@ -526,6 +526,7 @@ class WorkspaceLab final : private WorkspaceRuntime,
   void RunPageCommandOn(content::WebContents& page, prototype::PageCommand command);
   std::vector<prototype::NavigationHistoryEntry> NavigationHistory(bool forward);
   void GoToHistoryOffset(int offset);
+  bool OpenHistoryOffsetInNewTab(int offset);
   bool ShowPageMenu(content::RenderFrameHost& frame,
                     const content::ContextMenuParams& params);
   bool Navigate(const GURL& url, bool new_tab);

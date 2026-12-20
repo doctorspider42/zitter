@@ -796,8 +796,12 @@ class DesignMenuModel final : public ui::SimpleMenuModel {
   using ui::SimpleMenuModel::SimpleMenuModel;
   std::unique_ptr<views::MenuItemView> CreateViewMenu() {
     view_adapter_ = std::make_unique<views::MenuModelAdapter>(this);
+    if (triggerable_event_flags_)
+      view_adapter_->set_triggerable_event_flags(triggerable_event_flags_);
     return view_adapter_->CreateMenu();
   }
+  // Mouse buttons that run an item, e.g. the middle one for "new tab".
+  void SetTriggerableEventFlags(int flags) { triggerable_event_flags_ = flags; }
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
   void EnableMaterial(views::MenuItemView& menu, views::View* workspace) {
     menu_material_ = std::make_unique<WorkspaceMenuMaterial>(menu, workspace);
@@ -810,6 +814,7 @@ class DesignMenuModel final : public ui::SimpleMenuModel {
 
  private:
   std::unique_ptr<views::MenuModelAdapter> view_adapter_;
+  int triggerable_event_flags_ = 0;
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
   std::unique_ptr<WorkspaceMenuMaterial> menu_material_;
 #endif
@@ -1614,9 +1619,19 @@ class RustActionView : public views::View {
     }
     return item;}
   void OnDidSchedulePaint(const gfx::Rect& rect) override{views::View::OnDidSchedulePaint(rect);if(changed_)changed_.Run();}
-  bool OnMousePressed(const ui::MouseEvent& event) override{return Pointer(sidebar::PointerPhase::Press,event);}
-  bool OnMouseDragged(const ui::MouseEvent& event) override{return Pointer(sidebar::PointerPhase::Drag,event);}
-  void OnMouseReleased(const ui::MouseEvent& event) override{Pointer(sidebar::PointerPhase::Release,event);}
+  bool OnMousePressed(const ui::MouseEvent& event) override{
+    if(middle_click_&&event.IsOnlyMiddleMouseButton()){middle_pressed_=Interactive()&&GetEnabledInViewsSubtree();return middle_pressed_;}
+    return Pointer(sidebar::PointerPhase::Press,event);}
+  bool OnMouseDragged(const ui::MouseEvent& event) override{if(middle_pressed_)return true;return Pointer(sidebar::PointerPhase::Drag,event);}
+  void OnMouseReleased(const ui::MouseEvent& event) override{
+    if(middle_pressed_&&(event.changed_button_flags()&ui::EF_MIDDLE_MOUSE_BUTTON)){
+      middle_pressed_=false;
+      if(middle_click_&&Interactive()&&GetEnabledInViewsSubtree()&&HitTestPoint(event.location()))
+        base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE,middle_click_);
+      return;}
+    Pointer(sidebar::PointerPhase::Release,event);}
+  // A middle click runs this instead of the action; other buttons are unchanged.
+  void SetMiddleClick(base::RepeatingClosure callback){middle_pressed_=false;middle_click_=std::move(callback);}
   void OnMouseEntered(const ui::MouseEvent& event) override{Pointer(sidebar::PointerPhase::Enter,event);}
   void OnMouseExited(const ui::MouseEvent& event) override{Pointer(sidebar::PointerPhase::Exit,event);}
   void OnMouseMoved(const ui::MouseEvent& event) override{Pointer(sidebar::PointerPhase::Move,event);}
@@ -1625,7 +1640,7 @@ class RustActionView : public views::View {
   void OnGestureEvent(ui::GestureEvent* event) override{SyncEnabled();const uint32_t kind=event->type()==ui::EventType::kGestureTapDown?0:event->type()==ui::EventType::kGestureTap?1:event->type()==ui::EventType::kGestureTapCancel||event->type()==ui::EventType::kGestureEnd?2:99;const auto before=state_->action_snapshot().visual;const bool pending=state_->action_pending();const auto r=state_->action_gesture(kind,Interactive()&&(kind==2||(HitTestPoint(event->location())&&GetVisibleBounds().Contains(event->location()))));if(r.handled)event->SetHandled();Apply(r,*event,before,pending);}
   void OnFocus() override{views::View::OnFocus();state_->action_focus(true);SchedulePaint();}
   void OnBlur() override{state_->action_focus(false);views::View::OnBlur();SchedulePaint();}
-  void OnMouseCaptureLost() override{Cancel();}
+  void OnMouseCaptureLost() override{middle_pressed_=false;Cancel();}
   void EnabledChanged(){SyncEnabled();SchedulePaint();}
   void VisibilityChanged(views::View* starting,bool visible) override{views::View::VisibilityChanged(starting,visible);if(!SceneIsVisible(this))Cancel();}
   void AddedToWidget() override{views::View::AddedToWidget();window_.Observe(GetWidget());}
@@ -1672,6 +1687,7 @@ class RustActionView : public views::View {
   bool Pointer(sidebar::PointerPhase phase,const ui::MouseEvent& event){SyncEnabled();const auto before=state_->action_snapshot().visual;const bool pending=state_->action_pending();return Apply(state_->action_pointer(phase,event.x(),event.y(),phase!=sidebar::PointerPhase::Exit&&HitTestPoint(event.location())&&GetVisibleBounds().Contains(event.location()),event.IsLeftMouseButton(),Interactive()),event,before,pending);}
   bool Key(bool pressed,const ui::KeyEvent& event){SyncEnabled();const auto before=state_->action_snapshot().visual;const bool pending=state_->action_pending();const uint32_t key=event.key_code()==ui::VKEY_SPACE?1:event.key_code()==ui::VKEY_RETURN?2:0;return Apply(state_->action_key(pressed,key,true,Interactive()),event,before,pending);}
   bool Apply(const sidebar::RowInputResult& result,const ui::Event& event,sidebar::RowVisual before,bool pending){const bool handled=result.handled;if(result.visual!=before)SchedulePaint();else if(pending!=state_->action_pending()&&changed_)changed_.Run();if(result.action==sidebar::RowAction::Activate){ActivateAction(event);return handled;}return handled;}
+  bool middle_pressed_=false;base::RepeatingClosure middle_click_;
   SkColor color_=kSubtle;std::u16string label_;std::u16string pill_name_;bool measured_on_=false;base::RepeatingCallback<void(views::View*,const sidebar::FormCommandBinding&)> command_callback_;views::Button::PressedCallback callback_;ControlGlyph glyph_;raw_ptr<const gfx::VectorIcon> icon_;base::RepeatingCallback<bool()> visible_;base::RepeatingClosure changed_;rust::Box<sidebar::ActionControl> state_;SceneWindowObserver window_{base::BindRepeating(&RustActionView::WindowChanged,base::Unretained(this))};base::CallbackListSubscription enabled_changed_{AddEnabledInViewsSubtreeChangedCallback(base::BindRepeating(&RustActionView::EnabledChanged,base::Unretained(this)))};
 };
 BEGIN_METADATA(RustActionView)
@@ -5891,17 +5907,20 @@ class PreferenceChromeState final : public PreferenceChromeRenderer {public:usin
 
 WorkspaceShell::Callbacks::Callbacks() = default;
 // Right-click on Back or Forward (design: Historia pod przyciskiem Wstecz):
-// the pages in that direction, nearest first, then the full history.
+// the pages in that direction, nearest first, then the full history. A middle
+// click opens a page in a new background tab.
 class NavigationHistoryMenu final : public ui::SimpleMenuModel::Delegate {
  public:
   static constexpr int kFullHistory = 1;
   static constexpr int kEntryBase = 100;
   NavigationHistoryMenu(const std::vector<NavigationHistoryEntry>& entries,
                         base::RepeatingCallback<void(int)> go,
+                        base::RepeatingCallback<void(int)> open_in_new_tab,
                         base::RepeatingCallback<bool(std::string)> run_shortcut,
                         std::optional<ui::Accelerator> history_key,
                         base::OnceClosure closed)
-      : go_(std::move(go)), run_shortcut_(std::move(run_shortcut)),
+      : go_(std::move(go)), open_in_new_tab_(std::move(open_in_new_tab)),
+        run_shortcut_(std::move(run_shortcut)),
         history_key_(std::move(history_key)), closed_(std::move(closed)) {
     for (const auto& entry : entries) {
       const int id = kEntryBase + static_cast<int>(offsets_.size());
@@ -5919,18 +5938,24 @@ class NavigationHistoryMenu final : public ui::SimpleMenuModel::Delegate {
       model_.AddItemWithIcon(kFullHistory, T(u"Historia przeglądania"),
                              MenuIcon(vector_icons::kHistoryIcon));
     }
+    if (open_in_new_tab_) {
+      model_.SetTriggerableEventFlags(ui::EF_LEFT_MOUSE_BUTTON | ui::EF_RIGHT_MOUSE_BUTTON |
+                                      ui::EF_MIDDLE_MOUSE_BUTTON);
+    }
   }
   ui::SimpleMenuModel* model() { return &model_; }
-  void ExecuteCommand(int command_id, int) override {
+  void ExecuteCommand(int command_id, int event_flags) override {
     if (command_id == kFullHistory) {
       base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE, base::BindOnce(base::IgnoreResult(run_shortcut_), std::string("history")));
       return;
     }
     const size_t index = static_cast<size_t>(command_id - kEntryBase);
-    if (index < offsets_.size() && go_)
+    const bool new_tab = (event_flags & ui::EF_MIDDLE_MOUSE_BUTTON) && open_in_new_tab_;
+    const auto& action = new_tab ? open_in_new_tab_ : go_;
+    if (index < offsets_.size() && action)
       base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(go_, offsets_[index]));
+          FROM_HERE, base::BindOnce(action, offsets_[index]));
   }
   void MenuClosed(ui::SimpleMenuModel*) override {
     if (closed_) std::move(closed_).Run();
@@ -5943,6 +5968,7 @@ class NavigationHistoryMenu final : public ui::SimpleMenuModel::Delegate {
 
  private:
   base::RepeatingCallback<void(int)> go_;
+  base::RepeatingCallback<void(int)> open_in_new_tab_;
   base::RepeatingCallback<bool(std::string)> run_shortcut_;
   std::optional<ui::Accelerator> history_key_;
   base::OnceClosure closed_;
@@ -5978,7 +6004,8 @@ void WorkspaceShell::ShowNavigationHistory(bool forward) {
     }
   }, std::make_unique<views::ViewTracker>(button));
   history_menu_ = std::make_unique<NavigationHistoryMenu>(
-      entries, callbacks_.go_to_offset, callbacks_.run_shortcut, std::move(history_key),
+      entries, callbacks_.go_to_offset, callbacks_.open_offset_in_new_tab,
+      callbacks_.run_shortcut, std::move(history_key),
       std::move(release));
   history_menu_runner_ = CreateSidebarMenuRunner(history_menu_->model(), root_);
   history_menu_runner_->RunMenuAt(widget_, nullptr, button->GetBoundsInScreen(),
@@ -6061,6 +6088,14 @@ std::unique_ptr<views::View> WorkspaceShell::Build() {
   for (auto& child : header->children()) child->SetPreferredSize(gfx::Size(kHeaderButtonSize, kHeaderButtonSize));
   nav_buttons_[0]->set_context_menu_controller(this);
   nav_buttons_[1]->set_context_menu_controller(this);
+  // Middle-click on Back or Forward: that page in a new background tab.
+  for (int i = 0; i < 2; ++i) {
+    static_cast<RustActionView*>(nav_buttons_[i].get())->SetMiddleClick(base::BindRepeating(
+        [](base::WeakPtr<WorkspaceShell> shell, int offset) {
+          if (shell && shell->callbacks_.open_offset_in_new_tab)
+            shell->callbacks_.open_offset_in_new_tab.Run(offset);
+        }, weak, i == 0 ? -1 : 1));
+  }
   auto* developer = root->AddChildView(std::make_unique<SceneActionGroup>(false, 0));
   developer->UseFrameBackground();
   developer_button_ = developer->AddAction(base::BindRepeating(&WorkspaceShell::ShowDeveloperMenu, weak), T(u"Narzędzia developerskie"), ui::ButtonStyle::kText);

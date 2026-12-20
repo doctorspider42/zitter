@@ -2640,6 +2640,11 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
                    : std::vector<prototype::NavigationHistoryEntry>();
       }, weak);
   callbacks.go_to_offset = base::BindRepeating(&WorkspaceLab::GoToHistoryOffset, weak);
+  callbacks.open_offset_in_new_tab = base::BindRepeating(
+      [](base::WeakPtr<WorkspaceLab> lab, int offset) {
+        if (lab)
+          lab->OpenHistoryOffsetInNewTab(offset);
+      }, weak);
   callbacks.select_tab = base::BindRepeating(&WorkspaceLab::SelectTab, weak);
   callbacks.open_pin = base::BindRepeating(&WorkspaceLab::OpenPin, weak);
   callbacks.pin_tab = base::BindRepeating(
@@ -9807,6 +9812,42 @@ void WorkspaceLab::GoToHistoryOffset(int offset) {
   auto& controller = page->GetController();
   if (offset != 0 && controller.CanGoToOffset(offset))
     controller.GoToOffset(offset);
+}
+
+// Middle-click on Back, Forward or a page in their history menu, as in Chrome:
+// a background tab next to the current one, with the same history, at that page.
+bool WorkspaceLab::OpenHistoryOffsetInNewTab(int offset) {
+  auto& tabs = tabs_[active_index_];
+  if (smoke_ || offset == 0 || !model_.active() || !CanEditWorkspace() ||
+      shell_->peek_widget()->IsVisible() ||
+      tabs.size() >= prototype::kMaxWorkspaceSessionTabs) {
+    return false;
+  }
+  const size_t index = selected_[active_index_];
+  auto* page = tabs[index].view->web_contents();
+  if (!page || page != web_contents())
+    return false;
+  auto& history = page->GetController();
+  if (!history.CanGoToOffset(offset))
+    return false;
+  const int target = history.GetCurrentEntryIndex() + offset;
+  auto* entry = history.GetEntryAtIndex(target);
+  // Loading a cloned POST entry can replay the form without a reload prompt.
+  if (!entry || content::ZitterHistoryEntryHasPost(*entry))
+    return false;
+  AddTab(active_index_);
+  const size_t opened = index + 1;
+  ReorderWorkspaceTab(active_index_, tabs.size() - 1, opened);
+  auto& clone = EnsureHiddenTabPage(active_index_, tabs[opened], GURL());
+  auto& clone_history = clone.GetController();
+  clone_history.CopyStateFrom(&history, /*needs_reload=*/true);
+  if (target < clone_history.GetEntryCount())
+    clone_history.GoToIndex(target);
+  else
+    clone_history.LoadIfNecessary();
+  RefreshShell();
+  PersistWorkspaceChanges();
+  return true;
 }
 
 void WorkspaceLab::RunPageCommandOn(content::WebContents& page,
