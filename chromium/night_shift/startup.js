@@ -5,9 +5,17 @@
 (() => {
     if (!document.documentElement) return;
     const style = document.createElement("style");
+    // Only the page itself turns dark. An opaque fill on every element would
+    // also fill the transparent layers that pages keep above their content
+    // (popup hosts, fixed overlays) and hide the whole page until the theme
+    // arrives, so the elements only drop their own light backgrounds.
     style.textContent = `
-        html, body, body * {
+        html, body {
             background-color: #181a1b !important;
+            color: #e8e6e3 !important;
+        }
+        body * {
+            background-color: transparent !important;
             color: #e8e6e3 !important;
         }`;
     document.documentElement.append(style);

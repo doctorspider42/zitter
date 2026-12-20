@@ -27,6 +27,7 @@ RESPONSES = {
                   "#late{background:#eee;color:#111}", "text/css"),
     "/test.js": ("""requestAnimationFrame(() => {
         window.firstBackground = getComputedStyle(document.querySelector("#late")).backgroundColor;
+        window.firstPageBackground = getComputedStyle(document.body).backgroundColor;
     });
     window.makeLate = () => {
         const sheet = document.querySelector("link").sheet;
@@ -197,7 +198,10 @@ def check_startup_colors(browser, site, disabled_site):
         page = browser.tab(site + "/startup")
         until(lambda: page.eval("document.readyState === 'complete'"), "startup fixture")
         assert not page.eval(DARK)
-        assert until(lambda: page.eval("window.firstBackground"), "first frame") == "rgb(24, 26, 27)"
+        # The page turns dark; its elements only drop their light fills, so
+        # transparent overlays above the content cannot hide the page.
+        assert until(lambda: page.eval("window.firstPageBackground"), "first frame") == "rgb(24, 26, 27)"
+        assert page.eval("window.firstBackground") == "rgba(0, 0, 0, 0)"
         other = browser.tab(disabled_site + "/startup")
         until(lambda: other.eval("document.readyState === 'complete'"), "disabled fixture")
         assert until(lambda: other.eval("window.firstBackground"), "disabled first frame") == "rgb(238, 238, 238)"
