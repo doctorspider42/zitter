@@ -87,6 +87,7 @@
 #include "services/network/public/mojom/url_response_head.mojom.h"
 #include "net/http/http_response_headers.h"
 #include "profile_context.h"
+#include "ui_automation.h"
 #include "ui/accessibility/ax_action_data.h"
 #include "ui/events/event_constants.h"
 #include "ui/gfx/geometry/rect_conversions.h"
@@ -362,10 +363,12 @@ void WorkspaceLab::ProbeAssistantProviders() {
         detected[kOpenAI] |= !lab->assistant_settings_->encrypted_api_key.empty();
         for (size_t i = 0; i < detected.size(); ++i)
           lab->assistant_provider_available_[i] = detected[i];
-        lab->UpdateAssistantHostSettings();
-        if (lab->assistant_)
-          lab->assistant_->BackendAvailabilityChanged();
-        lab->shell_->RefreshAssistantPreferences();
+        for (WorkspaceLab* window : lab->state_.windows) {
+          window->UpdateAssistantHostSettings();
+          if (window->assistant_)
+            window->assistant_->BackendAvailabilityChanged();
+          window->shell_->RefreshAssistantPreferences();
+        }
       }, weak_factory_.GetWeakPtr(), assistant_provider_generation_));
 }
 
@@ -386,12 +389,16 @@ void WorkspaceLab::StoreAssistantSettings(prototype::AssistantSettings settings)
     assistant_provider_available_[kCodex] = false;
   if (!assistant_settings_ || assistant_settings_->claude_path != settings.claude_path)
     assistant_provider_available_[kClaude] = false;
-  if (assistant_ && (credentials_changed || backend_changed))
-    assistant_->CredentialsChanged();
+  for (WorkspaceLab* window : state_.windows) {
+    if (window->assistant_ && (credentials_changed || backend_changed))
+      window->assistant_->CredentialsChanged();
+  }
   assistant_settings_ = std::move(settings);
-  UpdateAssistantHostSettings();
+  for (WorkspaceLab* window : state_.windows) {
+    window->UpdateAssistantHostSettings();
+    window->shell_->RefreshAssistantPreferences();
+  }
   ProbeAssistantProviders();
-  shell_->RefreshAssistantPreferences();
   PersistWorkspaceChanges();
 }
 
@@ -1084,7 +1091,7 @@ void WorkspaceLab::RunAssistantPageAction(int command) {
     T(u"Wyciągnij użyteczne dane z tej strony do czytelnej tabeli. Wskaż ceny, warunki, różnice i braki danych, jeśli występują. Nie dopowiadaj wartości, których nie znaleziono.")};
   if (command < 0 || command >= static_cast<int>(prompts.size()) || !assistant_host_settings_.enabled ||
       !AssistantPageActionsAvailable()) return;
-  if (ShowAssistant(false)) {
+  if (ShowAssistant(false) && assistant_) {
     const std::array<AssistantShortcut, 5> shortcuts = {{
       {"summarize", T(u"Podsumuj stronę"), {.tabs = true, .pages = true, .web = false}},
       {"add_search_engine", T(u"Dodaj wyszukiwarkę"), {.tabs = true, .pages = true, .actions = true, .web = false}},
@@ -1099,6 +1106,17 @@ void WorkspaceLab::RunAssistantPageAction(int command) {
 bool WorkspaceLab::ShowAssistant(bool hover) {
   if (!assistant_host_settings_.enabled || AssistantProfileId().empty())
     return false;
+  for (WorkspaceLab* sibling : Siblings()) {
+    if (!sibling->assistant_)
+      continue;
+    if (sibling->assistant_->busy()) {
+      // It is working in that window, so it stays there.
+      if (!UiAutomationBlocksActivation())
+        sibling->widget_->Activate();
+      return sibling->ShowAssistant(hover);
+    }
+    sibling->DropAssistant();
+  }
   if (!assistant_) {
     auto panel = std::make_unique<prototype::AssistantPanel>(
         static_cast<prototype::AssistantHost*>(this));
@@ -1122,6 +1140,8 @@ bool WorkspaceLab::ShowAssistantAsk() {
     // Creates the panel and switches its profile, then turns it into the bar.
     if (!ShowAssistant(false))
       return false;
+    if (!assistant_)  // Busy in another window, which is in front now.
+      return true;
     assistant_->Hide();
   }
   assistant_->ShowAsk();
@@ -1182,7 +1202,7 @@ base::DictValue WorkspaceLab::AssistantContext(
 void WorkspaceLab::PrepareNightShiftRepair(content::RenderFrameHost& document) {
   auto* page = content::WebContents::FromRenderFrameHost(&document);
   if (!CanSetNightShiftSiteMode(document) || !CanActOnAssistantPage(page) ||
-      !ShowAssistant(false)) {
+      !ShowAssistant(false) || !assistant_) {
     return;
   }
   const auto request = base::Uuid::GenerateRandomV4().AsLowercaseString();

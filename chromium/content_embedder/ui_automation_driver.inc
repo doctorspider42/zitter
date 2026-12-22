@@ -728,6 +728,7 @@ class Driver final : public views::WidgetObserver {
     if (*command == "ping") return std::move(reply).Run(Ok());
     if (*command == "windows") return std::move(reply).Run(Windows());
     if (*command == "tree") return std::move(reply).Run(Tree(args));
+    if (*command == "close") return std::move(reply).Run(Close(args));
     if (*command == "click") return Click(args, std::move(reply));
     if (*command == "move") return Move(args, std::move(reply));
     if (*command == "drag") return Drag(args, std::move(reply));
@@ -777,6 +778,17 @@ class Driver final : public views::WidgetObserver {
     }
 #endif
     return result;
+  }
+
+  // As the window's own close button.
+  base::DictValue Close(const base::DictValue& args) {
+    std::string error;
+    views::Widget* widget = FindWidget(args, &error);
+    if (!widget)
+      return Error(error);
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&views::Widget::Close, widget->GetWeakPtr()));
+    return Ok();
   }
 
   base::DictValue Tree(const base::DictValue& args) {
@@ -861,8 +873,27 @@ class Driver final : public views::WidgetObserver {
                                clicks, BlinkModifiers(flags), ui::EventTimeForNow());
     if (web_type == Type::kMouseDown)
       web->web_contents()->Focus();
-    web->web_contents()->GetRenderWidgetHostView()->GetRenderWidgetHost()->ForwardMouseEvent(
-        event);
+    const auto [host, offset] = WebHostAt(*web->web_contents(), gfx::PointF(point));
+    event.SetPositionInWidget(gfx::PointF(point) - offset);
+    host->ForwardMouseEvent(event);
+  }
+
+  // A frame in another process has a widget of its own. Its parent does not
+  // pass events on, so find the innermost one under the point.
+  static std::pair<content::RenderWidgetHost*, gfx::Vector2dF> WebHostAt(
+      content::WebContents& page, const gfx::PointF& point) {
+    std::pair<content::RenderWidgetHost*, gfx::Vector2dF> result(
+        page.GetRenderWidgetHostView()->GetRenderWidgetHost(), {});
+    page.GetPrimaryMainFrame()->ForEachRenderFrameHost(
+        [&](content::RenderFrameHost* frame) {
+          auto* view = frame->GetView();
+          if (!frame->IsActive() || !view || view->GetRenderWidgetHost() == result.first)
+            return;
+          const gfx::PointF origin = view->TransformPointToRootCoordSpaceF({});
+          if (gfx::RectF(origin, gfx::SizeF(view->GetViewBounds().size())).Contains(point))
+            result = {view->GetRenderWidgetHost(), origin.OffsetFromOrigin()};
+        });
+    return result;
   }
 
   static base::DictValue Described(const Target& target) {
@@ -1031,8 +1062,8 @@ class Driver final : public views::WidgetObserver {
       event.delta_units = ui::ScrollGranularity::kScrollByPrecisePixel;
       // macOS input expects a phased gesture, like a trackpad: began with the
       // whole delta, then ended.
-      content::RenderWidgetHost* host =
-          web->web_contents()->GetRenderWidgetHostView()->GetRenderWidgetHost();
+      const auto [host, offset] = WebHostAt(*web->web_contents(), gfx::PointF(point));
+      event.SetPositionInWidget(gfx::PointF(point) - offset);
       event.phase = blink::WebMouseWheelEvent::kPhaseBegan;
       event.delta_x = -dx;
       event.delta_y = -dy;
@@ -1135,10 +1166,11 @@ class Driver final : public views::WidgetObserver {
     result.Set("window", Title(widget));
     if (views::WebView* web = WebViewAncestor(focused); web && web->web_contents()) {
       // One character event per UTF-16 unit, like typing on a keyboard.
+      content::RenderFrameHost* frame = web->web_contents()->GetFocusedFrame();
+      if (!frame)
+        frame = web->web_contents()->GetPrimaryMainFrame();
       content::RenderWidgetHost* host =
-          web->web_contents()->GetRenderWidgetHostView()
-              ? web->web_contents()->GetRenderWidgetHostView()->GetRenderWidgetHost()
-              : nullptr;
+          frame->GetView() ? frame->GetView()->GetRenderWidgetHost() : nullptr;
       if (!host)
         return std::move(reply).Run(Error("the page has no widget"));
       for (const char16_t character : base::UTF8ToUTF16(*text)) {

@@ -174,6 +174,8 @@ Konfiguracja faktycznie linkowanego FFmpeg ARM64/Chromium deklaruje
 `LGPL version 2.1 or later`; `CONFIG_GPL`, `CONFIG_GPLV3`, `CONFIG_NONFREE`
 i `CONFIG_VERSION3` są równe 0. To jest sprawdzenie konkretnej konfiguracji,
 a nie obietnica, że każda możliwa konfiguracja FFmpeg jest permisywna.
+Z `zitter_system_codecs = true` FFmpeg pozostaje w paczce na tych samych
+warunkach, ale [bez dekoderów H.264 i AAC](system-codecs.md); OpenH264 odpada.
 
 Dodatkowo obecna paczka zawiera `libvulkan`, `libvk_swiftshader`,
 `libVkLayer_khronos_validation`, `libVkICD_mock_icd`, `libaperitif` oraz stuby

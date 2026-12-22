@@ -90,7 +90,7 @@ ComPtr<IObjectCollection> Collection() {
 }
 
 void WriteJumpList(std::vector<JumpListSpace> spaces, std::u16string spaces_title, std::u16string new_tab,
-                   std::u16string palette) {
+                   std::u16string new_window, std::u16string palette) {
   const auto& command = *base::CommandLine::ForCurrentProcess();
   const bool dev = command.HasSwitch(windows::kDevChannelSwitch);
   if (dev && command.HasSwitch(windows::kCleanProfileSwitch)) return;
@@ -120,6 +120,7 @@ void WriteJumpList(std::vector<JumpListSpace> spaces, std::u16string spaces_titl
       if (auto separator = Separator()) tasks->AddObject(separator.Get());
     }
     if (auto link = Link(L"new_tab", new_tab)) tasks->AddObject(link.Get());
+    if (auto link = Link(L"new_window", new_window)) tasks->AddObject(link.Get());
     if (auto link = Link(L"palette", palette)) tasks->AddObject(link.Get());
     ComPtr<IObjectArray> items;
     if (SUCCEEDED(tasks.As(&items))) list->AddUserTasks(items.Get());
@@ -163,7 +164,7 @@ void UpdateJumpList(std::vector<JumpListSpace> spaces) {
   static base::NoDestructor<scoped_refptr<base::SingleThreadTaskRunner>> runner(
       base::ThreadPool::CreateCOMSTATaskRunner({base::MayBlock(), base::TaskPriority::BEST_EFFORT}));
   (*runner)->PostTask(FROM_HERE, base::BindOnce(&WriteJumpList, std::move(spaces), T(u"Przestrzenie"),
-                                                T(u"Nowa karta"), T(u"Command Center")));
+                                                T(u"Nowa karta"), T(u"Nowe okno"), T(u"Command Center")));
 }
 
 bool ForwardCommandToRunningZitter(const base::CommandLine& command_line) {

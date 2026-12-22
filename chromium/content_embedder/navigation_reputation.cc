@@ -3,8 +3,12 @@
 #include "navigation_reputation.h"
 
 #include <optional>
+#include <set>
+#include <string>
+#include <string_view>
 #include <utility>
 
+#include "error_page.h"
 #include "base/callback_list.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
@@ -28,6 +32,7 @@
 #include "content/public/browser/network_context_client_base.h"
 #include "content/public/browser/network_service_instance.h"
 #include "content/public/browser/web_contents.h"
+#include "chromium/prototype/i18n.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
 #include "net/base/net_errors.h"
@@ -37,6 +42,9 @@
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/mojom/network_context.mojom.h"
+#include "ui/color/color_provider_key.h"
+#include "ui/views/widget/widget.h"
+#include "url/origin.h"
 
 namespace zitter::content_embedder {
 namespace {
@@ -143,6 +151,23 @@ class ProfileHashLookup final : public base::SupportsUserData::Data {
   sb::V5GetHashProtocolManager protocol_;
 };
 
+// One tab's warning and the sites its user chose to open anyway.
+struct UnsafeSites final : public base::SupportsUserData::Data {
+  static UnsafeSites& For(content::WebContents& page) {
+    constexpr char kKey[] = "zitter.content.unsafe_sites";
+    auto* sites = static_cast<UnsafeSites*>(page.GetUserData(kKey));
+    if (!sites) {
+      auto created = std::make_unique<UnsafeSites>();
+      sites = created.get();
+      page.SetUserData(kKey, std::move(created));
+    }
+    return *sites;
+  }
+
+  GURL blocked;
+  std::set<url::Origin> allowed;
+};
+
 class ReputationThrottle final : public content::NavigationThrottle {
  public:
   ReputationThrottle(
@@ -154,14 +179,24 @@ class ReputationThrottle final : public content::NavigationThrottle {
         protocol_(std::move(protocol)) {}
 
   const char* GetNameForLogging() override { return "ZitterNavigationReputation"; }
-  ThrottleCheckResult WillStartRequest() override { return CheckUrl(); }
+  ThrottleCheckResult WillStartRequest() override {
+    auto& navigation = *navigation_handle();
+    auto& sites = UnsafeSites::For(*navigation.GetWebContents());
+    if (navigation.GetURL() == sites.blocked && IsErrorPageClick(navigation))
+      sites.allowed.insert(url::Origin::Create(sites.blocked));
+    return CheckUrl();
+  }
   ThrottleCheckResult WillRedirectRequest() override { return CheckUrl(); }
 
  private:
   ThrottleCheckResult CheckUrl() {
     const auto& url = navigation_handle()->GetURL();
-    if (!url.SchemeIsHTTPOrHTTPS())
+    if (!url.SchemeIsHTTPOrHTTPS() ||
+        (navigation_handle()->IsInPrimaryMainFrame() &&
+         UnsafeSites::For(*navigation_handle()->GetWebContents())
+             .allowed.contains(url::Origin::Create(url)))) {
       return PROCEED;
+    }
 
     auto mechanism = std::make_unique<sb::DatabaseManagerMechanism>(
         url,
@@ -190,24 +225,39 @@ class ReputationThrottle final : public content::NavigationThrottle {
       Resume();
       return;
     }
+    auto& navigation = *navigation_handle();
+    auto* page = navigation.GetWebContents();
+    const bool polish = !prototype::UiLanguageIsEnglish();
+    std::string action;
+    if (navigation.IsInPrimaryMainFrame()) {
+      UnsafeSites::For(*page).blocked = navigation.GetURL();
+      action = ErrorPageLink(navigation.GetURL(), polish ? "Rozumiem ryzyko i przechodzę"
+                                                         : "I understand the risk, continue");
+    }
+    const auto type = (*result)->threat_type;
+    const bool malware = type == sb::SBThreatType::SB_THREAT_TYPE_URL_MALWARE;
+    const bool unwanted = type == sb::SBThreatType::SB_THREAT_TYPE_URL_UNWANTED;
+    const std::string_view hint =
+        malware ? (polish ? "Według Google Safe Browsing może zainstalować szkodliwe oprogramowanie."
+                          : "Google Safe Browsing says it may install malware.")
+        : unwanted
+            ? (polish ? "Według Google Safe Browsing rozprowadza niechciane oprogramowanie."
+                      : "Google Safe Browsing says it distributes unwanted software.")
+            : (polish ? "Według Google Safe Browsing może wyłudzać hasła lub dane karty."
+                      : "Google Safe Browsing says it may steal passwords or card details.");
+    auto* widget = views::Widget::GetTopLevelWidgetForNativeView(page->GetNativeView());
     CancelDeferredNavigation(ThrottleCheckResult(
-        CANCEL, net::ERR_BLOCKED_BY_CLIENT, R"HTML(<!doctype html>
-<html lang="en">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-<title>Unsafe site</title>
-<style>
-  :root { color-scheme: light dark; background: Canvas; color: CanvasText; }
-  body { margin: clamp(16px, 6vw, 64px); font: 15px/1.5 system-ui, sans-serif; }
-  main { max-width: 36rem; margin: auto; }
-</style>
-<main id="navigation-reputation-warning">
-  <h1>This site may be unsafe</h1>
-  <p>Zitter blocked this page after a Google Safe Browsing match.
-     Check the address or go back.</p>
-</main>
-)HTML"));
+        CANCEL, net::ERR_BLOCKED_BY_CLIENT,
+        BuildErrorPage({.id = "navigation-reputation-warning",
+                        .title = polish ? "Ta witryna może być niebezpieczna"
+                                        : "This site may be unsafe",
+                        .hint = hint,
+                        .code = malware ? "MALWARE" : unwanted ? "UNWANTED_SOFTWARE" : "PHISHING",
+                        .action = std::move(action),
+                        .warning = true},
+                       polish,
+                       widget && widget->GetColorMode() ==
+                                     ui::ColorProviderKey::ColorMode::kDark)));
   }
 
   const scoped_refptr<sb::SafeBrowsingDatabaseManager> database_;

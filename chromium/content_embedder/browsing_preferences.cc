@@ -3,18 +3,27 @@
 #include "browsing_preferences.h"
 
 #include <memory>
+#include <set>
+#include <string>
 #include <string_view>
+#include <utility>
 
 #include "base/callback_list.h"
+#include "base/command_line.h"
+#include "base/scoped_add_feature_flags.h"
+#include "third_party/blink/public/common/features_generated.h"
 #include "base/functional/bind.h"
 #include "base/i18n/rtl.h"
 #include "base/memory/weak_ptr.h"
+#include "base/supports_user_data.h"
+#include "base/timer/timer.h"
 #include "base/task/bind_post_task.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/navigation_throttle.h"
 #include "content/public/browser/navigation_throttle_registry.h"
@@ -23,6 +32,8 @@
 #include "content/public/browser/web_contents_user_data.h"
 #include "content/public/common/referrer.h"
 #include "third_party/blink/public/mojom/loader/referrer.mojom.h"
+#include "error_page.h"
+#include "net/base/net_errors.h"
 #include "net/base/url_util.h"
 #include "net/http/http_util.h"
 #include "profile_context.h"
@@ -77,33 +88,121 @@ class InitialAdblockThrottle final : public content::NavigationThrottle {
   base::WeakPtrFactory<InitialAdblockThrottle> weak_{this};
 };
 
+// Sites the user opened over HTTP after HTTPS failed. Kept until the profile
+// closes, so each site asks at most once per start.
+class HttpAllowedHosts final : public base::SupportsUserData::Data {
+ public:
+  static std::set<std::string>& For(content::BrowserContext& context) {
+    constexpr char kKey[] = "zitter.content.http_allowed_hosts";
+    auto* hosts = static_cast<HttpAllowedHosts*>(context.GetUserData(kKey));
+    if (!hosts) {
+      auto created = std::make_unique<HttpAllowedHosts>();
+      hosts = created.get();
+      context.SetUserData(kKey, std::move(created));
+    }
+    return hosts->hosts_;
+  }
+
+ private:
+  std::set<std::string> hosts_;
+};
+
+// The tab's last navigation that was moved from HTTP to HTTPS.
+class HttpsUpgrade final : public content::WebContentsUserData<HttpsUpgrade> {
+ public:
+  ~HttpsUpgrade() override = default;
+
+  void Start(const GURL& http, content::NavigationController::LoadURLParams params) {
+    http_ = http;
+    https_ = params.url;
+    timed_out_ = false;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&HttpsUpgrade::Load, weak_.GetWeakPtr(), std::move(params)));
+    // A server that drops HTTPS packets would otherwise hold the tab for the
+    // system's whole connection timeout.
+    timer_.Start(FROM_HERE, base::Seconds(10),
+                 base::BindOnce(&HttpsUpgrade::OnTimeout, base::Unretained(this)));
+  }
+
+  const GURL& http() const { return http_; }
+  const GURL& https() const { return https_; }
+  bool TakeTimeout(const GURL& url) {
+    return url == https_ && std::exchange(timed_out_, false);
+  }
+
+ private:
+  friend WebContentsUserData;
+  explicit HttpsUpgrade(content::WebContents* page) : WebContentsUserData(*page) {}
+
+  void Load(content::NavigationController::LoadURLParams params) {
+    GetWebContents().GetController().LoadURLWithParams(params);
+  }
+
+  void OnTimeout() {
+    auto& controller = GetWebContents().GetController();
+    const auto* pending = controller.GetPendingEntry();
+    if (!pending || pending->GetURL() != https_)
+      return;
+    // HttpsOnlyThrottle fails this load at once, which shows the error page.
+    timed_out_ = true;
+    controller.LoadURLWithParams(content::NavigationController::LoadURLParams(https_));
+  }
+
+  GURL http_;
+  GURL https_;
+  bool timed_out_ = false;
+  base::OneShotTimer timer_;
+  base::WeakPtrFactory<HttpsUpgrade> weak_{this};
+  WEB_CONTENTS_USER_DATA_KEY_DECL();
+};
+
+WEB_CONTENTS_USER_DATA_KEY_IMPL(HttpsUpgrade);
+
+GURL UpgradedUrl(const GURL& url) {
+  GURL::Replacements secure;
+  secure.SetSchemeStr(url::kHttpsScheme);
+  if (url.port() == "80")
+    secure.ClearPort();
+  return url.ReplaceComponents(secure);
+}
+
 class HttpsOnlyThrottle final : public content::NavigationThrottle {
  public:
   explicit HttpsOnlyThrottle(content::NavigationThrottleRegistry& registry)
       : NavigationThrottle(registry) {}
 
-  ThrottleCheckResult WillStartRequest() override { return Check(); }
+  ThrottleCheckResult WillStartRequest() override {
+    auto& navigation = *navigation_handle();
+    auto* upgrade = HttpsUpgrade::FromWebContents(navigation.GetWebContents());
+    if (upgrade && upgrade->TakeTimeout(navigation.GetURL()))
+      return {CANCEL, net::ERR_TIMED_OUT};
+    if (upgrade && navigation.GetURL() == upgrade->http() &&
+        navigation.GetWebContents()->GetLastCommittedURL() == upgrade->https() &&
+        IsErrorPageClick(navigation)) {
+      AllowedHosts().insert(navigation.GetURL().GetHost());
+    }
+    return Check();
+  }
   ThrottleCheckResult WillRedirectRequest() override { return Check(); }
   const char* GetNameForLogging() override { return "ZitterHttpsOnly"; }
 
  private:
+  std::set<std::string>& AllowedHosts() {
+    return HttpAllowedHosts::For(*navigation_handle()->GetWebContents()->GetBrowserContext());
+  }
+
   ThrottleCheckResult Check() {
     auto& navigation = *navigation_handle();
     const GURL& url = navigation.GetURL();
+    // Loading the address again would lose a submitted form.
     if (!navigation.IsInPrimaryMainFrame() || !url.SchemeIs(url::kHttpScheme) ||
-        net::IsLocalhost(url)) {
+        navigation.GetRequestMethod() != "GET") {
       return PROCEED;
     }
     auto* contents = navigation.GetWebContents();
-    const auto& prefs =
-        static_cast<ProfileContext*>(contents->GetBrowserContext())->site_permissions();
-    if (!prefs.BrowsingFlag("https_only"))
+    if (AllowsHttp(*contents->GetBrowserContext(), url))
       return PROCEED;
-    GURL::Replacements secure;
-    secure.SetSchemeStr(url::kHttpsScheme);
-    if (url.port() == "80")
-      secure.ClearPort();
-    const GURL upgraded = url.ReplaceComponents(secure);
+    const GURL upgraded = UpgradedUrl(url);
     // A site that redirects its HTTPS address back to HTTP keeps HTTP.
     for (const auto& previous : navigation.GetRedirectChain()) {
       if (previous == upgraded)
@@ -113,15 +212,8 @@ class HttpsOnlyThrottle final : public content::NavigationThrottle {
     params.transition_type = navigation.GetPageTransition();
     params.referrer = content::Referrer(navigation.GetReferrer().url,
                                         navigation.GetReferrer().policy);
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE,
-        base::BindOnce(
-            [](base::WeakPtr<content::WebContents> contents,
-               content::NavigationController::LoadURLParams params) {
-              if (contents)
-                contents->GetController().LoadURLWithParams(params);
-            },
-            contents->GetWeakPtr(), std::move(params)));
+    HttpsUpgrade::CreateForWebContents(contents);
+    HttpsUpgrade::FromWebContents(contents)->Start(url, std::move(params));
     return CANCEL_AND_IGNORE;
   }
 };
@@ -164,8 +256,20 @@ WEB_CONTENTS_USER_DATA_KEY_IMPL(BrowsingPage);
 
 }  // namespace
 
+void EnableBrowsingFeatures() {
+  base::ScopedAddFeatureFlags features(base::CommandLine::ForCurrentProcess());
+  features.EnableIfNotSet(blink::features::kGlobalPrivacyControlApi);
+}
+
 void AttachBrowsingPreferences(content::WebContents& page) {
   BrowsingPage::CreateForWebContents(&page);
+}
+
+bool AllowsHttp(content::BrowserContext& context, const GURL& url) {
+  // Local names and addresses can't get public certificates.
+  return !static_cast<ProfileContext&>(context).site_permissions().BrowsingFlag("https_only") ||
+         net::IsLocalhost(url) || net::IsHostnameNonUnique(url.HostNoBrackets()) ||
+         HttpAllowedHosts::For(context).contains(url.GetHost());
 }
 
 std::string BrowsingAcceptLanguages(const ProfilePermissionController& prefs) {
@@ -192,7 +296,9 @@ void ApplyBrowsingPagePreferences(const ProfilePermissionController& prefs,
                                   content::WebContents& page) {
   auto& renderer = *page.GetMutableRendererPrefs();
   renderer.enable_referrers = prefs.BrowsingFlag("referrers");
+  // One request, sent both ways: Do Not Track and Global Privacy Control.
   renderer.enable_do_not_track = prefs.BrowsingFlag("do_not_track");
+  renderer.is_global_privacy_control_setting_enabled = renderer.enable_do_not_track;
   renderer.caret_browsing_enabled = prefs.BrowsingFlag("caret_browsing");
   renderer.accept_languages = BrowsingAcceptLanguages(prefs);
   page.SyncRendererPrefs();
@@ -214,6 +320,11 @@ void AddInitialAdblockThrottle(content::NavigationThrottleRegistry& registry) {
       navigation.GetWebContents()->GetBrowserContext());
   if (navigation.GetURL().SchemeIsHTTPOrHTTPS() && profile->WaitingForInitialAdblock())
     registry.AddThrottle(std::make_unique<InitialAdblockThrottle>(registry));
+}
+
+GURL HttpFallbackFor(content::NavigationHandle& navigation) {
+  const auto* upgrade = HttpsUpgrade::FromWebContents(navigation.GetWebContents());
+  return upgrade && navigation.GetURL() == upgrade->https() ? upgrade->http() : GURL();
 }
 
 void AddHttpsOnlyThrottle(content::NavigationThrottleRegistry& registry) {

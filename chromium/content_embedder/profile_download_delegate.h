@@ -107,7 +107,7 @@ class ProfileDownloadDelegate final : public content::DownloadManagerDelegate {
                                DownloadFileVerdict verdict);
   void CancelUnpublishableDownload(const std::string& guid);
   bool IsUserDownload(const download::DownloadItem& item) const;
-  bool AllowsInsecureDownloads() const;
+  bool AllowsInsecureDownload(const GURL& url) const;
   bool AllowsDownloadTransport(const std::vector<GURL>& chain,
                                const std::optional<url::Origin>& initiator) const;
   bool NeedsAutomaticDownloadConsent(const download::DownloadItem& item) const;

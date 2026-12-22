@@ -2,11 +2,19 @@
 
 #include "lab_clients.h"
 
+#include "error_page.h"
 #include "navigation_reputation.h"
 #include "browsing_preferences.h"
 #include "user_agent_page.h"
 #include "picture_in_picture.h"
+#include "base/no_destructor.h"
+#include "content/public/browser/generated_code_cache_settings.h"
+#include "content/public/browser/network_service_instance.h"
 #include "content/public/browser/site_instance.h"
+#include "net/dns/public/dns_over_https_config.h"
+#include "net/dns/public/insecure_dns_mode.h"
+#include "net/dns/public/secure_dns_mode.h"
+#include "services/network/public/mojom/network_service.mojom.h"
 #include "third_party/blink/public/common/loader/url_loader_throttle.h"
 #include "third_party/blink/public/common/web_preferences/web_preferences.h"
 #include "third_party/blink/public/web/web_view.h"
@@ -46,6 +54,16 @@
 #include "components/printing/browser/headless/headless_print_manager.h"
 #include "components/printing/browser/print_manager_utils.h"
 #include "workspace_printing.h"
+#if BUILDFLAG(ENABLE_PRINTING) && BUILDFLAG(ENABLE_PDF)
+#include "components/pdf/common/constants.h"
+#include "content/public/browser/url_loader_request_interceptor.h"
+#include "content/public/common/webplugininfo.h"
+#include "pdf/mojom/pdf.mojom.h"
+#include "third_party/blink/public/web/web_plugin_params.h"
+#include "zitter_content/pdf_viewer.h"
+#include "zitter_content/pdf_viewer_origin.h"
+#include "zitter_content/pdf_viewer_renderer.h"
+#endif
 #endif
 
 #if BUILDFLAG(IS_MAC)
@@ -60,6 +78,8 @@
 #endif
 
 #include "base/check.h"
+#include "services/device/public/cpp/geolocation/buildflags.h"
+#include "services/device/public/cpp/geolocation/geolocation_system_permission_manager.h"
 #include "base/command_line.h"
 #include "base/strings/strcat.h"
 #include "base/functional/bind.h"
@@ -228,12 +248,7 @@ class CertificateRetry final
   void DidStartNavigation(content::NavigationHandle* nav) override {
     if (!nav->IsInPrimaryMainFrame() || nav->IsSameDocument())
       return;
-    auto* frame = web_contents()->GetPrimaryMainFrame();
-    approved_ = certificate_ && frame->IsErrorDocument() &&
-                nav->IsRendererInitiated() && nav->HasUserGesture() &&
-                nav->GetInitiatorFrameToken() == frame->GetFrameToken() &&
-                nav->GetURL() == url_ && nav->GetRequestMethod() == "GET" &&
-                ui::PageTransitionCoreTypeIs(nav->GetPageTransition(), ui::PAGE_TRANSITION_LINK);
+    approved_ = certificate_ && nav->GetURL() == url_ && IsErrorPageClick(*nav);
     retry_id_ = approved_ ? nav->GetNavigationId() : 0;
   }
 
@@ -837,6 +852,23 @@ void LabContentClient::AddAdditionalSchemes(Schemes* schemes) {
   }
 }
 
+void LabContentClient::AddPlugins(std::vector<content::WebPluginInfo>* plugins) {
+#if BUILDFLAG(ENABLE_PRINTING) && BUILDFLAG(ENABLE_PDF)
+  // The first entry makes <embed> and <object> load PDFs as frames and tells
+  // pages that PDFs open here. Only the viewer can create the second one.
+  const auto add = [&](const char* path, const char* mime_type) {
+    content::WebPluginInfo info;
+    info.name = u"PDF Viewer";
+    info.path = base::FilePath::FromASCII(path);
+    info.type = content::WebPluginInfo::PLUGIN_TYPE_BROWSER_INTERNAL_PLUGIN;
+    info.mime_types.emplace_back(mime_type, "", "Portable Document Format");
+    plugins->push_back(std::move(info));
+  };
+  add(kPdfViewerPluginPath, pdf::kPDFMimeType);
+  add(kPdfEnginePluginPath, pdf::kInternalPluginMimeType);
+#endif
+}
+
 void LabBrowserClientBase::AppendExtraCommandLineSwitches(
     base::CommandLine* command_line, int child_process_id) {
   if (command_line->GetSwitchValueASCII(switches::kProcessType) ==
@@ -863,6 +895,30 @@ void LabBrowserClientBase::AppendExtraCommandLineSwitches(
   auto* process = content::RenderProcessHost::FromID(child_process_id);
   if (process && process->GetBrowserContext()->IsOffTheRecord())
     command_line->AppendSwitch(kExtensionIncognitoRenderer);
+}
+
+namespace {
+
+std::optional<std::pair<net::SecureDnsMode, net::DnsOverHttpsConfig>>& SecureDns() {
+  static base::NoDestructor<
+      std::optional<std::pair<net::SecureDnsMode, net::DnsOverHttpsConfig>>> setting;
+  return *setting;
+}
+
+void ConfigureSecureDns(network::mojom::NetworkService* network_service) {
+  // The platform client exists only on Android; the service crashes when asked
+  // for it elsewhere. Chrome uses the built-in one on macOS and Windows too.
+  network_service->ConfigureStubHostResolver(
+      net::InsecureDnsMode::kEnabledBuiltIn, /*happy_eyeballs_v3_enabled=*/false,
+      SecureDns()->first, SecureDns()->second,
+      /*additional_dns_types_enabled=*/true, /*fallback_doh_nameservers=*/{});
+}
+
+}  // namespace
+
+void SetSecureDns(net::SecureDnsMode mode, net::DnsOverHttpsConfig config) {
+  SecureDns().emplace(mode, std::move(config));
+  ConfigureSecureDns(content::GetNetworkService());
 }
 
 LabBrowserClientBase::LabBrowserClientBase() {
@@ -1097,6 +1153,15 @@ LabBrowserClientBase::GetWebAuthenticationDelegate() {
   return delegate.get();
 }
 
+device::GeolocationSystemPermissionManager*
+LabBrowserClientBase::GetGeolocationSystemPermissionManager() {
+#if BUILDFLAG(OS_LEVEL_GEOLOCATION_PERMISSION_SUPPORTED)
+  return device::GeolocationSystemPermissionManager::GetInstance();
+#else
+  return nullptr;
+#endif
+}
+
 #if BUILDFLAG(IS_MAC)
 std::unique_ptr<content::AuthenticatorRequestClientDelegate>
 LabBrowserClientBase::GetWebAuthenticationRequestDelegate(
@@ -1113,6 +1178,8 @@ void LabBrowserClientBase::ConfigureNetworkContextParams(
     cert_verifier::mojom::CertVerifierCreationParams* cert_params) {
   ContentBrowserClient::ConfigureNetworkContextParams(
       context, in_memory, relative_partition_path, params, cert_params);
+  // Chrome's network contexts accept zstd; Content's default does not.
+  params->enable_zstd = true;
   if (!relative_partition_path.empty()) {
     return;
   }
@@ -1134,6 +1201,21 @@ void LabBrowserClientBase::ConfigureNetworkContextParams(
       net::IPAddress::IPv4Localhost(), net::IPAddress(255, 255, 255, 255)));
   cert_params->initial_additional_certificates->trust_leafs.push_back(
       std::move(leaf));
+}
+
+content::GeneratedCodeCacheSettings LabBrowserClientBase::GetGeneratedCodeCacheSettings(
+    content::BrowserContext* context) {
+  // Size 0 lets the cache choose from the free disk space. Content keeps no
+  // code cache for in-memory partitions.
+  return content::GeneratedCodeCacheSettings(true, 0, context->GetPath());
+}
+
+
+void LabBrowserClientBase::OnNetworkServiceCreated(
+    network::mojom::NetworkService* network_service) {
+  // A restarted service forgets the resolver configuration.
+  if (SecureDns())
+    ConfigureSecureDns(network_service);
 }
 
 bool LabBrowserClientBase::DoesSiteRequireDedicatedProcess(
@@ -1446,11 +1528,50 @@ LabBrowserClientBase::CreateURLLoaderThrottles(
   // the handler page the person accepted.
   if (auto throttle = CreateProtocolHandlerThrottle(browser_context))
     throttles.push_back(std::move(throttle));
+#if BUILDFLAG(ENABLE_PRINTING) && BUILDFLAG(ENABLE_PDF)
+  if (auto throttle = CreatePdfResponseThrottle(request, frame_tree_node_id, navigation_id))
+    throttles.push_back(std::move(throttle));
+#endif
   return throttles;
+}
+
+std::vector<std::unique_ptr<content::URLLoaderRequestInterceptor>>
+LabBrowserClientBase::WillCreateURLLoaderRequestInterceptors(
+    content::NavigationUIData*,
+    content::FrameTreeNodeId frame_tree_node_id,
+    int64_t,
+    bool,
+    scoped_refptr<base::SequencedTaskRunner>) {
+  std::vector<std::unique_ptr<content::URLLoaderRequestInterceptor>> interceptors;
+#if BUILDFLAG(ENABLE_PRINTING) && BUILDFLAG(ENABLE_PDF)
+  interceptors.push_back(CreatePdfRequestInterceptor(frame_tree_node_id));
+#endif
+  return interceptors;
+}
+
+base::flat_set<std::string>
+LabBrowserClientBase::GetPluginMimeTypesWithExternalHandlers(content::BrowserContext*) {
+#if BUILDFLAG(ENABLE_PRINTING) && BUILDFLAG(ENABLE_PDF)
+  return {pdf::kPDFMimeType};
+#else
+  return {};
+#endif
+}
+
+bool LabBrowserClientBase::IsFindInPageDisabledForOrigin(const url::Origin& origin) {
+#if BUILDFLAG(ENABLE_PRINTING) && BUILDFLAG(ENABLE_PDF)
+  // Search the document, not the viewer's own labels and page numbers.
+  return origin == PdfViewerOrigin();
+#else
+  return false;
+#endif
 }
 
 void LabBrowserClientBase::CreateThrottlesForNavigation(
     content::NavigationThrottleRegistry& registry) {
+#if BUILDFLAG(ENABLE_PRINTING) && BUILDFLAG(ENABLE_PDF)
+  AddPdfNavigationThrottle(registry);
+#endif
   AddInitialAdblockThrottle(registry);
   AddDropboxLoginThrottle(registry);
   WorkspaceDevTools::AddNavigationThrottle(registry);
@@ -1499,6 +1620,10 @@ void LabBrowserClientBase::RegisterAssociatedInterfaceBindersForRenderFrameHost(
             headless::HeadlessPrintManager::BindPrintManagerHost(
                 std::move(receiver), frame);
           }, &frame));
+#if BUILDFLAG(ENABLE_PDF)
+  registry.AddInterface<pdf::mojom::PdfHost>(
+      base::BindRepeating(&BindPdfHost, &frame));
+#endif
 #endif
   if (IsWorkspaceExtensionRuntime()) {
     registry.AddInterface<extensions::mojom::LocalFrameHost>(base::BindRepeating(
@@ -1775,6 +1900,8 @@ LabBrowserClientBase::GetAlternativeErrorPageOverrideInfo(
     return nullptr;
   base::DictValue params;
   params.Set("certificateRetry", CanProceedPastCertificateError(navigation, error_code));
+  if (const GURL fallback = HttpFallbackFor(navigation); fallback.is_valid())
+    params.Set("httpFallback", fallback.spec());
   params.Set("polish", !prototype::UiLanguageIsEnglish());
   auto* page = navigation.GetWebContents();
   auto* widget = views::Widget::GetTopLevelWidgetForNativeView(page->GetNativeView());
@@ -1805,7 +1932,6 @@ void LabRendererClient::PrepareErrorPage(
   const bool renderer_dark = web_view &&
       web_view->GetWebPreferences().preferred_color_scheme ==
           blink::mojom::PreferredColorScheme::kDark;
-  const std::string_view theme = dark.value_or(renderer_dark) ? "dark" : "light";
   std::string_view title = polish ? "Nie udało się otworzyć strony"
                                   : "This page couldn't be opened";
   std::string_view hint = polish ? "Spróbuj odświeżyć kartę za chwilę."
@@ -1836,96 +1962,29 @@ void LabRendererClient::PrepareErrorPage(
   }
 
   std::string action;
-  if (certificate && alternative &&
-      alternative->alternative_error_page_params.FindBool("certificateRetry").value_or(false)) {
-    action = base::StrCat({"<a rel=\"noreferrer\" href=\"", base::EscapeForHTML(GURL(error.url()).spec()),
-                           "\">", polish ? "Akceptuję ryzyko i przechodzę" : "Accept the risk and continue",
-                           "</a>"});
+  const std::string error_code = net::ErrorToShortString(reason);
+  const auto* http_fallback = alternative
+      ? alternative->alternative_error_page_params.FindString("httpFallback") : nullptr;
+  if (http_fallback && reason != net::ERR_INTERNET_DISCONNECTED &&
+      reason != net::ERR_NAME_NOT_RESOLVED) {
+    title = polish ? "Ta witryna nie obsługuje HTTPS" : "This site doesn't support HTTPS";
+    hint = polish ? "Bez szyfrowania inni w sieci mogą podejrzeć lub zmienić to, co przesyłasz."
+                  : "Without encryption, others on the network can read or change what you send.";
+    action = ErrorPageLink(GURL(*http_fallback), polish ? "Przejdź przez HTTP" : "Continue over HTTP");
+  } else if (certificate && alternative &&
+             alternative->alternative_error_page_params.FindBool("certificateRetry")
+                 .value_or(false)) {
+    action = ErrorPageLink(GURL(error.url()), polish ? "Akceptuję ryzyko i przechodzę"
+                                                     : "Accept the risk and continue");
   }
-  *error_html = base::StrCat({R"HTML(<!doctype html>
-<html lang=")HTML", polish ? "pl" : "en", R"HTML(" data-theme=")HTML", theme, R"HTML(">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content=")HTML", theme, R"HTML(">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-<title>)HTML", title, R"HTML(</title>
-<style>
-  :root {
-    color-scheme: light;
-    --base: #f4f1ec;
-    --ink: #25212d;
-    --surface: #fdfaf7;
-    --line: #ded7e1;
-    --muted: #635a6e;
-    --accent: #654892;
-    --accent-soft: #eee5f8;
-    --warning: #9a3129;
-    --warning-soft: #fce7e2;
-    background: var(--base);
-    color: var(--ink);
-  }
-  :root[data-theme="dark"] {
-    color-scheme: dark;
-    --base: #17151d;
-    --ink: #f3edf8;
-    --surface: #211e2a;
-    --line: #3c3549;
-    --muted: #bbb1c7;
-    --accent: #caaeef;
-    --accent-soft: #382b4e;
-    --warning: #ffb4a8;
-    --warning-soft: #492927;
-  }
-  body {
-    box-sizing: border-box;
-    display: grid;
-    place-items: center;
-    min-height: 100vh;
-    margin: 0;
-    padding: clamp(12px, 5vw, 48px);
-    font: 15px/1.5 system-ui, sans-serif;
-  }
-  main {
-    box-sizing: border-box;
-    width: min(100%, 30rem);
-    padding: clamp(18px, 5vw, 34px);
-    border: 1px solid var(--line);
-    border-radius: 20px;
-    background: var(--surface);
-    overflow-wrap: anywhere;
-  }
-  .symbol {
-    display: grid;
-    place-items: center;
-    width: 44px;
-    height: 44px;
-    margin-bottom: 20px;
-    border-radius: 13px;
-    background: var(--accent-soft);
-    color: var(--accent);
-    font: 600 22px/1 system-ui, sans-serif;
-  }
-  #certificate-error {
-    --accent: var(--warning);
-    --accent-soft: var(--warning-soft);
-  }
-  h1 {
-    margin: 0 0 8px;
-    color: var(--ink);
-    font-size: clamp(22px, 5vw, 32px);
-    line-height: 1.12;
-    letter-spacing: -.025em;
-  }
-  p { margin: 0; color: var(--muted); }
-  a { display: inline-block; margin-top: 16px; color: var(--ink); text-underline-offset: 3px; }
-  footer { margin-top: 24px; padding-top: 14px; border-top: 1px solid var(--line); }
-  code { font: 12px ui-monospace, monospace; color: var(--muted); }
-</style>
-<main id=")HTML", certificate ? "certificate-error" : "network-error", R"HTML(">
-  <div class="symbol" aria-hidden="true">!</div>
-  <h1>)HTML", title, R"HTML(</h1>
-  <p>)HTML", hint, "</p>", action, R"HTML(
-  <footer><code>)HTML", net::ErrorToShortString(reason), "</code></footer>\n</main>\n"});
+  *error_html = BuildErrorPage(
+      {.id = certificate ? "certificate-error" : "network-error",
+       .title = title,
+       .hint = hint,
+       .code = error_code,
+       .action = std::move(action),
+       .warning = certificate},
+      polish, dark.value_or(renderer_dark));
 }
 
 void LabRendererClient::WebViewCreated(blink::WebView* view,
@@ -1965,6 +2024,26 @@ void LabRendererClient::RenderFrameCreated(content::RenderFrame* frame) {
     if (frame->IsMainFrame() && !frame->IsInFencedFrameTree())
       new OffscreenClipboardSettings(frame);
   }
+}
+
+bool LabRendererClient::OverrideCreatePlugin(content::RenderFrame* frame,
+                                             const blink::WebPluginParams& params,
+                                             blink::WebPlugin** plugin) {
+#if BUILDFLAG(ENABLE_PRINTING) && BUILDFLAG(ENABLE_PDF)
+  *plugin = CreatePdfEnginePlugin(frame, params);
+#endif
+  return true;
+}
+
+bool LabRendererClient::IsPluginHandledExternally(content::RenderFrame*,
+                                                  const blink::WebElement&,
+                                                  const GURL&,
+                                                  const std::string& mime_type) {
+#if BUILDFLAG(ENABLE_PRINTING) && BUILDFLAG(ENABLE_PDF)
+  return mime_type == pdf::kPDFMimeType;
+#else
+  return false;
+#endif
 }
 
 void LabRendererClient::RunScriptsAtDocumentStart(content::RenderFrame* frame) {

@@ -77,12 +77,20 @@ namespace {
 const void* const kWindowButtonsAlignerKey = &kWindowButtonsAlignerKey;
 const void* const kPanelMaterialKey = &kPanelMaterialKey;
 
+constexpr char kFullscreenTransition[] = "ZitterFullscreenTransition";
+
 class WorkspaceNativeWidgetMac final : public views::NativeWidgetMac {
  public:
   explicit WorkspaceNativeWidgetMac(views::Widget* widget)
       : views::NativeWidgetMac(widget) {}
 
  protected:
+  void OnWindowFullscreenTransitionStart() override {
+    GetWidget()->SetNativeWindowProperty(kFullscreenTransition, this);
+  }
+  void OnWindowFullscreenTransitionComplete() override {
+    GetWidget()->SetNativeWindowProperty(kFullscreenTransition, nullptr);
+  }
   void PopulateCreateWindowParams(
       const views::Widget::InitParams& widget_params,
       remote_cocoa::mojom::CreateWindowParams* params) override {
@@ -181,6 +189,20 @@ views::NativeWidget* CreateWorkspaceNativeWidget(views::Widget* widget) {
   return new WorkspaceNativeWidgetMac(widget);
 }
 
+bool IsWorkspaceFullscreenTransition(views::Widget* widget) {
+  return widget->GetNativeWindowProperty(kFullscreenTransition);
+}
+
+bool IsWorkspaceOnActiveSpace(views::Widget* widget) {
+  return widget->GetNativeWindow().GetNativeNSWindow().onActiveSpace;
+}
+
+bool IsWorkspaceChildAttached(views::Widget* widget, views::Widget* child) {
+  NSWindow* window = child->GetNativeWindow().GetNativeNSWindow();
+  return window.visible && window.onActiveSpace &&
+         window.parentWindow == widget->GetNativeWindow().GetNativeNSWindow();
+}
+
 gfx::Rect AlignWorkspaceWindowButtons(views::Widget* widget, int center_y) {
   NSWindow* window = widget ? widget->GetNativeWindow().GetNativeNSWindow() : nil;
   NSButton* close = [window standardWindowButton:NSWindowCloseButton];
@@ -199,5 +221,19 @@ gfx::Rect AlignWorkspaceWindowButtons(views::Widget* widget, int center_y) {
   }
   const CGFloat top = NSHeight(window.contentView.frame);
   return gfx::Rect(NSMinX(lights), top - NSMaxY(lights), NSWidth(lights), NSHeight(lights));
+}
+
+bool IsZitterDefaultBrowser() {
+  NSURL* app = [NSWorkspace.sharedWorkspace
+      URLForApplicationToOpenURL:[NSURL URLWithString:@"https://example.com"]];
+  NSString* handler = app ? [NSBundle bundleWithURL:app].bundleIdentifier : nil;
+  return handler && [handler isEqualToString:NSBundle.mainBundle.bundleIdentifier];
+}
+
+void RequestDefaultBrowser() {
+  // macOS moves https along with http and shows one confirmation.
+  [NSWorkspace.sharedWorkspace setDefaultApplicationAtURL:NSBundle.mainBundle.bundleURL
+                                     toOpenURLsWithScheme:@"http"
+                                        completionHandler:nil];
 }
 }  // namespace zitter::prototype

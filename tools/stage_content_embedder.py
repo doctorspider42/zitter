@@ -18,6 +18,7 @@ import editor_service_patch as editor_services
 import existing_keychain_patch as existing_keychain
 import fingerprint_protection_patch as fingerprint_protection
 from keychain_identity_patch import patch_keychain
+import system_codecs_patch as system_codecs
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -131,6 +132,7 @@ def main():
         parser.error(f"Refusing to replace an existing {build}")
 
     try:
+        system_codecs_plan = system_codecs.prepare(checkout)
         fingerprint_patch = fingerprint_protection.prepare(
             checkout, register_chrome_pref=False
         )
@@ -501,7 +503,10 @@ CONTENT_EXPORT void ZitterBeforeDocumentCommit(
         plan.update(existing_keychain.prepare(checkout))
         plan.update(editor_services.prepare(checkout))
         plan.update(download_publish.prepare(checkout))
+        if plan.keys() & system_codecs_plan.keys():
+            raise ValueError("The system codec edits overlap another patch")
         content_blocking.apply(plan)
+        system_codecs.apply(system_codecs_plan)
     except (OSError, ValueError) as error:
         parser.error(f"Content browser hooks staging failed: {error}")
 

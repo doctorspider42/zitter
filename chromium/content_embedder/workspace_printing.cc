@@ -39,6 +39,10 @@
 #if BUILDFLAG(IS_MAC)
 #include "system_print_mac.h"
 #endif
+#if BUILDFLAG(ENABLE_PDF)
+#include "zitter_content/pdf_viewer.h"
+#include "zitter_content/pdf_viewer_renderer.h"
+#endif
 
 namespace zitter::content_embedder {
 namespace {
@@ -46,8 +50,12 @@ namespace {
 class WorkspacePrintDelegate final
     : public printing::PrintRenderFrameHelper::Delegate {
  public:
-  blink::WebElement GetPdfElement(blink::WebLocalFrame*) override {
+  blink::WebElement GetPdfElement(blink::WebLocalFrame* frame) override {
+#if BUILDFLAG(ENABLE_PDF)
+    return PdfElementToPrint(frame);
+#else
     return blink::WebElement();
+#endif
   }
   bool IsPrintPreviewEnabled() override { return false; }
   bool IsScriptedPrintEnabled() override { return BUILDFLAG(ENABLE_PDF); }
@@ -148,6 +156,10 @@ void RenderWorkspacePdf(
     gfx::SizeF paper_points) {
   auto* manager = headless::HeadlessPrintManager::FromWebContents(&page);
   auto* frame = page.GetPrimaryMainFrame();
+#if BUILDFLAG(ENABLE_PDF)
+  if (auto* pdf = PdfContentFrame(page))
+    frame = pdf;
+#endif
   if (!manager || !frame->IsRenderFrameLive()) {
     std::move(done).Run(nullptr);
     return;

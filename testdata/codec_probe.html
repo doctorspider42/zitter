@@ -1,0 +1,301 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Zitter codec probe</title>
+<video id="video" muted playsinline></video>
+<script>
+// Runs every check and posts {name: {ok, ...details}} to /result.
+const COLORS = {red: [255, 0, 0], green: [0, 128, 0], blue: [0, 0, 255]};
+const results = {};
+// After a GPU crash Chromium draws a <video> black in a canvas for a while, with
+// any codec. Its frames are fine.
+let crashed = false;
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+const within = (promise, what, ms = 12000) => Promise.race([
+  promise, wait(ms).then(() => { throw new Error(`timed out: ${what}`); })]);
+const event = (target, name) => within(new Promise((resolve, reject) => {
+  target.addEventListener(name, resolve, {once: true});
+  target.addEventListener('error', () => reject(new Error(
+      `${name}: ${target.error?.code} ${target.error?.message}`)), {once: true});
+}), name);
+const bytes = async url => (await fetch(url)).arrayBuffer();
+function expect(condition, message) { if (!condition) throw new Error(message); }
+
+async function check(name, run) {
+  try {
+    results[name] = {ok: true, ...await run()};
+  } catch (error) {
+    results[name] = {ok: false, error: String(error?.message || error)};
+  }
+}
+
+function pixel(source, x = 0.5, y = 0.5) {
+  const canvas = new OffscreenCanvas(16, 16);
+  const context = canvas.getContext('2d', {willReadFrequently: true});
+  const frame = crashed && new VideoFrame(source);
+  context.drawImage(frame || source, 0, 0, 16, 16);
+  if (frame) frame.close();
+  return [...context.getImageData(16 * x, 16 * y, 1, 1).data].slice(0, 3);
+}
+
+async function expectColor(source, name) {
+  // A seek can finish shortly before its frame reaches the page.
+  const end = performance.now() + 2000;
+  let actual;
+  do {
+    actual = pixel(source);
+    if (COLORS[name].every((value, i) => Math.abs(value - actual[i]) < 40)) return;
+    await wait(20);
+  } while (performance.now() < end);
+  throw new Error(`expected ${name}, got ${actual} at ${source.currentTime}`);
+}
+
+// The fixtures show red, green and blue for one second each.
+async function playVideo(element, size, fromStart = true) {
+  if (element.readyState < 2) await event(element, 'loadeddata');
+  if (size) {
+    expect(element.videoWidth === size[0] && element.videoHeight === size[1],
+           `size ${element.videoWidth}x${element.videoHeight}`);
+  }
+  if (fromStart) await expectColor(element, 'red');
+  for (const [time, color] of [[2.5, 'blue'], [1.5, 'green'], [0.5, 'red']]) {
+    const seeked = event(element, 'seeked');
+    element.currentTime = time;
+    await seeked;
+    await expectColor(element, color);
+  }
+  await play(element);
+}
+
+async function play(element) {
+  const start = element.currentTime;
+  await element.play();
+  const end = performance.now() + 8000;
+  while (element.currentTime < start + 0.4 && performance.now() < end) await wait(50);
+  element.pause();
+  expect(element.currentTime >= start + 0.4, `stuck at ${element.currentTime}`);
+}
+
+async function withVideo(run) {
+  const element = document.createElement('video');
+  element.muted = true;
+  document.body.append(element);
+  try {
+    return await run(element);
+  } finally {
+    element.removeAttribute('src');
+    element.load();
+    element.remove();
+  }
+}
+
+const source = ({url, size, audio}) => withVideo(async element => {
+  element.src = url;
+  await playVideo(element, size);
+  if (audio) expect(element.webkitAudioDecodedByteCount > 0, 'no decoded audio');
+  return {duration: element.duration};
+});
+
+// The GPU process dies in the middle of the video, as in a driver crash.
+const crash = ({url, type, size, paused}) => withVideo(async element => {
+  let media;
+  if (type) {
+    media = new MediaSource();
+    element.src = URL.createObjectURL(media);
+    await event(media, 'sourceopen');
+    const buffer = media.addSourceBuffer(type);
+    const done = event(buffer, 'updateend');
+    buffer.appendBuffer(await bytes(url));
+    await done;
+    media.endOfStream();
+  } else {
+    element.src = url;
+  }
+  if (element.readyState < 2) await event(element, 'loadeddata');
+  await play(element);
+  if (!paused) await element.play();
+  expect((await fetch('/kill-gpu', {method: 'POST'})).ok, 'the GPU process is not running');
+  crashed = true;
+  await wait(1500);
+  expect(!element.error, `${element.error?.code} ${element.error?.message}`);
+  await playVideo(element, size, false);
+});
+
+const sound = ({url, duration}) => withVideo(async element => {
+  element.src = url;
+  await event(element, 'loadedmetadata');
+  expect(Math.abs(element.duration - duration) < 0.7, `duration ${element.duration}`);
+  await play(element);
+  const seeked = event(element, 'seeked');
+  element.currentTime = 2;
+  await seeked;
+  await play(element);
+  expect(element.webkitAudioDecodedByteCount > 0, 'no decoded audio');
+});
+
+const mse = ({url, type, size}) => withVideo(async element => {
+  expect(MediaSource.isTypeSupported(type), `unsupported ${type}`);
+  const media = new MediaSource();
+  element.src = URL.createObjectURL(media);
+  await event(media, 'sourceopen');
+  const buffer = media.addSourceBuffer(type);
+  const data = await bytes(url);
+  for (let at = 0; at < data.byteLength; at += 100000) {
+    const done = event(buffer, 'updateend');
+    buffer.appendBuffer(data.slice(at, at + 100000));
+    try {
+      await done;
+    } catch {
+      await wait(100);
+      throw new Error(`append at ${at}: ${element.error?.message}`);
+    }
+  }
+  media.endOfStream();
+  if (size) return playVideo(element, size);
+  await play(element);
+});
+
+const decode = ({url, duration, rate, channels, tone}) => (async () => {
+  const context = new OfflineAudioContext(1, 128, rate);
+  const buffer = await within(context.decodeAudioData(await bytes(url)), 'decodeAudioData');
+  const samples = buffer.getChannelData(0);
+  const from = rate, to = rate * 3;
+  let crossings = 0, peak = 0;
+  for (let i = from; i < to; ++i) {
+    peak = Math.max(peak, Math.abs(samples[i]));
+    if (samples[i - 1] < 0 && samples[i] >= 0) ++crossings;
+  }
+  const frequency = crossings / 2;
+  const details = {duration: buffer.duration, channels: buffer.numberOfChannels, frequency, peak};
+  expect(Math.abs(buffer.duration - duration) < 0.3 && buffer.numberOfChannels === channels &&
+         Math.abs(frequency - tone) < 6 && peak > 0.05, JSON.stringify(details));
+  return details;
+})();
+
+async function webCodecsVideo([width, height]) {
+  const frames = [], chunks = [];
+  let config, failure;
+  const decoder = new VideoDecoder({output: f => frames.push(f), error: e => { failure = e; }});
+  const encoder = new VideoEncoder({
+    output: (chunk, metadata) => { config ??= metadata.decoderConfig; chunks.push(chunk); },
+    error: e => { failure = e; }});
+  encoder.configure({codec: 'avc1.42001f', width, height, bitrate: 500000, framerate: 30,
+                     latencyMode: 'realtime'});
+  const canvas = new OffscreenCanvas(width, height);
+  const context = canvas.getContext('2d');
+  context.fillStyle = 'green';
+  context.fillRect(0, 0, width, height);
+  for (let i = 0; i < 10; ++i) {
+    const frame = new VideoFrame(canvas, {timestamp: i * 33333});
+    encoder.encode(frame, {keyFrame: i === 0});
+    frame.close();
+  }
+  await within(encoder.flush(), 'encoder flush').catch(e => { throw failure || e; });
+  expect((await VideoDecoder.isConfigSupported(config)).supported, 'decoder config unsupported');
+  decoder.configure(config);
+  chunks.forEach(chunk => decoder.decode(chunk));
+  await within(decoder.flush(), 'decoder flush').catch(e => { throw failure || e; });
+  expect(frames.length === 10, `${frames.length} frames`);
+  await expectColor(frames[9], 'green');
+  frames.forEach(frame => frame.close());
+}
+
+async function webCodecsAudio({url, rate, channels, codec}) {
+  const config = {codec, sampleRate: rate, numberOfChannels: channels};
+  expect((await AudioDecoder.isConfigSupported(config)).supported, 'config unsupported');
+  let samples = 0, failure;
+  const decoder = new AudioDecoder({
+    output: data => { samples += data.numberOfFrames; data.close(); },
+    error: e => { failure = e; }});
+  decoder.configure(config);
+  const stream = new Uint8Array(await bytes(url));
+  let count = 0;
+  for (let at = 0; at + 7 < stream.length; ++count) {
+    const size = (stream[at + 3] & 3) << 11 | stream[at + 4] << 3 | stream[at + 5] >> 5;
+    decoder.decode(new EncodedAudioChunk({type: 'key', timestamp: count * 1024 / rate * 1e6,
+                                          data: stream.subarray(at, at + size)}));
+    at += size;
+  }
+  await within(decoder.flush(), 'audio flush').catch(e => { throw failure || e; });
+  expect(samples >= (count - 3) * 1024, `${samples} samples from ${count} frames`);
+  return {samples};
+}
+
+async function call([width, height], mimeType) {
+  const canvas = Object.assign(document.createElement('canvas'), {width, height});
+  document.body.append(canvas);
+  const context = canvas.getContext('2d');
+  const paint = setInterval(() => {
+    context.fillStyle = 'blue';
+    context.fillRect(0, 0, width, height);
+    context.fillStyle = 'red';
+    context.fillRect(0, 0, 2, 2);
+  }, 33);
+  const [sender, receiver] = [new RTCPeerConnection(), new RTCPeerConnection()];
+  try {
+    const stream = canvas.captureStream(30);
+    const transceiver = sender.addTransceiver(stream.getVideoTracks()[0], {direction: 'sendonly'});
+    const codecs = RTCRtpReceiver.getCapabilities('video').codecs
+        .filter(codec => codec.mimeType === mimeType);
+    expect(codecs.length, `no ${mimeType}`);
+    transceiver.setCodecPreferences(codecs);
+    sender.onicecandidate = e => receiver.addIceCandidate(e.candidate);
+    receiver.onicecandidate = e => sender.addIceCandidate(e.candidate);
+    const track = new Promise(resolve => { receiver.ontrack = e => resolve(e.track); });
+    await sender.setLocalDescription();
+    await receiver.setRemoteDescription(sender.localDescription);
+    await receiver.setLocalDescription();
+    await sender.setRemoteDescription(receiver.localDescription);
+    const element = document.createElement('video');
+    element.muted = true;
+    element.srcObject = new MediaStream([await within(track, 'track')]);
+    element.play();
+    let inbound, outbound;
+    const end = performance.now() + 15000;
+    do {
+      await wait(200);
+      inbound = [...(await receiver.getStats()).values()].find(s => s.type === 'inbound-rtp');
+      outbound = [...(await sender.getStats()).values()].find(s => s.type === 'outbound-rtp');
+    } while ((inbound?.framesDecoded || 0) < 20 && performance.now() < end);
+    const details = {decoded: inbound?.framesDecoded, decoder: inbound?.decoderImplementation,
+                     encoder: outbound?.encoderImplementation,
+                     size: `${outbound?.frameWidth}x${outbound?.frameHeight}`};
+    expect(inbound?.framesDecoded >= 20, JSON.stringify(details));
+    return details;
+  } finally {
+    clearInterval(paint);
+    canvas.remove();
+    sender.close();
+    receiver.close();
+  }
+}
+
+async function capabilities() {
+  const video = document.createElement('video');
+  const answers = {};
+  for (const type of ['video/mp4; codecs="avc1.42E01E, mp4a.40.2"', 'video/mp4; codecs="avc1.640028"',
+                      'audio/mp4; codecs="mp4a.40.2"', 'audio/mp4; codecs="mp4a.40.5"',
+                      'audio/mp4; codecs="mp4a.40.29"', 'audio/aac',
+                      'video/webm; codecs="vp9, opus"', 'video/mp4; codecs="av01.0.04M.08"',
+                      'audio/mpeg']) {
+    answers[type] = [video.canPlayType(type), MediaSource.isTypeSupported(type)];
+  }
+  for (const contentType of ['video/mp4; codecs="avc1.640028"', 'video/mp4; codecs="avc1.6E0028"']) {
+    const info = await navigator.mediaCapabilities.decodingInfo({type: 'file', video: {
+        contentType, width: 1920, height: 1080, bitrate: 4e6, framerate: 30}});
+    answers[`capabilities ${contentType}`] = [info.supported];
+  }
+  expect(Object.values(answers).flat().every(Boolean), JSON.stringify(answers));
+  return {answers};
+}
+
+async function run() {
+  const kinds = {source, sound, mse, crash, decode, webCodecsVideo, webCodecsAudio, capabilities,
+                 call: ({size, mimeType}) => call(size, mimeType)};
+  for (const {name, kind, ...options} of await (await fetch('/checks')).json()) {
+    await check(name, () => within(kinds[kind](options.size && kind === 'webCodecsVideo'
+        ? options.size : options), name, 40000));
+  }
+  await fetch('/result', {method: 'POST', body: JSON.stringify(results)});
+}
+run();
+</script>

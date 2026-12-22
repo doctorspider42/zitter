@@ -94,8 +94,10 @@ disabled. Read the actual GN arguments, not just the output directory's name.
 DCHECKs in every non-official build, and a failed one aborts the whole browser.
 Packaging requires `is_debug = false`, `is_component_build = false`,
 `dcheck_always_on = false`,
-`proprietary_codecs = true` and `ffmpeg_branding = "Chrome"`, so packaged builds
-support H.264 and AAC. `ZITTER_CONTENT_OUT` selects another output directory,
+`proprietary_codecs = true`, `ffmpeg_branding = "Chrome"` and
+`zitter_system_codecs = true`, so packaged builds play H.264 and AAC through the
+operating system and [ship no decoder for them](system-codecs.md).
+`ZITTER_CONTENT_OUT` selects another output directory,
 `ZITTER_BUILD_JOBS` sets Ninja concurrency (default 6), and `ZITTER_PYTHON`
 overrides the depot-tools Python runtime. The license collection is written to
 `build/license-audit/mac-content-local/THIRD_PARTY_LICENSES.txt`.

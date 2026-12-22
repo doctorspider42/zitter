@@ -95,6 +95,7 @@ ui.py scroll 600 400 --window main --dy 600       # positive dy: towards the end
 ui.py type "example.com"                          # into the focused field (views or page)
 ui.py key return
 ui.py key t --mod cmd                             # shortcuts; also escape, tab, up, f5, ...
+ui.py close --window 1234                         # as the window's close button
 ```
 
 - Every pointer command prints what it hit: the class, the view name, and
@@ -161,7 +162,7 @@ the user should see the difference.
 
 **Many steps from one script.** The socket takes one JSON object per line and
 answers each with one line. See `automation()` in `ui.py`. Commands: `ping`,
-`windows`, `tree`, `click`, `move`, `drag`, `scroll`, `key`, `type`, `shot`,
+`windows`, `tree`, `close`, `click`, `move`, `drag`, `scroll`, `key`, `type`, `shot`,
 `frames`. Their arguments match the `ui.py` flags (`window`, `name`, `index`, `x`,
 `y`, `button`, `count`, `modifiers`, `path`, `scale`, `crop`, `alone`, ...).
 

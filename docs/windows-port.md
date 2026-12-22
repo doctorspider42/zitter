@@ -497,7 +497,9 @@ ready. The registered `--single-argument %1` command preserves the whole URL.
 The Windows development, release, and official GN configurations enable
 `proprietary_codecs` with `ffmpeg_branding = "Chrome"`. These settings provide
 H.264/AAC playback for common MP4 and MOV recordings and enable Chromium's
-platform HEVC support where the device supports decoding it. Existing output
+platform HEVC support where the device supports decoding it. With
+`zitter_system_codecs = true` [Windows decodes H.264 and AAC](system-codecs.md),
+which is not yet built or tested. Existing output
 directories must receive the updated arguments and be rebuilt; installing the
 source overlay alone does not change the codecs in an existing executable.
 

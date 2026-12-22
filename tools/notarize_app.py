@@ -137,6 +137,11 @@ def configure_production_identity_trial(app, *, content_release=False):
                         "CFBundleTypeRole": "Viewer",
                         "LSHandlerRank": "Alternate",
                         "LSItemContentTypes": ["public.html", "public.xhtml"],
+                    }, {
+                        "CFBundleTypeName": "PDF document",
+                        "CFBundleTypeRole": "Viewer",
+                        "LSHandlerRank": "Alternate",
+                        "LSItemContentTypes": ["com.adobe.pdf"],
                     }]
                     info["CFBundleURLTypes"] = [{
                         "CFBundleTypeRole": "Viewer",

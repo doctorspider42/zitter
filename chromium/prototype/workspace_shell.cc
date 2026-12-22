@@ -521,6 +521,13 @@ Appearance ReadAppearance(const base::FilePath& path) {
   result.auto_update_download = dict->FindBool("auto_update_download").value_or(result.auto_update_download);
   return result;
 }
+// Every window reads and patches the same settings files, one task at a time.
+scoped_refptr<base::SequencedTaskRunner> SettingsRunner() {
+  static base::NoDestructor<scoped_refptr<base::SequencedTaskRunner>> runner(
+      base::ThreadPool::CreateSequencedTaskRunner(
+          {base::MayBlock(), base::TaskShutdownBehavior::BLOCK_SHUTDOWN}));
+  return *runner;
+}
 bool SavePatch(const base::FilePath& path, std::optional<std::string> id,
                SkColor color, std::optional<bool> pinned, std::optional<ThemeMode> theme,
                std::optional<SearchEngine> search, std::optional<bool> animations,
@@ -6031,8 +6038,7 @@ class SitePanelPresses final : public ui::EventObserver {
 };
 WorkspaceShell::WorkspaceShell(base::FilePath path, Callbacks callbacks)
     : settings_path_(std::move(path)), callbacks_(std::move(callbacks)),
-      io_runner_(base::ThreadPool::CreateSequencedTaskRunner(
-          {base::MayBlock(), base::TaskShutdownBehavior::BLOCK_SHUTDOWN})) {
+      io_runner_(SettingsRunner()) {
   workspace_swipe_ = std::make_unique<WorkspaceSwipeState>();
   state_.workspace_id = callbacks_.private_mode ? "private" : "work";
   if (callbacks_.private_mode) { theme_mode_ = ThemeMode::kDark; general_dirty_.insert("theme"); }
@@ -9095,6 +9101,7 @@ constexpr int kCopyImageAddress = 219;
 constexpr int kAllSiteSettings = 220;
 constexpr int kPinTab = 221;
 constexpr int kCopySelection = 222;
+constexpr int kMoveTabToWindow = 223;
 constexpr int kMoveTabBase = 2000;
 constexpr int kRouteBase = 1000;
 constexpr int kNewFolder = 36;
@@ -9187,6 +9194,12 @@ constexpr gfx::VectorIcon kMenuUnpinTabIcon(kMenuUnpinTabRep, 1, "zitter_menu_un
 constexpr gfx::PathElement kMenuNewTabPath[]={CANVAS_DIMENSIONS,16,STROKE,1.6f,MOVE_TO,8,3,V_LINE_TO,13,MOVE_TO,3,8,H_LINE_TO,13};
 constexpr gfx::PathElement kMenuSidebarPath[]={CANVAS_DIMENSIONS,16,STROKE,1.6f,ROUND_RECT,2.5f,3,11,10,2,MOVE_TO,6.5f,3,V_LINE_TO,13};
 constexpr gfx::VectorIconRep kMenuNewTabRep[]={{kMenuNewTabPath}};
+// Two overlapping windows, as on PageElsewhereView.
+constexpr gfx::PathElement kMenuNewWindowPath[] = {
+    CANVAS_DIMENSIONS, 16, STROKE, 1.6f, ROUND_RECT, 2, 3, 8.5f, 7, 1.5f,
+    MOVE_TO, 13, 6.5f, V_LINE_TO, 13, H_LINE_TO, 5.5f};
+constexpr gfx::VectorIconRep kMenuNewWindowRep[] = {{kMenuNewWindowPath}};
+constexpr gfx::VectorIcon kMenuNewWindowIcon(kMenuNewWindowRep, 1, "zitter_menu_new_window");
 constexpr gfx::VectorIconRep kMenuSidebarRep[]={{kMenuSidebarPath}};
 constexpr gfx::VectorIcon kMenuNewTabIcon(kMenuNewTabRep,1,"zitter_menu_new_tab");
 constexpr gfx::VectorIcon kMenuSidebarIcon(kMenuSidebarRep,1,"zitter_menu_sidebar");
@@ -10311,6 +10324,9 @@ void WorkspaceShell::BuildTabMenu(std::optional<size_t> target_tab,std::string t
       workspace_menu_->SetIcon(workspace_menu_->GetItemCount() - 1,
                                MenuIcon(zitter_icons::kFolderOpenIcon));
     }
+    if (target.valid && target.tab && callbacks_.move_tab_to_window)
+      workspace_menu_->AddItemWithIcon(kMoveTabToWindow, T(u"Przenieś do nowego okna"),
+                                       MenuIcon(kMenuNewWindowIcon));
     workspace_menu_->AddSeparator(ui::NORMAL_SEPARATOR);
     if(metal_sidebar_) {
       const auto plan=sidebar::tab_context_menu(RowMenuState(state_,target.tab,target.valid,url,context_pin_));
@@ -10464,6 +10480,7 @@ bool WorkspaceShell::IsCommandIdEnabled(int command_id) const {
            target.valid && target.tab && callbacks_.set_tab_muted;
   }
   if (command_id == kDuplicateTab || command_id == kPinProfileTab || command_id == kMoveTabSubmenu ||
+      command_id == kMoveTabToWindow ||
       (command_id >= kMoveTabBase && command_id < kMoveTabBase + static_cast<int>(move_tab_workspaces_.size()))) {
     const auto target = ResolveSidebarTarget(context_workspace_id_, context_tab_identity_, context_pin_);
     if (command_id == kPinProfileTab &&
@@ -11066,6 +11083,21 @@ void WorkspaceShell::HandleSidebarDrop(std::string workspace,std::array<uint64_t
   if (!content_host_ ||
       (sidebar_visible() && sidebar_widget_->GetWindowBoundsInScreen().Contains(point)))
     return;
+  // Outside this window a tab opens in another one.
+  if (widget_ && !widget_->GetWindowBoundsInScreen().Contains(point)) {
+    if (!callbacks_.move_tab_to_window) return;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE, base::BindOnce(
+        [](base::WeakPtr<WorkspaceShell> shell, std::string workspace,
+           std::array<uint64_t, 2> identity, std::string pin, gfx::Point point) {
+          if (!shell || shell->state_.workspace_id != workspace ||
+              !shell->state_.configuration_ready || shell->state_.profiles_busy)
+            return;
+          const auto target = shell->ResolveSidebarTarget(workspace, identity, pin);
+          if (target.valid && target.tab)
+            shell->callbacks_.move_tab_to_window.Run(*target.tab, point);
+        }, weak_factory_.GetWeakPtr(), std::move(workspace), identity, std::move(pin), point));
+    return;
+  }
   const auto bounds=content_host_->GetBoundsInScreen();
   const auto target=ResolveSidebarTarget(workspace,identity,pin);
   const bool allowed=target.valid&&state_.configuration_ready&&!state_.profiles_busy;
@@ -11268,6 +11300,7 @@ void WorkspaceShell::ExecuteCommand(int command_id, int) {
   }
   if (command_id == kDuplicateTab || command_id == kPinProfileTab ||
       command_id == kPinTab || command_id == kMuteTab || command_id == kUnmuteTab ||
+      command_id == kMoveTabToWindow ||
       (command_id >= kMoveTabBase && command_id < kMoveTabBase + static_cast<int>(move_tab_workspaces_.size()))) {
     if (!IsCommandIdEnabled(command_id)) return;
     const std::string destination = command_id >= kMoveTabBase ? move_tab_workspaces_[command_id - kMoveTabBase] : "";
@@ -11296,6 +11329,8 @@ void WorkspaceShell::ExecuteCommand(int command_id, int) {
           }
           else if (command == kMuteTab || command == kUnmuteTab)
             shell->callbacks_.set_tab_muted.Run(*target.tab, command == kMuteTab);
+          else if (command == kMoveTabToWindow)
+            shell->callbacks_.move_tab_to_window.Run(*target.tab, std::nullopt);
           else shell->callbacks_.move_tab_to_workspace.Run(*target.tab, destination);
         }, weak_factory_.GetWeakPtr(), command_id, context_workspace_id_, context_tab_identity_, context_pin_, destination));
     return;
@@ -14720,7 +14755,7 @@ bool WorkspaceShell::DismissPreferencesTab() {
 void WorkspaceShell::SyncPreferencesTab() {
   if (!callbacks_.open_preferences_tab)
     return;
-  if (!IsSettingsTabUrl(state_.url) || content_fullscreen_ || !widget_->IsVisible()) {
+  if (!IsSettingsTabUrl(state_.url) || state_.page_elsewhere || content_fullscreen_ || !widget_->IsVisible()) {
     if (general_widget_ && general_widget_->IsVisible())
       general_widget_->Hide();
     return;
@@ -14753,8 +14788,14 @@ void WorkspaceShell::PositionPreferencesTab() {
   preferences_navigation_->SetVisible(rail);
   preferences_category_picker_->SetVisible(!rail);
   const bool previews = area.width() >= 410;
-  if (theme_preview_row_)
+  if (theme_preview_row_) {
     theme_preview_row_->SetVisible(previews);
+    // The three tiles set the least width of the panel: 132 goes to insets and
+    // gaps, 220 to the category rail.
+    const int tile = std::clamp((area.width() - 132 - (rail ? 220 : 0)) / 3, 90, 176);
+    for (const auto& [preview, action] : theme_previews_)
+      preview->SetPreferredSize(gfx::Size(tile, 104));
+  }
   if (general_widget_->GetWindowBoundsInScreen() != area)
     general_widget_->SetBounds(area);
 }
@@ -14808,12 +14849,62 @@ void WorkspaceShell::ApplyPinnedFoldersCollapsed(bool collapsed) {
   for (auto& [id, cache] : tab_lists_) cache.pins.clear();
   if (tab_list_) { RebuildTabs("", false); ScheduleMetalSidebar(); }
 }
+void WorkspaceShell::AdoptSettings(const WorkspaceShell& source) {
+  if (source.appearance_ready_) {
+    // A space that is being created exists in its own window only.
+    const auto adopt = [](auto& target, const auto& values) {
+      auto draft = target.extract(std::string(kDraftWorkspace));
+      target = values;
+      target.erase(std::string(kDraftWorkspace));
+      if (draft) target.insert(std::move(draft));
+    };
+    adopt(colors_, source.colors_);
+    adopt(emoji_, source.emoji_);
+    color_dirty_ = source.color_dirty_;
+    emoji_dirty_ = source.emoji_dirty_;
+    general_dirty_.insert(source.general_dirty_.begin(), source.general_dirty_.end());
+    theme_mode_ = source.theme_mode_;
+    if (search_engine_ != source.search_engine_ ||
+        online_search_suggestions_ != source.online_search_suggestions_) {
+      search_engine_ = source.search_engine_;
+      online_search_suggestions_ = source.online_search_suggestions_;
+      ResetOnlineSuggestions();
+    }
+    workspace_animations_ = source.workspace_animations_;
+    if (!workspace_animations_) StopWorkspaceAnimation();
+    workspace_names_ = source.workspace_names_;
+    if (folders_collapsed_ != source.folders_collapsed_)
+      ApplyPinnedFoldersCollapsed(source.folders_collapsed_);
+    time_machine_enabled_ = source.time_machine_enabled_;
+    time_machine_days_ = source.time_machine_days_;
+    auto_update_check_ = source.auto_update_check_;
+    auto_update_download_ = source.auto_update_download_;
+    RebuildWorkspaceDots();
+    RefreshWorkspaceHeading();
+    ApplyAppearance();
+    ScheduleMetalSidebar();
+  }
+  if (source.tools_ready_) {
+    tools_ = source.tools_;
+    keys_dirty_ |= source.keys_dirty_;
+    gestures_dirty_ |= source.gestures_dirty_;
+    engines_dirty_ |= source.engines_dirty_;
+    developer_dirty_ |= source.developer_dirty_;
+    RefreshKeyRegistrations();
+    SetDeveloperPage(developer_url_, developer_allowed_, developer_compare_);
+    if (tools_widget_ && tools_widget_->IsVisible()) RefreshTools();
+  }
+  if (general_widget_) RefreshGeneralControls();
+  RefreshUpdateControls();
+}
+
 void WorkspaceShell::SaveGeneralPatch(std::optional<ThemeMode> theme, std::optional<SearchEngine> search,
     std::optional<bool> animations, std::optional<bool> workspace_names, std::optional<bool> folders_collapsed,
     std::optional<std::pair<bool, int>> time_machine,
     std::optional<std::pair<bool, bool>> updates,
                std::optional<bool> online_search_suggestions) {
   if (callbacks_.private_mode) return;
+  if (callbacks_.settings_changed) callbacks_.settings_changed.Run();
   ++pending_writes_;
   io_runner_->PostTaskAndReplyWithResult(FROM_HERE,
       base::BindOnce(SavePatch, settings_path_, std::nullopt, 0, std::nullopt, theme, search, animations, std::nullopt, std::nullopt, workspace_names, folders_collapsed, time_machine, updates, online_search_suggestions),
@@ -17075,7 +17166,7 @@ GURL WorkspaceShell::ResolveInput(std::string text, std::u16string* provider_nam
   if (IsSettingsTabUrl(internal))
     return GURL(kSettingsTabUrl);
   const GURL local = ExternalOpenArgument(base::FilePath::FromUTF8Unsafe(text));
-  if (IsLocalHtmlUrl(local))
+  if (IsLocalDocumentUrl(local))
     return local;
   // A site's handler for this scheme (mailto:, web+…) opens its page.
   if (callbacks_.protocol_handler_url && internal.is_valid() &&
@@ -17189,6 +17280,7 @@ void WorkspaceShell::SaveTools() {
   // One sequenced file contains both sections; startup dirty guards prevent a
   // delayed read from rolling back edits made immediately after launch.
   std::string json; if (!base::JSONWriter::Write(tools_.ToValue(), &json)) return;
+  if (callbacks_.settings_changed) callbacks_.settings_changed.Run();
   ++pending_writes_;
   io_runner_->PostTaskAndReplyWithResult(FROM_HERE, base::BindOnce([](base::FilePath path, std::string data, bool keys, bool gestures, bool engines, bool usage, bool developer) {
     std::string existing;
@@ -18492,7 +18584,24 @@ void WorkspaceShell::SetWindowFullscreen(bool fullscreen) {
   window_fullscreen_ = fullscreen;
   SetContentFullscreen(content_fullscreen_page_);
 }
+void WorkspaceShell::RestoreChildWindows() {
+#if BUILDFLAG(IS_MAC)
+  if (!restore_child_windows_ || content_fullscreen_ || !widget_->IsVisible() ||
+      !IsWorkspaceOnActiveSpace(widget_)) return;
+  restore_child_windows_ = false;
+  if (general_widget_ && general_widget_->IsVisible() &&
+      !IsWorkspaceChildAttached(widget_, general_widget_.get())) {
+    general_widget_->Hide();
+    SyncPreferencesTab();
+  }
+  if (pinned_ && !IsWorkspaceChildAttached(widget_, sidebar_widget_.get())) {
+    sidebar_widget_->Hide();
+    ShowSidebar();
+  }
+#endif
+}
 void WorkspaceShell::SetContentFullscreen(views::View* page) {
+  const bool was_fullscreen = content_fullscreen_;
   content_fullscreen_page_ = page;
   content_fullscreen_ = page != nullptr || window_fullscreen_;
   auto* root = static_cast<ShellRoot*>(root_.get());
@@ -18509,6 +18618,13 @@ void WorkspaceShell::SetContentFullscreen(views::View* page) {
   } else {
     content_host_->SetBackground(views::CreateRoundedRectBackground(kCard, 10));
     if (pinned_) ShowSidebar();
+    if (was_fullscreen) {
+      // macOS finishes moving the window to its desktop after the animation.
+      restore_child_windows_ = true;
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+          FROM_HERE, base::BindOnce(&WorkspaceShell::RestoreChildWindows,
+                                    weak_factory_.GetWeakPtr()), base::Milliseconds(250));
+    }
   }
   root_->InvalidateLayout();
   widget_->LayoutRootViewIfNecessary();
@@ -18585,6 +18701,7 @@ void WorkspaceShell::ShowAppMenu(views::View* anchor) {
     model->AddSeparator(ui::NORMAL_SEPARATOR);
   }
   add("new_tab", T(u"Command Center…"), kMenuNewTabIcon);
+  add("new_window", T(u"Nowe okno"), kMenuNewWindowIcon);
   add("private_window", T(u"Nowe okno prywatne"), kMenuNewTabIcon);
   add("address", T(u"Otwórz adres…"), kMenuAddressIcon);
   model->AddSeparator(ui::NORMAL_SEPARATOR);
@@ -18773,6 +18890,7 @@ void WorkspaceShell::SetWorkspaceColor(std::string_view id, SkColor color) {
   color_dirty_.insert(key);
   ApplyAppearance();
   if (callbacks_.private_mode) return;
+  if (callbacks_.settings_changed) callbacks_.settings_changed.Run();
   ++pending_writes_;
   io_runner_->PostTaskAndReplyWithResult(FROM_HERE,
       base::BindOnce(SavePatch, settings_path_, std::optional<std::string>(key), colors_[key], std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt),
@@ -18829,6 +18947,7 @@ void WorkspaceShell::SetWorkspaceEmoji(std::string_view id, std::u16string text)
   ApplyAppearance();
   if (key == state_.workspace_id && emoji_input_ && emoji_input_->GetText() != emoji) emoji_input_->SetText(emoji);
   if (callbacks_.private_mode) return;
+  if (callbacks_.settings_changed) callbacks_.settings_changed.Run();
   ++pending_writes_;
   io_runner_->PostTaskAndReplyWithResult(FROM_HERE,
       base::BindOnce(SavePatch, settings_path_, std::nullopt, 0, std::nullopt, std::nullopt, std::nullopt,
@@ -19695,22 +19814,24 @@ class WelcomeView final : public views::View, public views::WidgetObserver {
         break;
       }
       case 1: {
-        Headline(page_, T(u"Domyślna przeglądarka"), 48);
+        Headline(page_, T(u"Domyślna przeglądarka"), 42);
         Body(page_, T(u"Otwieraj linki w Zitter i wracaj do swojej ostatniej przestrzeni."), 15);
-#if BUILDFLAG(IS_MAC)
-        Body(page_, T(u"W Ustawieniach systemowych wybierz Biurko i Dock, a następnie ustaw Zitter jako domyślną przeglądarkę."), 13, true);
-#else
         if (IsZitterDefaultBrowser()) {
           auto* done = Body(page_, T(u"Zitter jest już domyślną przeglądarką."));
           std::erase(ink_labels_, done);
           ok_labels_.push_back(done);
         } else {
+#if BUILDFLAG(IS_MAC)
+          page_->AddChildView(std::make_unique<WelcomeButton>(
+              base::BindRepeating(&RequestDefaultBrowser), T(u"Ustaw Zitter jako domyślną"), WelcomeButton::Look::kPrimary));
+          Body(page_, T(u"macOS poprosi o potwierdzenie."), 12, true);
+#else
           Body(page_, T(u"1. Otwórz ustawienia Zitter przyciskiem poniżej.\n2. Kliknij „Ustaw domyślną”.\n3. Wróć tutaj — sprawdzimy, czy gotowe."));
           page_->AddChildView(std::make_unique<WelcomeButton>(
               base::BindRepeating(&OpenDefaultAppsSettings), T(u"Ustaw Zitter jako domyślną"), WelcomeButton::Look::kPrimary));
           Body(page_, T(u"Jeśli zobaczysz listę aplikacji, wybierz Zitter. W Windows 10 wybierz Zitter w sekcji „Przeglądarka sieci Web”."), 12, true);
-        }
 #endif
+        }
         break;
       }
       case 2: {
@@ -19842,11 +19963,7 @@ class WelcomeView final : public views::View, public views::WidgetObserver {
           base::BindRepeating(&WelcomeView::ShowStep, base::Unretained(this), step - 1),
           T(u"Wstecz"), WelcomeButton::Look::kQuiet));
     const bool defer_default_browser =
-#if BUILDFLAG(IS_WIN)
         step == 1 && !IsZitterDefaultBrowser();
-#else
-        false;
-#endif
     const std::u16string next = step == 0 ? T(u"Zaczynamy")
         : (step == 5 || (step == 4 && skip_space))
             ? (setup_.first_run ? T(u"Otwórz Zitter") : T(u"Gotowe"))
@@ -20243,7 +20360,45 @@ bool WorkspaceShell::UpdatePreferencesVisible() const {
          general_widget_ && general_widget_->IsVisible();
 }
 
+void WorkspaceShell::AddUpdateFollower(WorkspaceShell& follower) {
+  follower.update_leader_ = weak_factory_.GetWeakPtr();
+  update_followers_.push_back(follower.weak_factory_.GetWeakPtr());
+  follower.CopyUpdateState(*this);
+}
+
+void WorkspaceShell::CopyUpdateState(const WorkspaceShell& source) {
+  check_update_ = source.check_update_;
+  configure_updates_ = source.configure_updates_;
+  install_update_ = source.install_update_;
+  update_version_ = source.update_version_;
+  update_offer_message_ = source.update_offer_message_;
+  update_offer_label_ = source.update_offer_label_;
+  update_check_message_ = source.update_check_message_;
+  update_release_url_ = source.update_release_url_;
+  update_check_pending_ = source.update_check_pending_;
+  update_download_pending_ = source.update_download_pending_;
+  update_download_progress_ = source.update_download_progress_;
+#if !BUILDFLAG(IS_MAC)
+  if (root_) if (auto* button = views::AsViewClass<AppMenuButton>(static_cast<ShellRoot*>(root_.get())->app_menu))
+    button->SetUpdateAvailable(bool(install_update_));
+#endif
+  RefreshUpdateControls();
+}
+
+WorkspaceShell& WorkspaceShell::UpdateWindow() {
+  const auto visible = [](const WorkspaceShell& shell) {
+    return shell.widget_ && shell.widget_->IsVisible();
+  };
+  WorkspaceShell* found = visible(*this) ? this : nullptr;
+  for (const auto& follower : update_followers_) {
+    if (follower && visible(*follower) && (!found || follower->widget_->IsActive()))
+      found = follower.get();
+  }
+  return found ? *found : *this;
+}
+
 void WorkspaceShell::CheckForUpdates() {
+  if (update_leader_) { update_leader_->CheckForUpdates(); return; }
   if (!check_update_ || update_check_pending_ || update_download_pending_) return;
   DownloadUpdate(base::BindOnce(check_update_));
 }
@@ -20274,17 +20429,23 @@ void WorkspaceShell::FinishUpdateCheck(std::u16string message, GURL release_url)
 
 void WorkspaceShell::ShowUpdateToast(std::u16string message, base::OnceClosure action,
                                      std::u16string label, base::TimeDelta duration) {
+  if (auto& window = UpdateWindow(); &window != this) {
+    window.ShowUpdateToast(std::move(message), std::move(action), std::move(label), duration);
+    return;
+  }
   ShowToast(std::move(message), {}, std::move(action), std::move(label), duration);
   update_toast_ = true;
 }
 
 void WorkspaceShell::ShowUpdateCard() {
+  if (auto& window = UpdateWindow(); &window != this) { window.ShowUpdateCard(); return; }
   ShowSidebar();
   if (sidebar_update_)
     static_cast<SidebarUpdateCard*>(sidebar_update_.get())->Pulse();
 }
 
 void WorkspaceShell::PeekUpdate() {
+  if (auto& window = UpdateWindow(); &window != this) { window.PeekUpdate(); return; }
   if (update_toast_ && toast_widget_ && toast_widget_->IsVisible()) HideToast();
   if (!widget_ || !widget_->IsVisible() || content_fullscreen_) {
     ShowUpdateToast(T(u"Pobieranie aktualizacji…"));
@@ -20436,6 +20597,8 @@ void WorkspaceShell::RefreshSidebarUpdate() {
 }
 
 void WorkspaceShell::RefreshUpdateControls() {
+  std::erase_if(update_followers_, [](const auto& follower) { return !follower; });
+  for (const auto& follower : update_followers_) follower->CopyUpdateState(*this);
   RefreshSidebarUpdate();
   const auto download = update_download_pending_
                             ? std::optional<double>(update_download_progress_)

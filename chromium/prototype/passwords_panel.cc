@@ -290,6 +290,8 @@ void PasswordsPanel::Rebuild() {
         // Design: Kontrola haseł — the three counts, then the passwords to fix.
         auto* summary = body_->AddChildView(std::make_unique<views::View>());
         for (int kind = 0; kind < 3; ++kind) {
+          // Nothing looks for leaks yet; only a stored flag can report one.
+          if (kind == 0 && !issues_for_testing(kind)) continue;
           auto* card = summary->AddChildView(std::make_unique<views::View>());
           auto* number = MakeLine(card, 2, static_cast<int>(kind == 0 ? PanelScene::Tone::kDanger : PanelScene::Tone::kWarn));
           scene_->SetText(number, base::NumberToString16(issues_for_testing(kind)));
@@ -298,7 +300,7 @@ void PasswordsPanel::Rebuild() {
           SetSidebarPanelLayout(card, true, gfx::Insets::VH(8, 12), 2);
         }
         SetSidebarPanelLayout(summary, false, gfx::Insets(), 12);
-        body_->AddChildView(scene_->MakeText(T(u"Wyciekłe sprawdza Chromium przy logowaniu; Zitter nie wysyła haseł do sprawdzenia."), true, false, 0));
+        body_->AddChildView(scene_->MakeText(T(u"Zitter nie sprawdza jeszcze, czy hasła wyciekły."), true, false, 0));
       }
       if (listed.empty()) empty(page_ == Page::kCheckup ? T(u"Żadne hasło nie wymaga zmiany.") : query_.empty() ? T(u"Nie ma jeszcze zapisanych haseł w tym profilu.") : TF(u"Nic nie pasuje do „{}”.", {query_}));
       std::u16string letter;

@@ -62,6 +62,8 @@
 #include "content/public/utility/content_utility_client.h"
 #include "mojo/public/cpp/bindings/service_factory.h"
 #include "sandbox/win/src/sandbox_types.h"
+#include "services/device/public/cpp/geolocation/geolocation_system_permission_manager.h"
+#include "services/device/public/cpp/geolocation/system_geolocation_source_win.h"
 #include "services/network/public/mojom/cookie_manager.mojom.h"
 #include "services/network/public/mojom/network_context.mojom.h"
 #include "ui/base/resource/resource_bundle.h"
@@ -86,6 +88,7 @@
 #include "components/os_crypt/async/browser/os_crypt_async.h"
 #include "components/os_crypt/async/common/encryptor.h"
 #include "extensions/browser/extension_file_task_runner.h"
+#include "browsing_preferences.h"
 #include "lab_clients.h"
 #include "lab_web_view.h"
 #include "profile_context.h"
@@ -115,6 +118,14 @@ void LaunchExternalProtocol(const GURL& url) {
         ShellExecuteW(nullptr, L"open", quoted.c_str(), nullptr,
                       system_dir.value().c_str(), SW_SHOWNORMAL);
       }, url));
+}
+
+void CreateGeolocationSystemPermissionManager() {
+  if (device::GeolocationSystemPermissionManager::GetInstance())
+    return;
+  device::GeolocationSystemPermissionManager::SetInstance(
+      device::SystemGeolocationSourceWin::
+          CreateGeolocationSystemPermissionManager());
 }
 
 namespace {
@@ -186,6 +197,7 @@ class WindowsLabMainParts final : public content::BrowserMainParts,
         startup_(std::move(startup)), browser_(browser) {}
 
   int PreCreateThreads() override {
+    CreateGeolocationSystemPermissionManager();
     const auto& command_line = *base::CommandLine::ForCurrentProcess();
     const bool interactive = command_line.HasSwitch(kWorkspaceLab);
     workspace_smoke_ = command_line.HasSwitch(kWorkspaceSmokeTest);
@@ -764,6 +776,12 @@ class WindowsLabBrowserClient final : public LabBrowserClientBase {
     params->file_paths = network::mojom::NetworkContextFilePaths::New();
     params->file_paths->data_directory = path.AppendASCII(kNetworkData);
     params->file_paths->cookie_database_name = base::FilePath(L"Cookies");
+    params->file_paths->http_server_properties_file_name =
+        base::FilePath(L"Network Persistent State");
+    params->file_paths->transport_security_persister_file_name =
+        base::FilePath(L"TransportSecurity");
+    // Chromium grants the network sandbox access to this directory.
+    params->file_paths->http_cache_directory = path.AppendASCII("Cache");
     // Chromium uses this empty sibling to grant the network sandbox access
     // to Network without giving it access to the profile or Local State.
     params->file_paths->unsandboxed_data_path =
@@ -814,7 +832,7 @@ bool IsOrdinaryLaunch(const base::CommandLine& command) {
   return args.size() <= 32 && std::ranges::all_of(args, [](const auto& arg) {
     const auto value = base::WideToUTF8(arg);
     return value.starts_with("http://") || value.starts_with("https://") ||
-           prototype::IsLocalHtmlUrl(prototype::ExternalOpenArgument(base::FilePath(arg)));
+           prototype::IsLocalDocumentUrl(prototype::ExternalOpenArgument(base::FilePath(arg)));
   });
 }
 
@@ -976,6 +994,7 @@ class WindowsLabMainDelegate final : public content::ContentMainDelegate {
         for (auto path = fonts.Next(); !path.empty(); path = fonts.Next())
           gfx::win::SideLoadFontForTesting(path);
       }
+      EnableBrowsingFeatures();
     }
     // PreBrowserMain runs the import-only mode.
     if (command.HasSwitch(kImportLegacyWorkspace))

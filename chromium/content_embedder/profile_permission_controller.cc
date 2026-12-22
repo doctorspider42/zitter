@@ -949,7 +949,7 @@ constexpr BrowsingFlagSpec kBrowsingFlags[] = {
     {"images", true},           {"javascript", true},
     {"link_auditing", true},    {"caret_browsing", false},
     {"sound", true},            {"third_party_cookies", false},
-    {"https_only", false},      {"download_prompt", false},
+    {"https_only", true},      {"download_prompt", false},
     {"preconnect", true},
 };
 struct BrowsingNumberSpec {

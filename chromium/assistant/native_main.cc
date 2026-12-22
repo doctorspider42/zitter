@@ -7,6 +7,7 @@
 #include "base/at_exit.h"
 #include "base/base_paths.h"
 #include "base/command_line.h"
+#include "base/environment.h"
 #include "base/files/file.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
@@ -258,7 +259,10 @@ int main(int argc, const char** argv) {
     return ok?0:1;
   }
   int port = 0, pid = 0;
-  const auto token = command->GetSwitchValueASCII("token");
+  // The providers' command-line tools started later must not inherit it.
+  auto environment = base::Environment::Create();
+  const auto token = environment->GetVar("ZITTER_ASSISTANT_TOKEN").value_or("");
+  environment->UnSetVar("ZITTER_ASSISTANT_TOKEN");
   if (!base::StringToInt(command->GetSwitchValueASCII("port"), &port) ||
       port < 1024 || port > 65535 || token.size() != 48 ||
       !base::StringToInt(command->GetSwitchValueASCII("parent"), &pid) ||

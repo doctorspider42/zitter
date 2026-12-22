@@ -27,7 +27,10 @@
 #include "base/containers/span.h"
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
+#include "base/memory/memory_pressure_listener.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/raw_ptr_exclusion.h"
+#include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
 #include "base/process/process_handle.h"
 #include "base/scoped_observation.h"
@@ -211,7 +214,8 @@ class WorkspaceLab final : private WorkspaceRuntime,
                            private find_in_page::FindResultObserver,
                            private ui::AcceleratorTarget,
                            private ui::SelectFileDialog::Listener,
-                           private views::WidgetObserver {
+                           private views::WidgetObserver,
+                           private base::MemoryPressureListener {
  public:
   WorkspaceLab(const base::FilePath& settings_path,
                const base::FilePath& temporary_root,
@@ -231,7 +235,8 @@ class WorkspaceLab final : private WorkspaceRuntime,
                bool offer_startup_import = false,
                std::string startup_import_probe = {},
                bool allow_factory_reset = false,
-               bool defer_timeline = false);
+               bool defer_timeline = false,
+               WorkspaceLab* window_owner = nullptr);
   ~WorkspaceLab() override;
 
   void Start(base::OnceCallback<void(bool)> done,
@@ -300,6 +305,108 @@ class WorkspaceLab final : private WorkspaceRuntime,
                          int index);
 
  private:
+  struct Tab;
+  struct SharedState;
+  const std::unique_ptr<SharedState> owned_state_;
+  RAW_PTR_EXCLUSION SharedState& state_;
+
+  // Regular windows show the same spaces and tabs, but each page is on screen
+  // in one of them. The first window (`Root`) also runs what the browser has
+  // once: the session file, sync, filter lists, extensions and private windows.
+  WorkspaceLab& Root() const;
+  // Windows on screen, the most recently active first.
+  std::vector<WorkspaceLab*> Windows() const;
+  std::vector<WorkspaceLab*> Siblings() const;
+  // Where a command, link or prompt without a window of its own goes.
+  WorkspaceLab& FrontWindow() const;
+  bool IsFrontWindow() const { return &FrontWindow() == this; }
+  void BringToFront();
+  bool HostsView(const views::View* view) const;
+  // The window that shows a page or a tab, or the front one for hidden pages.
+  using HostWindow = base::RepeatingCallback<WorkspaceLab*()>;
+  WorkspaceLab* WindowForPage(content::WebContents* page) const;
+  WorkspaceLab* WindowForTab(uint64_t id) const;
+  HostWindow PageWindow(content::WebContents& page) const;
+  HostWindow TabWindow(uint64_t id) const;
+  WorkspaceLab& ExtensionTabWindow(const WorkspaceExtensionTab& tab) const;
+  // The window that shows the profile, for extension APIs that name none.
+  WorkspaceLab& ExtensionWindow(content::BrowserContext& context) const;
+  // Opens another window over the active space, showing `tab` when it is set.
+  // `at` is where the pointer let go of a dragged tab, in screen coordinates.
+  bool OpenWindow(std::optional<size_t> tab = std::nullopt,
+                  std::optional<gfx::Point> at = std::nullopt);
+  bool MoveTabToNewWindow(size_t index,
+                          std::optional<gfx::Point> at = std::nullopt);
+  WorkspaceLab* CreateSiblingWindow(base::DictValue placement);
+  void RestoreSiblingWindows();
+  base::ListValue CaptureSiblingWindows(const WorkspaceLab& main) const;
+  void CloseSiblingWindow(WorkspaceLab* window);
+  void ShowSpace(size_t workspace, bool take);
+  // Closes this window and leaves the others, with every tab still open.
+  void CloseThisWindow();
+  void ParkWindow();
+  // The assistant's panel is in one window at a time: panels share a file.
+  void DropAssistant();
+  void UnparkWindow(const gfx::Rect& bounds);
+  // Runs what windows put off until the session file was written.
+  void RunDeferredCloses();
+  void AskToCloseWindow();
+  // Keeps the other windows' selected tabs on the same tabs, or on a neighbour
+  // of a tab that is gone, while a space's tab list changes.
+  class TabListEdit {
+   public:
+    TabListEdit(WorkspaceLab& window, size_t workspace);
+    TabListEdit(const TabListEdit&) = delete;
+    TabListEdit& operator=(const TabListEdit&) = delete;
+    ~TabListEdit();
+    // Call once the list is complete and this window's own selection is right.
+    void Finish();
+
+   private:
+    const raw_ref<WorkspaceLab> window_;
+    const size_t workspace_;
+    std::vector<uint64_t> before_;
+    bool finished_ = false;
+  };
+  // Indices of the tabs the active space shows: one, or the panes of a split.
+  std::vector<size_t> VisibleTabs() const;
+  bool ShowsPage(const Tab& tab) const;
+  bool ShownInOtherWindow(base::span<const size_t> indices) const;
+  // Windows whose active space is `workspace`, this one first.
+  std::vector<WorkspaceLab*> WindowsShowing(size_t workspace);
+  // Empties the content area before the space's tabs are replaced.
+  void ClearPanes();
+  // Shows that the selected tab's page is on screen in another window.
+  void ShowElsewhereView(content::WebContents* page);
+  // Ends what this window does with the page it leaves for `page`.
+  void PrepareToObserve(content::WebContents* page);
+  void ForgetClosePlacements();
+  void ReleaseTabs(size_t workspace, base::span<const size_t> indices);
+  void ReleaseAllViews();
+  // Takes the tab's view out of the window that holds it.
+  void DetachTabView(Tab& tab);
+  void ShowTabHere();
+  void FocusSelectedTab();
+  // Redraws the other windows after a change made in this one.
+  void RefreshSiblings();
+  void SyncWithSiblings();
+  // Shows `fallback` when this window shows the space, which is going away.
+  void MoveOffWorkspace(size_t index, const std::string& fallback);
+  // Closes panels that belong to the space's profile.
+  void CloseWorkspacePanels();
+  void RestoreFullscreen();
+  const base::FilePath settings_path_;
+  const bool allow_factory_reset_;
+  bool close_window_after_save_ = false;
+  bool parked_ = false;
+  bool tab_elsewhere_ = false;
+  bool sibling_refresh_pending_ = false;
+  bool syncing_with_siblings_ = false;
+  std::vector<uint64_t> shown_tab_ids_;
+  raw_ptr<views::View> elsewhere_view_ = nullptr;
+  std::vector<std::unique_ptr<WorkspaceLab>> sibling_windows_;
+  base::ListValue restored_windows_;
+
   bool Activate(std::string_view workspace_id,
                 std::string_view profile_id) override;
   bool AcceleratorPressed(const ui::Accelerator& accelerator) override;
@@ -342,7 +449,6 @@ class WorkspaceLab final : private WorkspaceRuntime,
   bool SleepWorkspace(std::string_view id);
   bool CommitWorkspaceSleep(size_t workspace);
   bool WorkspaceHasCapture(size_t workspace) const;
-  struct Tab;
   void SelectTab(size_t index);
   // Ctrl+Tab: the switcher over the active workspace's tabs, most recently
   // used first (tab_switcher_view.h).
@@ -456,11 +562,14 @@ class WorkspaceLab final : private WorkspaceRuntime,
   bool AdoptPinnedTabNames();
   bool PlacePin(std::vector<prototype::PinnedItem>& pins, prototype::PinnedItem pin,
                 std::string parent, std::string before);
-  void ShowTab();
+  // Puts the active space's selected tab on screen. A page that another window
+  // shows stays there, and this one says so, unless `take` moves it here.
+  void ShowTab(bool take = false);
   bool CanFullscreenPage(content::WebContents* page) const;
   bool ExitPageFullscreen();
   void SetPageFullscreen(content::WebContents* page, bool enter);
   void OnWidgetClosing(views::Widget* widget) override;
+  void OnWidgetVisibilityOnScreenChanged(views::Widget* widget, bool visible) override;
   void OnWidgetShowStateChanged(views::Widget* widget) override;
   void OnWidgetThemeChanged(views::Widget* widget) override;
   void OnWidgetActivationChanged(views::Widget* widget, bool active) override;
@@ -614,13 +723,13 @@ class WorkspaceLab final : private WorkspaceRuntime,
   using DropboxReply = base::OnceCallback<void(int, std::string, std::string)>;
   void DropboxRequest(std::string endpoint, std::string argument, std::string body,
                       std::string mime, DropboxReply reply);
-  std::unique_ptr<PrefService> sync_prefs_;
+  RAW_PTR_EXCLUSION std::unique_ptr<PrefService>& sync_prefs_ = state_.sync_prefs;
   base::RepeatingTimer sync_timer_;
   base::OneShotTimer sync_batch_timer_;
   base::TimeTicks sync_last_success_;
   bool sync_followup_pending_ = false;
-  std::u16string sync_status_;
-  bool sync_busy_ = false;
+  RAW_PTR_EXCLUSION std::u16string& sync_status_ = state_.sync_status;
+  RAW_PTR_EXCLUSION bool& sync_busy_ = state_.sync_busy;
   base::DictValue sync_sent_scopes_;
   base::DictValue folder_shard_cache_;
   std::vector<std::pair<std::string, std::string>> bookmark_extension_import_;
@@ -895,6 +1004,8 @@ class WorkspaceLab final : private WorkspaceRuntime,
   void OnFindResultAvailable(content::WebContents* contents) override;
   void OnFindTabHelperDestroyed(find_in_page::FindTabHelper* helper) override;
   void RefreshShell();
+  // For page events that can arrive in bursts.
+  void ScheduleShellRefresh();
   void PopulateSidebarState(size_t workspace, prototype::ShellState& state,
                             bool refresh_icons);
   void ReadCachedFavicons(prototype::ShellState& state, const std::set<GURL>& urls);
@@ -1138,19 +1249,19 @@ class WorkspaceLab final : private WorkspaceRuntime,
   const base::FilePath user_download_directory_;
   const std::string download_safe_browsing_key_;
   const scoped_refptr<base::SequencedTaskRunner> session_writer_;
-  std::unique_ptr<prototype::TimelineStore> timeline_;
+  RAW_PTR_EXCLUSION std::unique_ptr<prototype::TimelineStore>& timeline_ = state_.timeline;
   std::optional<base::DictValue> deferred_timeline_session_;
-  bool timeline_loading_ = false;
-  bool timeline_read_failed_ = false;
-  bool timeline_preferences_received_ = false;
-  std::set<std::string> timeline_invalidated_workspaces_;
-  bool timeline_enabled_ = false;
-  bool timeline_settings_ready_ = false;
-  int timeline_days_ = 90;
-  bool timeline_dirty_ = false;
+  RAW_PTR_EXCLUSION bool& timeline_loading_ = state_.timeline_loading;
+  RAW_PTR_EXCLUSION bool& timeline_read_failed_ = state_.timeline_read_failed;
+  RAW_PTR_EXCLUSION bool& timeline_preferences_received_ = state_.timeline_preferences_received;
+  RAW_PTR_EXCLUSION std::set<std::string>& timeline_invalidated_workspaces_ = state_.timeline_invalidated_workspaces;
+  RAW_PTR_EXCLUSION bool& timeline_enabled_ = state_.timeline_enabled;
+  RAW_PTR_EXCLUSION bool& timeline_settings_ready_ = state_.timeline_settings_ready;
+  RAW_PTR_EXCLUSION int& timeline_days_ = state_.timeline_days;
+  RAW_PTR_EXCLUSION bool& timeline_dirty_ = state_.timeline_dirty;
   // Accessed only by the sequenced writer, including queued saves on close.
-  std::shared_ptr<bool> timeline_write_failed_ = std::make_shared<bool>(false);
-  bool replacing_timeline_ = false;
+  RAW_PTR_EXCLUSION std::shared_ptr<bool>& timeline_write_failed_ = state_.timeline_write_failed;
+  RAW_PTR_EXCLUSION bool& replacing_timeline_ = state_.replacing_timeline;
   bool clear_data_failed_ = false;
   std::unique_ptr<WorkspacePasswordClear> password_clear_;
   std::unique_ptr<WorkspacePasswordCsvImport> password_csv_import_;
@@ -1173,19 +1284,21 @@ class WorkspaceLab final : private WorkspaceRuntime,
   bool password_probe_submitted_ = false;
   bool password_probe_waiting_ = false;
   const raw_ptr<WorkspaceLab> private_owner_;
-  std::string application_version_;
+  // The first window, for the other regular windows.
+  const raw_ptr<WorkspaceLab> window_owner_;
+  RAW_PTR_EXCLUSION std::string& application_version_ = state_.application_version;
   const raw_ptr<os_crypt_async::OSCryptAsync> os_crypt_;
-  std::vector<std::unique_ptr<ProfileContext>> runtime_profiles_;
-  std::vector<raw_ptr<ProfileContext>> contexts_;
-  std::vector<ContentProfileInfo> profiles_;
-  std::map<std::string, std::string> imported_workspace_sources_;
-  base::DictValue removed_workspaces_;
-  base::DictValue removed_profiles_;
+  RAW_PTR_EXCLUSION std::vector<std::unique_ptr<ProfileContext>>& runtime_profiles_ = state_.runtime_profiles;
+  RAW_PTR_EXCLUSION std::vector<raw_ptr<ProfileContext>>& contexts_ = state_.contexts;
+  RAW_PTR_EXCLUSION std::vector<ContentProfileInfo>& profiles_ = state_.profiles;
+  RAW_PTR_EXCLUSION std::map<std::string, std::string>& imported_workspace_sources_ = state_.imported_workspace_sources;
+  RAW_PTR_EXCLUSION base::DictValue& removed_workspaces_ = state_.removed_workspaces;
+  RAW_PTR_EXCLUSION base::DictValue& removed_profiles_ = state_.removed_profiles;
   // New profile id -> source profile id, copied at the next start.
-  base::DictValue pending_profile_copies_;
-  base::DictValue sync_deletions_;
-  base::DictValue timeline_epochs_;
-  base::DictValue link_rules_;
+  RAW_PTR_EXCLUSION base::DictValue& pending_profile_copies_ = state_.pending_profile_copies;
+  RAW_PTR_EXCLUSION base::DictValue& sync_deletions_ = state_.sync_deletions;
+  RAW_PTR_EXCLUSION base::DictValue& timeline_epochs_ = state_.timeline_epochs;
+  RAW_PTR_EXCLUSION base::DictValue& link_rules_ = state_.link_rules;
   struct RemovedWorkspace {
     Workspace workspace;
     base::DictValue session;
@@ -1193,12 +1306,12 @@ class WorkspaceLab final : private WorkspaceRuntime,
     bool was_active;
     base::DictValue link_rules;
   };
-  std::optional<RemovedWorkspace> removed_workspace_;
+  RAW_PTR_EXCLUSION std::optional<RemovedWorkspace>& removed_workspace_ = state_.removed_workspace;
   struct PendingBrowserImport;
   std::unique_ptr<PendingBrowserImport> browser_import_;
   std::optional<prototype::ArcImport> browser_import_preview_;
   size_t browser_import_generation_ = 0;
-  bool startup_import_pending_ = false;
+  RAW_PTR_EXCLUSION bool& startup_import_pending_ = state_.startup_import_pending;
   const std::string startup_import_probe_;
   base::OnceCallback<void(bool, std::u16string)> welcome_import_done_;
   std::map<size_t, std::unique_ptr<PrivateSession>> private_sessions_;
@@ -1206,7 +1319,7 @@ class WorkspaceLab final : private WorkspaceRuntime,
   size_t private_source_index_ = 0;
   base::RepeatingCallback<bool(std::string)> native_menu_probe_;
   base::RepeatingCallback<bool(gfx::NativeWindow)> native_menu_target_;
-  WorkspaceModel model_;
+  WorkspaceModel model_{state_.spaces};
   WorkspaceController controller_{model_, *this};
   std::unique_ptr<views::LayoutProvider> layout_provider_;
   std::unique_ptr<views::ViewsDelegate> views_delegate_;
@@ -1226,7 +1339,7 @@ class WorkspaceLab final : private WorkspaceRuntime,
   raw_ptr<views::View> extensions_toolbar_button_ = nullptr;
   raw_ptr<views::View> web_store_install_button_ = nullptr;
   // Installed web apps and their windows; the toolbar's install button.
-  std::unique_ptr<WorkspaceWebApps> web_apps_;
+  RAW_PTR_EXCLUSION std::unique_ptr<WorkspaceWebApps>& web_apps_ = state_.web_apps;
   raw_ptr<views::View> web_app_install_button_ = nullptr;
   std::unique_ptr<views::BubbleDialogDelegate> extensions_toolbar_menu_;
   std::unique_ptr<views::Widget> extensions_toolbar_menu_widget_;
@@ -1274,7 +1387,7 @@ class WorkspaceLab final : private WorkspaceRuntime,
                           find_in_page::FindResultObserver>
       find_observation_{this};
   std::array<std::unique_ptr<ExtensionNavigationProbe>, 2> extension_probes_;
-  std::vector<std::unique_ptr<ManagedExtension>> managed_extensions_;
+  RAW_PTR_EXCLUSION std::vector<std::unique_ptr<ManagedExtension>>& managed_extensions_ = state_.managed_extensions;
   scoped_refptr<ui::SelectFileDialog> extension_picker_;
   base::RepeatingTimer web_store_update_timer_;
   std::vector<std::pair<std::string, std::string>> web_store_updates_;
@@ -1307,7 +1420,7 @@ class WorkspaceLab final : private WorkspaceRuntime,
   std::array<content::WeakDocumentPtr, 2> managed_cache_documents_;
   bool managed_cache_eviction_pending_ = false;
   size_t extension_probes_pending_ = 0;
-  std::unique_ptr<prototype::AdblockFilterLists> adblock_filter_lists_;
+  RAW_PTR_EXCLUSION std::unique_ptr<prototype::AdblockFilterLists>& adblock_filter_lists_ = state_.adblock_filter_lists;
   bool waiting_for_adblock_cache_ = false;
   bool ready_for_external_urls_ = false;
   std::vector<GURL> startup_external_urls_;
@@ -1315,7 +1428,7 @@ class WorkspaceLab final : private WorkspaceRuntime,
   std::unique_ptr<prototype::HistoryPanel> history_panel_;
   std::unique_ptr<prototype::DownloadPanel> downloads_;
   std::unique_ptr<prototype::PasswordsPanel> passwords_panel_;
-  std::unique_ptr<WorkspaceMediaAccess> media_access_;
+  RAW_PTR_EXCLUSION std::unique_ptr<WorkspaceMediaAccess>& media_access_ = state_.media_access;
   struct ExtensionDialog {
     raw_ptr<content::BrowserContext> profile;
     std::string owner;
@@ -1375,7 +1488,7 @@ class WorkspaceLab final : private WorkspaceRuntime,
   std::vector<PinSearchText> pin_search_text_;
   base::CancelableTaskTracker assistant_history_tasks_;
   base::CancelableTaskTracker history_removal_tasks_;
-  std::optional<size_t> clearing_profile_;
+  RAW_PTR_EXCLUSION std::optional<size_t>& clearing_profile_ = state_.clearing_profile;
   base::ScopedObservation<content::BrowsingDataRemover,
                           content::BrowsingDataRemover::Observer>
       data_remover_{this};
@@ -1421,28 +1534,43 @@ class WorkspaceLab final : private WorkspaceRuntime,
     uint64_t last_selection_order = 0;
 #endif
   };
-  bool shift_click_peek_ = true;
-  bool clean_address_copies_ = true;
+  bool CanDiscardTab(size_t workspace, size_t index) const;
+  void DiscardTab(Tab& tab);
+  void DiscardIdleTabs(base::TimeDelta idle);
+  void OnMemoryPressure(base::MemoryPressureLevel level) override;
+  void OnPageUnresponsive(content::WebContents* page, content::RenderWidgetHost* widget,
+                          base::RepeatingClosure keep_waiting);
+  void OnPageResponsive(content::WebContents* page);
+  RAW_PTR_EXCLUSION bool& tab_sleep_ = state_.tab_sleep;
+  // Only the first window runs these two, for the tabs of all windows.
+  base::RepeatingTimer tab_sleep_timer_;
+  std::optional<base::MemoryPressureListenerRegistration> memory_pressure_;
+  base::OneShotTimer shell_refresh_timer_;
+  base::WeakPtr<content::WebContents> unresponsive_page_;
+  RAW_PTR_EXCLUSION bool& shift_click_peek_ = state_.shift_click_peek;
+  RAW_PTR_EXCLUSION bool& clean_address_copies_ = state_.clean_address_copies;
 #if BUILDFLAG(IS_WIN)
-  std::vector<std::pair<std::string, std::string>> jump_list_spaces_;
-  std::unique_ptr<PrefService> ui_preferences_;
+  RAW_PTR_EXCLUSION std::vector<std::pair<std::string, std::string>>& jump_list_spaces_ = state_.jump_list_spaces;
+  RAW_PTR_EXCLUSION std::unique_ptr<PrefService>& ui_preferences_ = state_.ui_preferences;
 #endif
   // App-wide: GPU use (applied at the next start) and secure DNS.
-  bool hardware_acceleration_ = true;
-  bool notifications_menu_visible_ = true;
+  RAW_PTR_EXCLUSION bool& hardware_acceleration_ = state_.hardware_acceleration;
+  RAW_PTR_EXCLUSION bool& notifications_menu_visible_ = state_.notifications_menu_visible;
 #if BUILDFLAG(IS_WIN)
   // SystemNotificationMode: when a notification also becomes a Windows toast.
-  int system_notifications_ = kDefaultSystemNotificationMode;
-  bool system_toast_warning_shown_ = false;
+  RAW_PTR_EXCLUSION int& system_notifications_ = state_.system_notifications;
+  RAW_PTR_EXCLUSION bool& system_toast_warning_shown_ = state_.system_toast_warning_shown;
 #endif
-  bool middle_click_closes_tabs_ = true;
-  bool image_link_previews_ = false;
+  RAW_PTR_EXCLUSION bool& middle_click_closes_tabs_ = state_.middle_click_closes_tabs;
+  RAW_PTR_EXCLUSION bool& image_link_previews_ = state_.image_link_previews;
   base::OneShotTimer preconnect_timer_;
   void SchedulePreconnect(const std::u16string& query);
-  int dns_mode_ = 0;
-  std::string dns_templates_;
+  // Off, automatic (encrypted when the system's resolver supports it), strict.
+  static constexpr int kDefaultDnsMode = 1;
+  RAW_PTR_EXCLUSION int& dns_mode_ = state_.dns_mode;
+  RAW_PTR_EXCLUSION std::string& dns_templates_ = state_.dns_templates;
   void ApplySecureDns();
-  std::optional<prototype::AssistantSettings> assistant_settings_;
+  RAW_PTR_EXCLUSION std::optional<prototype::AssistantSettings>& assistant_settings_ = state_.assistant_settings;
   std::array<std::string, 2> bridge_registration_;
   bool bridge_install_pending_ = false;
   std::u16string bridge_install_message_;
@@ -1455,11 +1583,11 @@ class WorkspaceLab final : private WorkspaceRuntime,
   // Cancels a running sign-in when it times out or the lab goes away.
   base::OneShotTimer codex_sign_in_timeout_;
   base::ScopedClosureRunner codex_sign_in_cancel_;
-  prototype::NightShiftConfig night_shift_config_;
-  prototype::AssistantSettings assistant_host_settings_;
-  std::array<base::DictValue, 4> assistant_provider_status_;
-  std::array<bool, 4> assistant_provider_checking_{};
-  std::array<bool, 4> assistant_provider_available_{};
+  RAW_PTR_EXCLUSION prototype::NightShiftConfig& night_shift_config_ = state_.night_shift_config;
+  RAW_PTR_EXCLUSION prototype::AssistantSettings& assistant_host_settings_ = state_.assistant_host_settings;
+  RAW_PTR_EXCLUSION std::array<base::DictValue, 4>& assistant_provider_status_ = state_.assistant_provider_status;
+  RAW_PTR_EXCLUSION std::array<bool, 4>& assistant_provider_checking_ = state_.assistant_provider_checking;
+  RAW_PTR_EXCLUSION std::array<bool, 4>& assistant_provider_available_ = state_.assistant_provider_available;
   struct AssistantPageApproval {
     content::WeakDocumentPtr document;
     GURL url;
@@ -1479,44 +1607,131 @@ class WorkspaceLab final : private WorkspaceRuntime,
     base::ListValue candidates;
   };
   std::optional<NightShiftRequest> night_shift_request_;
-  uint64_t assistant_provider_generation_ = 0;
-  uint64_t assistant_key_write_generation_ = 0;
+  RAW_PTR_EXCLUSION uint64_t& assistant_provider_generation_ = state_.assistant_provider_generation;
+  RAW_PTR_EXCLUSION uint64_t& assistant_key_write_generation_ = state_.assistant_key_write_generation;
   raw_ptr<prototype::AssistantPanel> assistant_ = nullptr;
   std::string assistant_profile_;
   bool assistant_probe_saw_live_answer_ = false;
+  using GitHubFolderKey = std::pair<std::string, std::string>;
+  // What all windows of one browser show and save. The first window owns it;
+  // the others refer to it, so an edit in any window is an edit in all of them.
+  // A window's own state (its panels, active space and selected tabs) stays in
+  // its WorkspaceLab. A private window has a state of its own.
+  struct SharedState {
+    SharedState();
+    ~SharedState();
+    std::vector<Workspace> spaces;
+    // Most recently active first. A closed first window stays in the list
+    // while it is `parked_`.
+    std::vector<raw_ptr<WorkspaceLab>> windows;
+    std::unique_ptr<PrefService> sync_prefs;
+    std::u16string sync_status;
+    bool sync_busy = false;
+    std::unique_ptr<prototype::TimelineStore> timeline;
+    bool timeline_loading = false;
+    bool timeline_read_failed = false;
+    bool timeline_preferences_received = false;
+    std::set<std::string> timeline_invalidated_workspaces;
+    bool timeline_enabled = false;
+    bool timeline_settings_ready = false;
+    int timeline_days = 90;
+    bool timeline_dirty = false;
+    std::shared_ptr<bool> timeline_write_failed = std::make_shared<bool>(false);
+    bool replacing_timeline = false;
+    std::string application_version;
+    std::vector<std::unique_ptr<ProfileContext>> runtime_profiles;
+    std::vector<raw_ptr<ProfileContext>> contexts;
+    std::vector<ContentProfileInfo> profiles;
+    std::map<std::string, std::string> imported_workspace_sources;
+    base::DictValue removed_workspaces;
+    base::DictValue removed_profiles;
+    base::DictValue pending_profile_copies;
+    base::DictValue sync_deletions;
+    base::DictValue timeline_epochs;
+    base::DictValue link_rules;
+    std::optional<RemovedWorkspace> removed_workspace;
+    bool startup_import_pending = false;
+    std::unique_ptr<WorkspaceWebApps> web_apps;
+    std::vector<std::unique_ptr<ManagedExtension>> managed_extensions;
+    std::unique_ptr<prototype::AdblockFilterLists> adblock_filter_lists;
+    std::unique_ptr<WorkspaceMediaAccess> media_access;
+    std::optional<size_t> clearing_profile;
+    bool tab_sleep = true;
+    bool shift_click_peek = true;
+    bool clean_address_copies = true;
+#if BUILDFLAG(IS_WIN)
+    std::vector<std::pair<std::string, std::string>> jump_list_spaces;
+    std::unique_ptr<PrefService> ui_preferences;
+#endif
+    bool hardware_acceleration = true;
+    bool notifications_menu_visible = true;
+#if BUILDFLAG(IS_WIN)
+    int system_notifications = kDefaultSystemNotificationMode;
+    bool system_toast_warning_shown = false;
+#endif
+    bool middle_click_closes_tabs = true;
+    bool image_link_previews = false;
+    int dns_mode = kDefaultDnsMode;
+    std::string dns_templates;
+    std::optional<prototype::AssistantSettings> assistant_settings;
+    prototype::NightShiftConfig night_shift_config;
+    prototype::AssistantSettings assistant_host_settings;
+    std::array<base::DictValue, 4> assistant_provider_status;
+    std::array<bool, 4> assistant_provider_checking{};
+    std::array<bool, 4> assistant_provider_available{};
+    uint64_t assistant_provider_generation = 0;
+    uint64_t assistant_key_write_generation = 0;
+    std::vector<std::vector<Tab>> tabs;
+    std::vector<std::vector<ClosedTab>> closed_tabs;
+    std::vector<std::vector<prototype::PinnedItem>> pins;
+    std::map<GitHubFolderKey, base::TimeTicks> github_next_refresh;
+    ProfileFavorites profile_favorites;
+    std::vector<WorkspaceSplit> splits;
+    std::vector<bool> sleeping;
+    uint64_t next_tab_id = 1;
+#if BUILDFLAG(IS_WIN)
+    uint64_t tab_selection_order = 0;
+#endif
+    bool download_close_prompt_pending = false;
+    bool saving_session = false;
+    bool workspace_save_pending = false;
+    size_t workspace_writes_in_flight = 0;
+    bool saving_catalogue = false;
+    bool pin_crash_save_pending = false;
+    prototype::BeforeUnloadBatch before_unload_batch;
+  };
   std::optional<Tab> peek_tab_;
   std::string peek_workspace_id_;
-  std::vector<std::vector<Tab>> tabs_;
-  std::vector<std::vector<ClosedTab>> closed_tabs_;
-  std::vector<std::vector<prototype::PinnedItem>> pins_;
+  RAW_PTR_EXCLUSION std::vector<std::vector<Tab>>& tabs_ = state_.tabs;
+  RAW_PTR_EXCLUSION std::vector<std::vector<ClosedTab>>& closed_tabs_ = state_.closed_tabs;
+  RAW_PTR_EXCLUSION std::vector<std::vector<prototype::PinnedItem>>& pins_ = state_.pins;
   struct GitHubRefresh;
   std::unique_ptr<GitHubRefresh> github_refresh_;
   base::OneShotTimer github_timer_;
-  using GitHubFolderKey = std::pair<std::string, std::string>;
   GitHubFolderKey github_scheduled_folder_;
-  std::map<GitHubFolderKey, base::TimeTicks> github_next_refresh_;
-  ProfileFavorites profile_favorites_;
-  std::vector<WorkspaceSplit> splits_;
+  RAW_PTR_EXCLUSION std::map<GitHubFolderKey, base::TimeTicks>& github_next_refresh_ = state_.github_next_refresh;
+  RAW_PTR_EXCLUSION ProfileFavorites& profile_favorites_ = state_.profile_favorites;
+  RAW_PTR_EXCLUSION std::vector<WorkspaceSplit>& splits_ = state_.splits;
   std::vector<size_t> selected_;
-  std::vector<bool> sleeping_;
-  uint64_t next_tab_id_ = 1;
+  RAW_PTR_EXCLUSION std::vector<bool>& sleeping_ = state_.sleeping;
+  RAW_PTR_EXCLUSION uint64_t& next_tab_id_ = state_.next_tab_id;
 #if BUILDFLAG(IS_WIN)
-  uint64_t tab_selection_order_ = 0;
+  RAW_PTR_EXCLUSION uint64_t& tab_selection_order_ = state_.tab_selection_order;
 #endif
   size_t restored_workspace_ = 0;
-  bool download_close_prompt_pending_ = false;
-  bool saving_session_ = false;
-  bool workspace_save_pending_ = false;
-  size_t workspace_writes_in_flight_ = 0;
-  bool saving_catalogue_ = false;
+  RAW_PTR_EXCLUSION bool& download_close_prompt_pending_ = state_.download_close_prompt_pending;
+  RAW_PTR_EXCLUSION bool& saving_session_ = state_.saving_session;
+  RAW_PTR_EXCLUSION bool& workspace_save_pending_ = state_.workspace_save_pending;
+  RAW_PTR_EXCLUSION size_t& workspace_writes_in_flight_ = state_.workspace_writes_in_flight;
+  RAW_PTR_EXCLUSION bool& saving_catalogue_ = state_.saving_catalogue;
   bool close_after_catalogue_save_ = false;
   bool session_probe_advancing_ = false;
   bool pin_probe_opening_ = false;
-  bool pin_crash_save_pending_ = false;
+  RAW_PTR_EXCLUSION bool& pin_crash_save_pending_ = state_.pin_crash_save_pending;
   size_t active_index_ = 0;
   bool updating_panes_ = false;
   bool tab_audio_refresh_pending_ = false;
-  prototype::BeforeUnloadBatch before_unload_batch_;
+  RAW_PTR_EXCLUSION prototype::BeforeUnloadBatch& before_unload_batch_ = state_.before_unload_batch;
   base::OnceCallback<void(bool)> pending_extension_tab_removal_;
   base::ProcessId work_renderer_ = base::kNullProcessId;
   base::OnceCallback<void(bool)> done_;

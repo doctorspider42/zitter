@@ -99,6 +99,8 @@
 #include "mojo/public/cpp/bindings/remote.h"
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
 #include "services/cert_verifier/public/mojom/cert_verifier_service_factory.mojom.h"
+#include "services/device/public/cpp/geolocation/geolocation_system_permission_manager.h"
+#include "services/device/public/cpp/geolocation/system_geolocation_source_apple.h"
 #include "services/network/public/cpp/originating_process_id.h"
 #include "services/network/public/cpp/wrapper_shared_url_loader_factory.h"
 #include "services/network/public/mojom/cookie_manager.mojom.h"
@@ -110,6 +112,7 @@
 #include "ui/gfx/native_ui_types.h"
 #include "url/gurl.h"
 #include "url/origin.h"
+#include "browsing_preferences.h"
 #include "lab_clients.h"
 #include "pdf/buildflags.h"
 #include "printing/buildflags/buildflags.h"
@@ -266,6 +269,7 @@ using WorkspaceMenuAction = base::RepeatingCallback<bool(
   NSMenu* file = submenu(u"Plik");
   command(file, u"Nowa karta", @"new_tab");
   command(file, u"Duplikuj kartę", @"duplicate_tab");
+  command(file, u"Nowe okno", @"new_window");
   command(file, u"Nowe okno prywatne", @"private_window");
   command(file, u"Otwórz adres…", @"address");
   command(file, u"Command Center…", @"palette");
@@ -335,6 +339,7 @@ using WorkspaceMenuAction = base::RepeatingCallback<bool(
 
   _workspaceDockMenu = [[NSMenu alloc] initWithTitle:@""];
   command(_workspaceDockMenu, u"Nowa karta", @"new_tab");
+  command(_workspaceDockMenu, u"Nowe okno", @"new_window");
   CHECK(!self.delegate || self.delegate == self);
   self.delegate = self;
 }
@@ -562,6 +567,14 @@ void LaunchExternalProtocol(const GURL& url) {
   }
 }
 
+void CreateGeolocationSystemPermissionManager() {
+  if (device::GeolocationSystemPermissionManager::GetInstance())
+    return;
+  device::GeolocationSystemPermissionManager::SetInstance(
+      device::SystemGeolocationSourceApple::
+          CreateGeolocationSystemPermissionManager());
+}
+
 namespace {
 
 constexpr char kProduct[] = "Zitter Content Lab";
@@ -659,7 +672,7 @@ bool UsesPreparedWorkspaceOnLaunch(const base::CommandLine& command) {
       !std::ranges::all_of(args, [](const auto& value) {
         // Content registers URL schemes after BasicStartupComplete.
         return value.starts_with("http://") || value.starts_with("https://") ||
-               prototype::IsLocalHtmlUrl(
+               prototype::IsLocalDocumentUrl(
                    prototype::ExternalOpenArgument(base::FilePath(value)));
       })) {
     return false;
@@ -815,6 +828,9 @@ class LabMainParts final : public content::BrowserMainParts,
         ordinary_prepared_startup_(ordinary_prepared_startup) {}
 
   int PreCreateThreads() override {
+    // CoreLocation must be set up on the main thread before the device
+    // service starts; without it the geolocation service CHECK-fails.
+    CreateGeolocationSystemPermissionManager();
     const auto& command_line = *base::CommandLine::ForCurrentProcess();
     navigation_reputation_probe_ = command_line.HasSwitch(kNavigationReputationProbe);
     reputation_provider_probe_ = command_line.HasSwitch(kNavigationReputationProviderProbe);
@@ -1384,6 +1400,10 @@ class LabMainParts final : public content::BrowserMainParts,
     if (ordinary_prepared_startup_ && durable) {
       user_download_directory = install_file_keychain_fixture_
           ? root : base::GetHomeDir().AppendASCII("Downloads");
+    } else if (durable && command_line.HasSwitch(kUiAutomation)) {
+      // A driven test workspace saves files next to its own data.
+      user_download_directory = root.AppendASCII("Downloads");
+      base::CreateDirectory(user_download_directory);
     }
     const bool offer_startup_import = factory_reset_applied_ || (ordinary_prepared_startup_ && durable &&
         (!install_file_keychain_fixture_ || !startup_import_probe_.empty()) &&
@@ -1874,7 +1894,8 @@ class LabMainParts final : public content::BrowserMainParts,
     const bool expected_title = reputation_probe_step_ == 0
         ? contents_->GetTitle() == u"Safe loopback page" &&
               reputation_subframe_blocked_
-        : contents_->GetTitle() == u"Unsafe site";
+        : contents_->GetTitle() == u"Ta witryna może być niebezpieczna" ||
+              contents_->GetTitle() == u"This site may be unsafe";
     if (!reputation_navigation_valid_ || !expected_title) {
       LOG(ERROR) << "Unexpected reputation result at step " << reputation_probe_step_;
       quit_.Run();
@@ -2439,6 +2460,12 @@ class LabBrowserClient final : public LabBrowserClientBase {
     cookie_encryption_->Configure(*params);
     params->file_paths->data_directory = network_path;
     params->file_paths->cookie_database_name = base::FilePath("Cookies");
+    params->file_paths->http_server_properties_file_name =
+        base::FilePath("Network Persistent State");
+    params->file_paths->transport_security_persister_file_name =
+        base::FilePath("TransportSecurity");
+    // The network sandbox can only reach this directory.
+    params->file_paths->http_cache_directory = network_path.AppendASCII("Cache");
   }
 
   std::vector<base::FilePath> GetNetworkContextsParentDirectory() override {
@@ -2551,6 +2578,7 @@ class LabMainDelegate final : public content::ContentMainDelegate {
                     : "Zitter Content production identity isolated Workspace trial");
     }
     ConfigureWorkspaceDesktopPicker();
+    EnableBrowsingFeatures();
     ordinary_prepared_startup_ = ordinary_prepared_startup;
     if (ordinary_prepared_startup_) {
       // Register extension schemes before Content initializes them. The

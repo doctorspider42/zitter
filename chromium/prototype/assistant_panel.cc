@@ -1741,13 +1741,15 @@ void AssistantPanel::StartRuntime(std::string key,uint64_t epoch,std::string api
     port_ = 49152 + static_cast<int>(base::RandGenerator(16384)); token_ = base::ToLowerASCII(base::HexEncode(base::RandBytesAsVector(24)));
     base::CommandLine command(runtime);
     command.AppendSwitchASCII("port", base::NumberToString(port_));
-    command.AppendSwitchASCII("token", token_);
     command.AppendSwitchASCII("parent", base::NumberToString(base::GetCurrentProcId()));
     base::LaunchOptions options;
     host_->assistant_settings().ApplyCliPaths(options.environment);
 #if BUILDFLAG(IS_WIN)
     if(!api_key.empty())options.environment[L"ZITTER_OPENAI_API_KEY"]=base::UTF8ToWide(api_key);
+    // Command lines are easier for other processes to read than environments.
+    options.environment[L"ZITTER_ASSISTANT_TOKEN"]=base::ASCIIToWide(token_);
 #else
+    options.environment["ZITTER_ASSISTANT_TOKEN"]=token_;
     if(!api_key.empty())options.environment["ZITTER_OPENAI_API_KEY"]=api_key;
 #endif
 #if BUILDFLAG(IS_WIN)

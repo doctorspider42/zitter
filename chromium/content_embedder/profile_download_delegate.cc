@@ -2,6 +2,7 @@
 
 #include "profile_download_delegate.h"
 #include "base/files/file_util.h"
+#include "browsing_preferences.h"
 #include "profile_context.h"
 #include "profile_permission_controller.h"
 #include "download_file_reputation.h"
@@ -46,8 +47,12 @@
 #include "net/http/http_status_code.h"
 #include "net/http/http_util.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
+#include "pdf/buildflags.h"
 #include "url/origin.h"
 #include "url/url_constants.h"
+#if BUILDFLAG(ENABLE_PDF)
+#include "zitter_content/pdf_viewer.h"
+#endif
 
 #if BUILDFLAG(IS_MAC)
 #include "components/services/quarantine/quarantine_impl.h"
@@ -320,9 +325,8 @@ bool ProfileDownloadDelegate::SaveLink(content::RenderFrameHost& frame,
   return true;
 }
 
-bool ProfileDownloadDelegate::AllowsInsecureDownloads() const {
-  return manager_ && !static_cast<ProfileContext*>(manager_->GetBrowserContext())
-                          ->site_permissions().BrowsingFlag("https_only");
+bool ProfileDownloadDelegate::AllowsInsecureDownload(const GURL& url) const {
+  return manager_ && AllowsHttp(*manager_->GetBrowserContext(), url);
 }
 
 // Which transfers a person may save, as in Chrome:
@@ -336,7 +340,6 @@ bool ProfileDownloadDelegate::AllowsDownloadTransport(
     const std::optional<url::Origin>& initiator) const {
   if (chain.empty())
     return false;
-  const bool insecure_allowed = AllowsInsecureDownloads();
   // A sandboxed frame has an opaque origin and is judged by the page that
   // made it, as in Chrome. Blink has already enforced its allow-downloads
   // flag. Gemini saves its videos and images from such a frame.
@@ -347,7 +350,7 @@ bool ProfileDownloadDelegate::AllowsDownloadTransport(
     return tuple.IsValid() &&
            (tuple.scheme() == url::kHttpsScheme ||
             tuple.scheme() == extensions::kExtensionScheme ||
-            (insecure_allowed && tuple.scheme() == url::kHttpScheme));
+            (tuple.scheme() == url::kHttpScheme && AllowsInsecureDownload(tuple.GetURL())));
   };
   if (initiator && !acceptable_origin(*initiator))
     return false;
@@ -367,7 +370,7 @@ bool ProfileDownloadDelegate::AllowsDownloadTransport(
   for (const auto& url : chain) {
     if (IsHttpsDownloadUrl(url)) {
       secure_hop = true;
-    } else if (!IsHttpDownloadUrl(url) || !insecure_allowed || secure_hop ||
+    } else if (!IsHttpDownloadUrl(url) || !AllowsInsecureDownload(url) || secure_hop ||
                (initiator && initiator->GetTupleOrPrecursorTupleIfOpaque().scheme() ==
                                  url::kHttpsScheme)) {
       return false;
@@ -379,8 +382,20 @@ bool ProfileDownloadDelegate::AllowsDownloadTransport(
 bool ProfileDownloadDelegate::IsUserDownload(const download::DownloadItem& item) const {
   // The person's consent is settled once, when the target is chosen
   // (NeedsAutomaticDownloadConsent); this checks what any stage may rely on.
-  return !user_download_directory_.empty() && item.GetForcedFilePath().empty() &&
-         AllowsDownloadTransport(item.GetUrlChain(), item.GetRequestInitiator());
+  if (user_download_directory_.empty() || !item.GetForcedFilePath().empty())
+    return false;
+  if (AllowsDownloadTransport(item.GetUrlChain(), item.GetRequestInitiator()))
+    return true;
+#if BUILDFLAG(ENABLE_PDF)
+  // Local pages may not download, except a form filled in the PDF viewer. The
+  // tab may leave the PDF once the target is approved.
+  return item.GetUrlChain().size() == 1 && item.GetURL().SchemeIsBlob() &&
+         (item.GetUserData(kApprovedDownloadKey) ||
+          IsLocalPdfCopy(content::DownloadItemUtils::GetWebContents(&item),
+                         item.GetURL(), item.GetRequestInitiator()));
+#else
+  return false;
+#endif
 }
 
 bool ProfileDownloadDelegate::NeedsAutomaticDownloadConsent(
@@ -1011,7 +1026,11 @@ void ProfileDownloadDelegate::CheckDownloadAllowed(
   const bool user_download =
       page && !user_download_directory_.empty() &&
       (method == "GET" || method == "POST") &&
-      AllowsDownloadTransport({url}, request_initiator);
+      (AllowsDownloadTransport({url}, request_initiator)
+#if BUILDFLAG(ENABLE_PDF)
+       || IsLocalPdfCopy(page, url, request_initiator)
+#endif
+      );
   const bool fixture = (http_fixture || secure_transport) &&
                        !probe_directory_.empty() && url == probe_url_ &&
                        method == "GET" && !from_cross_origin_redirect &&

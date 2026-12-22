@@ -27,6 +27,7 @@ inline constexpr std::array<std::string_view, 2> kWorkspaceIds = {
 inline constexpr std::array<std::string_view, 2> kBuiltinProfileNames = {
     "Work", "Personal"};
 inline constexpr size_t kMaxContentWorkspaces = 64;
+inline constexpr size_t kMaxContentWindows = 16;
 inline constexpr size_t kMaxContentProfiles = 32;
 
 struct ContentProfileInfo {

@@ -108,7 +108,8 @@ class NativeAssistantTests(unittest.TestCase):
         cls.fixture = fixture
         env.pop('ZITTER_NODE_PATH', None)
         env['PATH'] = '/usr/bin:/bin'
-        cls.process = subprocess.Popen([str(BINARY), f'--port={cls.port}', f'--token={cls.token}', f'--parent={os.getpid()}'], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        env['ZITTER_ASSISTANT_TOKEN'] = cls.token
+        cls.process = subprocess.Popen([str(BINARY), f'--port={cls.port}', f'--parent={os.getpid()}'], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         for _ in range(100):
             if cls.process.poll() is not None:
                 raise RuntimeError(cls.process.stderr.read().decode())
@@ -397,7 +398,8 @@ class NativeAssistantTests(unittest.TestCase):
                 reservation.bind(('127.0.0.1', 0))
                 port = reservation.getsockname()[1]
             env = dict(os.environ, ZITTER_OLLAMA_URL=f'http://127.0.0.1:{self.model.server_port}')
-            process = subprocess.Popen([str(helper), f'--port={port}', f'--token={self.token}', f'--parent={os.getpid()}'], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            env['ZITTER_ASSISTANT_TOKEN'] = self.token
+            process = subprocess.Popen([str(helper), f'--port={port}', f'--parent={os.getpid()}'], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
             try:
                 for _ in range(100):
                     if process.poll() is not None:

@@ -14,6 +14,8 @@
 #include "content/public/browser/content_browser_client.h"
 #include "content/public/common/content_client.h"
 #include "content/public/renderer/content_renderer_client.h"
+#include "net/dns/public/dns_over_https_config.h"
+#include "net/dns/public/secure_dns_mode.h"
 
 class GURL;
 
@@ -27,6 +29,7 @@ class LabUsbDelegate;
 class LabContentClient final : public content::ContentClient {
  public:
   void AddAdditionalSchemes(Schemes* schemes) override;
+  void AddPlugins(std::vector<content::WebPluginInfo>* plugins) override;
   std::u16string GetLocalizedString(int message_id) override;
   std::string_view GetDataResource(int resource_id,
                                    ui::ResourceScaleFactor scale_factor) override;
@@ -39,8 +42,16 @@ class NavigationReputation;
 
 void AddDropboxLoginThrottle(content::NavigationThrottleRegistry& registry);
 
+// Applies to the running network service and to every later one.
+void SetSecureDns(net::SecureDnsMode mode, net::DnsOverHttpsConfig config);
+
 // Implemented by each platform's Content embedder.
 void LaunchExternalProtocol(const GURL& url);
+
+// Implemented by each platform's Content embedder: creates the process-wide
+// OS location permission manager. Call on the browser main thread before the
+// device service starts; on macOS the geolocation service CHECKs for it.
+void CreateGeolocationSystemPermissionManager();
 
 class LabBrowserClientBase : public content::ContentBrowserClient {
  public:
@@ -100,6 +111,8 @@ class LabBrowserClientBase : public content::ContentBrowserClient {
       content::RenderFrameHost* frame,
       const url::Origin& caller_origin) override;
   content::WebAuthenticationDelegate* GetWebAuthenticationDelegate() override;
+  device::GeolocationSystemPermissionManager*
+  GetGeolocationSystemPermissionManager() override;
 #if BUILDFLAG(IS_MAC)
   std::unique_ptr<content::AuthenticatorRequestClientDelegate>
   GetWebAuthenticationRequestDelegate(content::RenderFrameHost* frame) override;
@@ -110,6 +123,10 @@ class LabBrowserClientBase : public content::ContentBrowserClient {
       const base::FilePath& relative_partition_path,
       network::mojom::NetworkContextParams* params,
       cert_verifier::mojom::CertVerifierCreationParams* cert_params) override;
+  content::GeneratedCodeCacheSettings GetGeneratedCodeCacheSettings(
+      content::BrowserContext* context) override;
+  void OnNetworkServiceCreated(
+      network::mojom::NetworkService* network_service) override;
   bool DoesSiteRequireDedicatedProcess(
       content::BrowserContext* context, const GURL& site_url) override;
   mojo::PendingRemote<network::mojom::URLLoaderFactory>
@@ -177,6 +194,16 @@ class LabBrowserClientBase : public content::ContentBrowserClient {
       mojo::PendingRemote<network::mojom::URLLoaderFactory>* out_factory) override;
   bool HasCustomSchemeHandler(content::BrowserContext* browser_context,
                               const std::string& scheme) override;
+  std::vector<std::unique_ptr<content::URLLoaderRequestInterceptor>>
+  WillCreateURLLoaderRequestInterceptors(
+      content::NavigationUIData* navigation_ui_data,
+      content::FrameTreeNodeId frame_tree_node_id,
+      int64_t navigation_id,
+      bool force_no_https_upgrade,
+      scoped_refptr<base::SequencedTaskRunner> navigation_response_task_runner) override;
+  base::flat_set<std::string> GetPluginMimeTypesWithExternalHandlers(
+      content::BrowserContext* browser_context) override;
+  bool IsFindInPageDisabledForOrigin(const url::Origin& origin) override;
   std::vector<std::unique_ptr<blink::URLLoaderThrottle>> CreateURLLoaderThrottles(
       const network::ResourceRequest& request,
       content::BrowserContext* browser_context,
@@ -269,6 +296,13 @@ class LabRendererClient final : public content::ContentRendererClient {
       const std::string& http_method,
       content::mojom::AlternativeErrorPageOverrideInfoPtr alternative,
       std::string* error_html) override;
+  bool OverrideCreatePlugin(content::RenderFrame* frame,
+                            const blink::WebPluginParams& params,
+                            blink::WebPlugin** plugin) override;
+  bool IsPluginHandledExternally(content::RenderFrame* frame,
+                                 const blink::WebElement& element,
+                                 const GURL& url,
+                                 const std::string& mime_type) override;
   void RunScriptsAtDocumentStart(content::RenderFrame* frame) override;
   void RunScriptsAtDocumentEnd(content::RenderFrame* frame) override;
   void RunScriptsAtDocumentIdle(content::RenderFrame* frame) override;

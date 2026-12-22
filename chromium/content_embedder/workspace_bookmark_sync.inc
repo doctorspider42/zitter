@@ -180,7 +180,9 @@ void AddDropboxLoginThrottle(content::NavigationThrottleRegistry& registry) {
 
 void WorkspaceLab::SetSyncStatus(std::u16string message) {
   sync_status_ = std::move(message);
-  if (shell_) shell_->RefreshBookmarkSync();
+  for (WorkspaceLab* window : state_.windows) {
+    if (window->shell_) window->shell_->RefreshBookmarkSync();
+  }
 }
 
 bool WorkspaceLab::CanDeleteSyncedScope(std::string_view scope) const {
@@ -254,7 +256,7 @@ void WorkspaceLab::ConfigureBookmarkSync(std::string method) {
     SetSyncStatus(prototype::T(u"Nie można zabezpieczyć klucza synchronizacji."));
     return;
   }
-  shell_->SetupSyncKey(base::HexEncodeLower(base::RandBytesAsVector(32)),
+  FrontWindow().shell_->SetupSyncKey(base::HexEncodeLower(base::RandBytesAsVector(32)),
       base::BindOnce([](base::WeakPtr<WorkspaceLab> lab, std::string method,
                         std::string hex, bool tabs, bool parameters) {
         if (!lab || lab->sync_busy_ || !lab->sync_prefs_->GetString("method").empty()) return;
@@ -288,8 +290,8 @@ void WorkspaceLab::ConnectBookmarks(std::string method) {
   if (!CanEditWorkspace()) return;
   if (method == "folder") {
     if (!sync_picker_) sync_picker_ = std::make_unique<SyncPicker>(this);
-    auto* welcome = shell_->welcome_widget_for_testing();
-    sync_picker_->Show((welcome ? welcome : widget_.get())->GetNativeWindow());
+    auto* welcome = FrontWindow().shell_->welcome_widget_for_testing();
+    sync_picker_->Show((welcome ? welcome : FrontWindow().widget_.get())->GetNativeWindow());
     return;
   }
   const auto key = DropboxAppKey();
@@ -310,8 +312,8 @@ void WorkspaceLab::ConnectBookmarks(std::string method) {
     return;
   }
   auto origin = web_contents()->GetWeakPtr();
-  const bool welcome = shell_->SuspendWelcomeForLogin();
-  shell_->CloseOverlays(true);
+  const bool welcome = FrontWindow().shell_->SuspendWelcomeForLogin();
+  FrontWindow().shell_->CloseOverlays(true);
   AddTab(active_index_);
   SelectTab(tabs_[active_index_].size() - 1);
   auto* page = web_contents();
@@ -328,20 +330,20 @@ void WorkspaceLab::ConnectBookmarks(std::string method) {
           if (location && location->first == lab->active_index_)
             lab->SelectTab(location->second);
         }
-        if (welcome) lab->shell_->ResumeWelcomeAfterLogin();
+        if (welcome) lab->FrontWindow().shell_->ResumeWelcomeAfterLogin();
         lab->ExchangeDropboxCode(std::move(verifier), std::move(code));
       }, pending, page->GetWeakPtr(), origin, welcome, std::move(verifier))));
   dropbox_login_timeout_.Start(FROM_HERE, base::Minutes(5), base::BindOnce(
       [](base::WeakPtr<WorkspaceLab> lab, bool welcome) {
         if (!lab) return;
-        if (welcome) lab->shell_->ResumeWelcomeAfterLogin();
+        if (welcome) lab->FrontWindow().shell_->ResumeWelcomeAfterLogin();
         lab->SetSyncStatus(prototype::T(u"Czas na połączenie minął. Wybierz ponownie Dropbox."));
         lab->dropbox_login_.InvalidateWeakPtrs();
       }, pending, welcome));
   SetSyncStatus(prototype::T(u"Zezwól na dostęp w Dropbox. Zitter połączy się automatycznie."));
   prototype::LoadWorkspaceTab(page, GURL(authorization_url.spec() + "&redirect_uri=" +
       base::EscapeQueryParamValue(kDropboxRedirect, false) + "&state=" + state), ui::PAGE_TRANSITION_LINK);
-  widget_->Activate();
+  FrontWindow().widget_->Activate();
   page->Focus();
 }
 
@@ -549,7 +551,6 @@ bool WorkspaceLab::ApplyBookmarkTabs(const base::DictValue& collections) {
     if (added.empty() && renamed.empty() && order.size() == previous_count &&
         std::ranges::is_sorted(order)) continue;
 
-    const bool active = workspace == active_index_;
     const auto selected = selected_[workspace];
     const auto new_index = [&](size_t previous) -> std::optional<size_t> {
       const auto it = std::ranges::find(order, previous);
@@ -566,12 +567,17 @@ bool WorkspaceLab::ApplyBookmarkTabs(const base::DictValue& collections) {
         new_selected = new_index(previous_count + (replacement - added.begin()));
     }
     base::AutoReset<bool> updating(&updating_panes_, true);
-    if (active && !retained_selection) {
-      ExitPageFullscreen();
-      CancelPermissionPrompt();
-      devtools_.reset();
-      Observe(nullptr);
-      shell_->SetPanes({}, {});
+    const auto showing = WindowsShowing(workspace);
+    TabListEdit edit(*this, workspace);
+    for (WorkspaceLab* window : showing) {
+      const bool loses_page = std::ranges::any_of(window->shown_tab_ids_, [&](uint64_t id) {
+        const auto tab = std::ranges::find(tabs, id, &Tab::id);
+        return tab != tabs.end() && !new_index(tab - tabs.begin());
+      });
+      if (loses_page) {
+        window->ExitPageFullscreen();
+        window->ClearPanes();
+      }
     }
     auto split = splits_[workspace];
     for (auto& member : split.tabs) {
@@ -597,14 +603,14 @@ bool WorkspaceLab::ApplyBookmarkTabs(const base::DictValue& collections) {
     for (size_t i = 0; i < previous_count; ++i) {
       if (retained[i]) continue;
       HideTabView(*tabs[i].view);
-      if (tabs[i].view->parent())
-        tabs[i].detached_view = shell_->content_host()->RemoveChildViewT(tabs[i].view.get());
+      DetachTabView(tabs[i]);
     }
     tabs = std::move(result);
     if (tabs.empty()) AddTab(workspace);
     splits_[workspace] = std::move(split);
     selected_[workspace] = new_selected.value_or(0);
-    if (active) ShowTab();
+    edit.Finish();
+    for (WorkspaceLab* window : showing) window->ShowTab();
     changed = true;
   }
   PumpImportedFavicons();
@@ -775,8 +781,15 @@ bool WorkspaceLab::ApplyBookmarks(const base::DictValue& ledger,
           return candidate.contains(space.id);
         });
         fallback = first->id;
-        candidate.Set("active_workspace", *fallback);
-        candidate.FindDict(*fallback)->Remove("sleeping");
+      }
+      // The snapshot describes the front window, which may not be this one.
+      if (!candidate.contains(*candidate.FindString("active_workspace"))) {
+        const auto first = std::ranges::find_if(spaces, [&](const Workspace& space) {
+          return candidate.contains(space.id);
+        });
+        const auto next = fallback.value_or(first->id);
+        candidate.Set("active_workspace", next);
+        candidate.FindDict(next)->Remove("sleeping");
       }
       if (rules.empty()) candidate.Remove("link_rules");
       else candidate.Set("link_rules", rules.Clone());
@@ -960,6 +973,10 @@ void WorkspaceLab::RunPeriodicBookmarkSync() {
 }
 
 void WorkspaceLab::ScheduleBookmarkSync() {
+  if (window_owner_) {
+    window_owner_->ScheduleBookmarkSync();
+    return;
+  }
   if (!sync_prefs_ || !ready_for_external_urls_ ||
       sync_prefs_->GetString("method").empty() ||
       sync_prefs_->GetBoolean("import_pending")) return;
@@ -1291,7 +1308,7 @@ void WorkspaceLab::ReviewBookmarkImport(base::DictValue ledger) {
     return !spaces.contains(space.id);
   }));
   sync_busy_ = true;
-  shell_->ReviewBookmarkImport(std::move(preview), has_local, base::BindOnce(
+  FrontWindow().shell_->ReviewBookmarkImport(std::move(preview), has_local, base::BindOnce(
       [](base::WeakPtr<WorkspaceLab> lab, base::DictValue ledger,
          std::optional<bool> replace, bool extensions) {
         if (!lab) return;
@@ -1303,11 +1320,11 @@ void WorkspaceLab::ReviewBookmarkImport(base::DictValue ledger) {
           lab->CommitBookmarkImport(std::move(ledger), false, extensions);
           return;
         }
-        auto* welcome = lab->shell_->welcome_widget_for_testing();
-        auto* settings = lab->shell_->general_widget();
+        auto* welcome = lab->FrontWindow().shell_->welcome_widget_for_testing();
+        auto* settings = lab->FrontWindow().shell_->general_widget();
         auto* owner = welcome && welcome->IsVisible() ? welcome
-            : settings && settings->IsVisible() ? settings : lab->widget_.get();
-        lab->shell_->ConfirmDanger(owner, prototype::T(u"Zastąpić lokalne dane synchronizacji?"),
+            : settings && settings->IsVisible() ? settings : lab->FrontWindow().widget_.get();
+        lab->FrontWindow().shell_->ConfirmDanger(owner, prototype::T(u"Zastąpić lokalne dane synchronizacji?"),
             prototype::T(u"Pobrana kopia zastąpi przestrzenie, zakładki i otwarte karty."),
             prototype::T(u"Lokalne przestrzenie i zakładki mogą zostać usunięte, a otwarte karty zamknięte."),
             prototype::T(u"Zastąp lokalne dane"), base::BindPostTaskToCurrentDefault(base::BindOnce(
@@ -1393,7 +1410,7 @@ void WorkspaceLab::CommitBookmarkImport(base::DictValue ledger, bool replace, bo
 
 void WorkspaceLab::InstallNextBookmarkExtension() {
   if (!CanEditWorkspace() || extension_install_ || web_store_update_ ||
-      shell_->HasDangerDialog()) {
+      FrontWindow().shell_->HasDangerDialog()) {
     bookmark_extension_import_.clear();
     return;
   }

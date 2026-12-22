@@ -70,5 +70,21 @@ int main() {
   Expect(model.Remove("personal"), "remove second workspace");
   Expect(!model.Remove("project"), "keep final workspace");
   Expect(model.active()->id == "project", "preserve active selection after erase");
+
+  // A second window sees the same workspaces and keeps its own active one.
+  std::vector<zitter::Workspace> shared;
+  zitter::WorkspaceModel first(shared);
+  zitter::WorkspaceModel second(shared);
+  Expect(first.Add({"project", "work-profile", "Project"}) &&
+             first.Add({"notes", "work-profile", "Notes"}) &&
+             first.SetActive("project"), "add workspaces for two windows");
+  Expect(second.workspaces().size() == 2 && !second.active(), "share workspaces");
+  Expect(second.SetActive("notes") && first.active()->id == "project",
+         "keep the active workspace of each window");
+  Expect(second.Update("project", "Renamed", "work-profile") &&
+             first.active()->name == "Renamed", "share edits");
+  Expect(!second.Remove("notes"), "keep the active workspace of the second window");
+  Expect(first.Remove("notes") && !second.active(),
+         "a removed workspace is active in no window");
   std::cout << "Workspace contracts passed\n";
 }

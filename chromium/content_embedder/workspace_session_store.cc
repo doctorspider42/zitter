@@ -179,6 +179,41 @@ std::optional<std::array<std::string, kWorkspaceIds.size()>> ReadBuiltinNames(
   return names;
 }
 
+bool IsValidWindowPlacement(const base::DictValue& owner) {
+  const auto* placement = owner.FindDict("window_placement");
+  if (!placement || placement->size() != 6 ||
+      !placement->FindBool("fullscreen") || !placement->FindBool("maximized") ||
+      placement->FindInt("width").value_or(0) <= 0 ||
+      placement->FindInt("height").value_or(0) <= 0) {
+    return false;
+  }
+  return std::ranges::all_of(
+      std::to_array<std::string_view>({"x", "y", "width", "height"}),
+      [placement](std::string_view key) {
+        const auto value = placement->FindInt(key);
+        return value && *value >= -100000 && *value <= 100000;
+      });
+}
+
+// The regular windows beside the one the top level describes. A space or tab
+// that is gone since is no error: the window then shows what is left.
+bool AreValidWindows(const base::DictValue& session) {
+  const auto* windows = session.FindList("windows");
+  return windows && !windows->empty() && windows->size() < kMaxContentWindows &&
+         std::ranges::all_of(*windows, [](const base::Value& value) {
+           const auto* window = value.GetIfDict();
+           const auto* active = window ? window->FindString("active_workspace") : nullptr;
+           const auto* selected = window ? window->FindDict("selected") : nullptr;
+           const bool placed = window && window->contains("window_placement");
+           return active && !active->empty() && selected &&
+                  window->size() == 2u + placed &&
+                  (!placed || IsValidWindowPlacement(*window)) &&
+                  std::ranges::all_of(*selected, [](const auto& entry) {
+                    return entry.second.is_int() && entry.second.GetInt() >= 0;
+                  });
+         });
+}
+
 bool IsValidSession(const base::DictValue& session) {
   const auto workspaces = ReadContentWorkspaces(session);
   if (!workspaces || session.size() != workspaces->size() + 1 +
@@ -200,11 +235,13 @@ bool IsValidSession(const base::DictValue& session) {
                                          session.contains("system_notifications") +
                                          session.contains("middle_click_closes_tabs") +
                                          session.contains("image_link_previews") +
+                                         session.contains("tab_sleep") +
                                          session.contains("dns_mode") +
                                          session.contains("dns_templates") +
                                          session.contains("assistant") +
                                          session.contains("night_shift") +
                                          session.contains("startup_import_pending") +
+                                         session.contains("windows") +
                                          session.contains("window_placement")) {
     return false;
   }
@@ -225,20 +262,10 @@ bool IsValidSession(const base::DictValue& session) {
           !base::Uuid::ParseLowercase(device.GetString()).is_valid()) return false;
     }
   }
-  if (session.contains("window_placement")) {
-    const auto* placement = session.FindDict("window_placement");
-    if (!placement || placement->size() != 6 ||
-        !placement->FindBool("fullscreen") || !placement->FindBool("maximized") ||
-        placement->FindInt("width").value_or(0) <= 0 ||
-        placement->FindInt("height").value_or(0) <= 0) {
-      return false;
-    }
-    for (const auto* key : {"x", "y", "width", "height"}) {
-      const auto value = placement->FindInt(key);
-      if (!value || *value < -100000 || *value > 100000)
-        return false;
-    }
-  }
+  if (session.contains("window_placement") && !IsValidWindowPlacement(session))
+    return false;
+  if (session.contains("windows") && !AreValidWindows(session))
+    return false;
   if (session.contains("pending_profile_copies")) {
     // Each new profile is filled from its source profile at the next start.
     // Either profile may have been deleted before that start.
@@ -266,6 +293,8 @@ bool IsValidSession(const base::DictValue& session) {
   if (session.contains("shift_click_peek") && !session.FindBool("shift_click_peek"))
     return false;
   if (session.contains("image_link_previews") && !session.FindBool("image_link_previews"))
+    return false;
+  if (session.contains("tab_sleep") && !session.FindBool("tab_sleep"))
     return false;
   if (session.contains("middle_click_closes_tabs") &&
       !session.FindBool("middle_click_closes_tabs"))

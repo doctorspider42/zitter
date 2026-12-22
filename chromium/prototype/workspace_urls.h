@@ -24,7 +24,7 @@ inline bool IsNativePageTabUrl(const GURL& url) {
   return IsRssTabUrl(url) || IsDownloadsTabUrl(url);
 }
 // Local documents are opened by explicit browser or OS actions only.
-inline bool IsLocalHtmlUrl(const GURL& url) {
+inline bool IsLocalDocumentUrl(const GURL& url) {
   base::FilePath path;
   return url.is_valid() && url.SchemeIsFile() && url.host().empty() &&
          net::FileURLToFilePath(url, &path) && path.IsAbsolute() &&
@@ -33,7 +33,8 @@ inline bool IsLocalHtmlUrl(const GURL& url) {
           path.MatchesExtension(FILE_PATH_LITERAL(".htm")) ||
           path.MatchesExtension(FILE_PATH_LITERAL(".xhtml")) ||
           path.MatchesExtension(FILE_PATH_LITERAL(".xht")) ||
-          path.MatchesExtension(FILE_PATH_LITERAL(".shtml")));
+          path.MatchesExtension(FILE_PATH_LITERAL(".shtml")) ||
+          path.MatchesExtension(FILE_PATH_LITERAL(".pdf")));
 }
 
 inline GURL ExternalOpenArgument(const base::FilePath& argument) {
@@ -43,7 +44,7 @@ inline GURL ExternalOpenArgument(const base::FilePath& argument) {
 
 inline bool IsExternalOpenUrl(const GURL& url) {
   return url.is_valid() && !url.has_username() && !url.has_password() &&
-         (url.SchemeIsHTTPOrHTTPS() || IsLocalHtmlUrl(url));
+         (url.SchemeIsHTTPOrHTTPS() || IsLocalDocumentUrl(url));
 }
 
 inline bool IsWorkspaceTabUrl(const GURL& url) {

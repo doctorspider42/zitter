@@ -12,3 +12,5 @@ use_siso = false
 # Decode common MP4/MOV media (H.264/AAC and platform HEVC).
 proprietary_codecs = true
 ffmpeg_branding = "Chrome"
+# Leave the decoding of H.264 and AAC to the operating system.
+zitter_system_codecs = true

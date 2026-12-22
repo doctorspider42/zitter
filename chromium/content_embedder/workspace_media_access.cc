@@ -281,11 +281,10 @@ class WorkspaceMediaAccess::Stream final : public content::MediaStreamUI,
   base::WeakPtrFactory<Stream> weak_factory_{this};
 };
 
-WorkspaceMediaAccess::WorkspaceMediaAccess(views::Widget& parent,
-                                           SelectedPage selected,
+WorkspaceMediaAccess::WorkspaceMediaAccess(PageSelected selected,
                                            Sources sources,
                                            Prompt prompt)
-    : parent_(parent), selected_(std::move(selected)),
+    : selected_(std::move(selected)),
       sources_(std::move(sources)), prompt_(std::move(prompt)) {}
 
 WorkspaceMediaAccess::~WorkspaceMediaAccess() {
@@ -307,7 +306,7 @@ void WorkspaceMediaAccess::Request(content::WebContents* page,
             (audio || request.audio_type == Type::NO_SERVICE) &&
             (video || request.video_type == Type::NO_SERVICE);
   VLOG(1) << "Workspace media capture requested, tab=" << tab;
-  if (page != selected_.Run() || request.request_type != blink::MEDIA_GENERATE_STREAM ||
+  if (!selected_.Run(page) || request.request_type != blink::MEDIA_GENERATE_STREAM ||
       !valid_types || !IsEligible(frame, page, request.url_origin, audio, video, tab)) {
     std::move(reply).Run({}, Result::PERMISSION_DENIED, nullptr);
     return;
@@ -333,7 +332,7 @@ void WorkspaceMediaAccess::Request(content::WebContents* page,
   size_t tab_count = 0;
   if (tab) {
     size_t tab_number = 0;
-    for (auto* source : sources_.Run()) {
+    for (auto* source : sources_.Run(page)) {
       ++tab_number;
       if (!source || source->IsBeingDestroyed() ||
           source->GetBrowserContext() != page->GetBrowserContext() ||
@@ -396,16 +395,22 @@ void WorkspaceMediaAccess::Request(content::WebContents* page,
         : u"Udostępnij także dźwięk karty");
   }
   prompt_.Run(
-      tab ? prototype::TF(u"{} chce udostępnić obraz.", {origin})
+      page, tab ? prototype::TF(u"{} chce udostępnić obraz.", {origin})
           : prototype::TF(u"{} chce użyć urządzeń: {}.", {origin, description}),
       std::move(choices), tab_count, std::move(audio_option), false,
       base::BindOnce(&WorkspaceMediaAccess::OnConsent,
                      weak_factory_.GetWeakPtr(), ++request_id_));
 }
 
+content::WebContents* WorkspaceMediaAccess::PendingPage() const {
+  auto* frame = pending_ ? pending_->document.AsRenderFrameHostIfValid() : nullptr;
+  auto* page = frame ? content::WebContents::FromRenderFrameHost(frame) : nullptr;
+  return page && selected_.Run(page) ? page : nullptr;
+}
+
 bool WorkspaceMediaAccess::IsCurrentRequest() const {
   return pending_ && IsEligible(pending_->document.AsRenderFrameHostIfValid(),
-      selected_.Run(), pending_->request.url_origin,
+      PendingPage(), pending_->request.url_origin,
       pending_->request.audio_type == Type::DEVICE_AUDIO_CAPTURE,
       pending_->request.video_type == Type::DEVICE_VIDEO_CAPTURE,
       IsTabCapture(pending_->request.video_type));
@@ -434,7 +439,7 @@ void WorkspaceMediaAccess::OnConsent(int id, std::optional<size_t> selection,
     auto* page = frame ? content::WebContents::FromRenderFrameHost(frame) : nullptr;
     if (!page || page->IsBeingDestroyed() || page->GetPrimaryMainFrame() != frame ||
         !frame->IsActive() || page->GetController().GetPendingEntry() ||
-        page->GetBrowserContext() != selected_.Run()->GetBrowserContext()) {
+        page->GetBrowserContext() != PendingPage()->GetBrowserContext()) {
       Reject(Result::PERMISSION_DENIED);
       return;
     }
@@ -542,6 +547,7 @@ void WorkspaceMediaAccess::ShowWindowsDesktopSources(
   }
   const auto origin = base::UTF8ToUTF16(pending_->request.url_origin.Serialize());
   prompt_.Run(
+      PendingPage(),
       type == DesktopID::TYPE_SCREEN
           ? prototype::TF(u"Wybierz ekran do udostępnienia witrynie {}.", {origin})
           : prototype::TF(u"Wybierz okno do udostępnienia witrynie {}.", {origin}),
@@ -636,7 +642,9 @@ void WorkspaceMediaAccess::GrantDevices(content::WeakDocumentPtr document,
          url::Origin origin, bool audio, bool video) {
         auto* frame = document.AsRenderFrameHostIfValid();
         return self && frame && self->HasGrant(frame, origin, audio, video) &&
-               IsEligible(frame, self->selected_.Run(), origin, audio, video);
+               self->selected_.Run(content::WebContents::FromRenderFrameHost(frame)) &&
+               IsEligible(frame, content::WebContents::FromRenderFrameHost(frame),
+                          origin, audio, video);
       },
       weak_factory_.GetWeakPtr(), document, request.url_origin, audio, video);
   RequestWorkspaceCaptureAccess(
@@ -692,20 +700,21 @@ void WorkspaceMediaAccess::Reply(content::WeakDocumentPtr document,
   std::move(reply).Run(granted, Result::OK, std::move(stream));
 }
 
-void WorkspaceMediaAccess::StopOutside(content::BrowserContext* context) {
-  if (pending_)
-    Reject(Result::PERMISSION_DENIED);
+void WorkspaceMediaAccess::StopOutside(
+    const std::vector<content::BrowserContext*>& contexts) {
   for (const auto& stream : streams_) {
     // Device capture belongs to the authorized document and can continue
     // while another profile is selected. Display sharing remains profile-bound.
     if (stream && !stream->IsDeviceCapture() &&
-        stream->GetBrowserContext() != context)
+        !std::ranges::contains(contexts, stream->GetBrowserContext()))
       stream->Stop();
   }
 }
 
-void WorkspaceMediaAccess::CancelPending() {
-  if (pending_)
+void WorkspaceMediaAccess::CancelPending(content::WebContents* page) {
+  auto* frame = pending_ ? pending_->document.AsRenderFrameHostIfValid() : nullptr;
+  // A request whose document is gone has no page to wait for.
+  if (pending_ && (!frame || content::WebContents::FromRenderFrameHost(frame) == page))
     Reject(Result::PERMISSION_DENIED);
 }
 
@@ -719,7 +728,8 @@ void WorkspaceMediaAccess::StopStreams() {
 
 bool WorkspaceMediaAccess::Check(content::RenderFrameHost* frame,
                                   const url::Origin& origin, Type type) const {
-  if (!frame || !IsEligible(frame, selected_.Run(), origin,
+  auto* page = frame ? content::WebContents::FromRenderFrameHost(frame) : nullptr;
+  if (!page || !selected_.Run(page) || !IsEligible(frame, page, origin,
                             type == Type::DEVICE_AUDIO_CAPTURE,
                             type == Type::DEVICE_VIDEO_CAPTURE)) {
     return false;

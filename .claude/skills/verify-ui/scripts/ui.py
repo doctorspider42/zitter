@@ -379,6 +379,9 @@ visibility.add_argument("--front", action="store_true",
 visibility.add_argument("--hidden", action="store_true", help="keep test windows off the macOS desktop (default)")
 l.set_defaults(run=launch)
 sub.add_parser("stop", help="stop the current automation session").set_defaults(run=lambda _: stop())
+cl = sub.add_parser("close", help="close a window, as its close button does")
+cl.add_argument("--window", required=True)
+cl.set_defaults(run=lambda a: show(automation({"cmd": "close", "window": window_ref(a.window)})))
 sub.add_parser("windows").set_defaults(run=lambda _: print("\n".join(map(json.dumps, windows()))))
 
 

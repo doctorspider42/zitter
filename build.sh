@@ -72,6 +72,9 @@ if package and not all(re.search(pattern, args, re.M) for pattern in (
     r'^ffmpeg_branding[ \t]*=[ \t]*"Chrome"[ \t]*(?:#.*)?$',
 )):
     raise SystemExit('The Content bundle requires proprietary_codecs = true and ffmpeg_branding = "Chrome"')
+if package and not re.search(r"^zitter_system_codecs[ \t]*=[ \t]*true[ \t]*(?:#.*)?$", args, re.M):
+    raise SystemExit(f"The Content bundle must not ship H.264 and AAC decoders: "
+                     f"add zitter_system_codecs = true to {path}")
 PYTHON
 if $package; then
   content_source_commit=$(git -C "$ROOT" rev-parse HEAD)

@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -26,9 +27,16 @@ struct Workspace {
 };
 
 // Product metadata only. Chromium owns profiles and live page state.
+// Each window has its own model: the workspaces are common to all of them, the
+// active workspace belongs to the window.
 class WorkspaceModel {
  public:
   WorkspaceModel();
+  // Uses workspaces that several models share and that outlive them, with none
+  // active yet.
+  explicit WorkspaceModel(std::vector<Workspace>& shared);
+  WorkspaceModel(const WorkspaceModel&) = delete;
+  WorkspaceModel& operator=(const WorkspaceModel&) = delete;
   ~WorkspaceModel();
   bool Add(Workspace workspace);
   bool Remove(std::string_view id);
@@ -40,7 +48,8 @@ class WorkspaceModel {
   const std::vector<Workspace>& workspaces() const { return workspaces_; }
 
  private:
-  std::vector<Workspace> workspaces_;
+  std::vector<Workspace> own_workspaces_;
+  std::reference_wrapper<std::vector<Workspace>> workspaces_;
   std::string active_id_;
 };
 

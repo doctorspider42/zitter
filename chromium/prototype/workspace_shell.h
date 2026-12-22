@@ -191,6 +191,7 @@ struct ShellState {
   bool can_go_back = false;
   bool can_go_forward = false;
   bool loading = false;
+  bool page_elsewhere = false;  // Another window shows the active tab.
 };
 
 class SidebarMetal;
@@ -270,6 +271,11 @@ class WorkspaceShell final : public ui::EventHandler,
     base::RepeatingCallback<bool(size_t)> duplicate_tab;
     base::RepeatingCallback<bool(std::string)> duplicate_pin;
     base::RepeatingCallback<bool(size_t, std::string)> move_tab_to_workspace;
+    // Opens the tab in another window: a new one, or the one at the point where
+    // a dragged tab was dropped (screen coordinates).
+    base::RepeatingCallback<bool(size_t, std::optional<gfx::Point>)> move_tab_to_window;
+    // Appearance, general settings or tools changed; other windows adopt them.
+    base::RepeatingClosure settings_changed;
     base::RepeatingCallback<void(PageCommand)> page_command;
     // Pages behind (or, with `forward`, ahead of) the current one, nearest first.
     base::RepeatingCallback<std::vector<NavigationHistoryEntry>(bool forward)> navigation_history;
@@ -469,6 +475,8 @@ class WorkspaceShell final : public ui::EventHandler,
   void SetContentFullscreen(views::View* page);
   // Window fullscreen (F11) hides the sidebar and window chrome; splits stay.
   void SetWindowFullscreen(bool fullscreen);
+  // Shows the panel windows again if macOS left them behind with full screen.
+  void RestoreChildWindows();
   void AnimateReload();
   bool reload_animating_for_testing() const { return reload_timer_.IsRunning(); }
   views::View* copy_url_button_for_testing() const { return copy_url_button_; }
@@ -517,6 +525,10 @@ class WorkspaceShell final : public ui::EventHandler,
                        bool notify_again = true);
   using UpdateCheckDone =
       base::OnceCallback<void(std::u16string, GURL)>;
+  // Takes over the settings that windows share from another window's shell.
+  void AdoptSettings(const WorkspaceShell& source);
+  // `follower` shows this shell's update status and passes on its commands.
+  void AddUpdateFollower(WorkspaceShell& follower);
   void SetUpdateCheckCallback(base::RepeatingCallback<void(UpdateCheckDone)> check,
                               base::RepeatingCallback<void(bool, bool)> configure = {});
   void DownloadUpdate(base::OnceCallback<void(UpdateCheckDone)> download);
@@ -1913,6 +1925,11 @@ class WorkspaceShell final : public ui::EventHandler,
                        base::TimeDelta duration = base::Seconds(6));
   base::OneShotTimer update_peek_timer_;
   void RefreshUpdateControls();
+  void CopyUpdateState(const WorkspaceShell& source);
+  // Where update messages appear: the active window, or one that is on screen.
+  WorkspaceShell& UpdateWindow();
+  std::vector<base::WeakPtr<WorkspaceShell>> update_followers_;
+  base::WeakPtr<WorkspaceShell> update_leader_;
   void RefreshSidebarUpdate();
   void SetAutomaticUpdates();
   bool UpdatePreferencesVisible() const;
@@ -2075,6 +2092,7 @@ class WorkspaceShell final : public ui::EventHandler,
   bool sidebar_hover_armed_ = false;
   bool content_fullscreen_ = false;
   bool window_fullscreen_ = false;
+  bool restore_child_windows_ = false;
   raw_ptr<views::View> content_fullscreen_page_ = nullptr;
   base::RepeatingTimer reload_timer_;
   base::TimeTicks reload_started_;

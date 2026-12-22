@@ -125,7 +125,7 @@ void UpdateWorkspaceMenuShortcuts(const std::vector<Shortcut>& shortcuts) {
   // Menu titles are translated (chromium/content_embedder/embedder_mac.mm); match them alike.
   auto title = [](std::u16string_view polish) { return base::UTF16ToUTF8(T(polish)); };
   const std::map<std::string, std::string> commands = {
-      {title(u"Nowa karta"), "new_tab"}, {title(u"Nowe okno prywatne"), "private_window"}, {title(u"Otwórz adres…"), "address"},
+      {title(u"Nowa karta"), "new_tab"}, {title(u"Nowe okno"), "new_window"}, {title(u"Nowe okno prywatne"), "private_window"}, {title(u"Otwórz adres…"), "address"},
       {"Command Center…", "palette"}, {title(u"Historia…"), "history"}, {title(u"Czytnik RSS"), "rss"}, {"Time Machine…", "timeline"}, {title(u"Pobrania…"), "downloads"}, {title(u"Znajdź na stronie…"), "find"}, {title(u"Drukuj…"), "print"}, {title(u"Zamknij kartę"), "close_tab"},
       {title(u"Pokaż lub ukryj karty"), "sidebar"}, {title(u"Odśwież stronę"), "reload"},
       {title(u"Otwórz DevTools"), "devtools_panel"}, {title(u"Otwórz konsolę"), "devtools_console"}, {title(u"Zbadaj element"), "devtools_inspect"}, {title(u"Odśwież bez pamięci podręcznej"), "hard_reload"},

@@ -9,7 +9,6 @@
 #include <vector>
 
 #include "base/functional/callback.h"
-#include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
 #include "content/public/browser/media_stream_request.h"
 #include "content/public/browser/weak_document_ptr.h"
@@ -20,10 +19,6 @@ namespace content {
 class BrowserContext;
 class RenderFrameHost;
 class WebContents;
-}
-
-namespace views {
-class Widget;
 }
 
 namespace zitter::content_embedder {
@@ -42,14 +37,16 @@ bool CanUseWorkspaceDesktopPicker();
 
 class WorkspaceMediaAccess {
  public:
-  using SelectedPage = base::RepeatingCallback<content::WebContents*()>;
-  using Sources = base::RepeatingCallback<std::vector<content::WebContents*>()>;
+  // Whether a window shows `page` as its selected tab.
+  using PageSelected = base::RepeatingCallback<bool(content::WebContents* page)>;
+  // Tabs that `page` may share, in the order of the sidebar.
+  using Sources = base::RepeatingCallback<std::vector<content::WebContents*>(
+      content::WebContents* page)>;
   using Prompt = base::RepeatingCallback<void(
-      std::u16string, std::vector<std::u16string>, size_t, std::u16string, bool,
+      content::WebContents* page, std::u16string, std::vector<std::u16string>, size_t, std::u16string, bool,
       base::OnceCallback<void(std::optional<size_t>, bool)>)>;
 
-  WorkspaceMediaAccess(views::Widget& parent, SelectedPage selected,
-                       Sources sources, Prompt prompt);
+  WorkspaceMediaAccess(PageSelected selected, Sources sources, Prompt prompt);
   ~WorkspaceMediaAccess();
   base::WeakPtr<WorkspaceMediaAccess> GetWeakPtr() { return weak_factory_.GetWeakPtr(); }
 
@@ -63,9 +60,10 @@ class WorkspaceMediaAccess {
   void SetDesktopProbe(DesktopProbe probe) { desktop_probe_ = probe; }
   void Stop();
   bool IsCapturing(content::WebContents* page) const;
-  // Cancels pending requests and ends display sharing from other profiles.
-  void StopOutside(content::BrowserContext* context);
-  void CancelPending();
+  // Ends display sharing from profiles that no window shows any more.
+  void StopOutside(const std::vector<content::BrowserContext*>& contexts);
+  // Cancels the request `page` waits for.
+  void CancelPending(content::WebContents* page);
   bool StopForTesting();
 
  private:
@@ -100,10 +98,10 @@ class WorkspaceMediaAccess {
   bool IsCurrentRequest() const;
   void Reject(blink::mojom::MediaStreamRequestResult result);
   void StopStreams();
+  // The page that waits for an answer, while a window still shows it.
+  content::WebContents* PendingPage() const;
 
-
-  const raw_ref<views::Widget> parent_;
-  SelectedPage selected_;
+  PageSelected selected_;
   Sources sources_;
   Prompt prompt_;
   std::unique_ptr<Pending> pending_;

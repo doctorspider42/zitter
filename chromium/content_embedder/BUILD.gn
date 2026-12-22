@@ -186,6 +186,8 @@ lab_sources = [
   "lab_clients.h",
   "lab_web_view.cc",
   "lab_web_view.h",
+  "error_page.cc",
+  "error_page.h",
   "navigation_reputation.cc",
   "navigation_reputation.h",
   "page_file_chooser.cc",
@@ -238,6 +240,8 @@ lab_deps = [
   "//ui/compositor",
   "//device/bluetooth",
   "//device/bluetooth/public/cpp",
+  "//services/device/public/cpp/geolocation",
+  "//services/device/public/cpp/geolocation:buildflags",
   "//services/device/public/cpp/usb",
   "//services/device/public/mojom",
   ":adblock_probe",
@@ -372,12 +376,27 @@ if (enable_printing) {
 }
 if (enable_printing && enable_pdf) {
   lab_sources += [
+    "pdf_viewer.cc",
+    "pdf_viewer.css.inc",
+    "pdf_viewer.h",
+    "pdf_viewer.html.inc",
+    "pdf_viewer.js.inc",
+    "pdf_viewer_frame.js.inc",
+    "pdf_viewer_origin.h",
+    "pdf_viewer_renderer.cc",
+    "pdf_viewer_renderer.h",
     "workspace_pdf_preview.cc",
     "workspace_pdf_preview.h",
   ]
   lab_deps += [
     ":pdf_preview",
+    "//components/pdf/browser:interceptors",
+    "//components/pdf/common:constants",
+    "//components/pdf/renderer",
     "//pdf",
+    "//pdf/mojom",
+    "//services/screen_ai/buildflags",
+    "//services/screen_ai/public/mojom",
   ]
 }
 lab_deps += [

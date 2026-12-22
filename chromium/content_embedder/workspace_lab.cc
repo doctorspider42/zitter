@@ -94,6 +94,7 @@
 #include "chromium/prototype/link_navigation.h"
 #include "chromium/prototype/ad_blocking_rules_panel.h"
 #include "chromium/prototype/crashed_page_view.h"
+#include "chromium/prototype/page_elsewhere_view.h"
 #include "chromium/prototype/adblock.rs.h"
 #include "chromium/prototype/adblock_browser_support.h"
 #include "chromium/prototype/adblock_filter_lists.h"
@@ -185,7 +186,6 @@
 #include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "content/public/browser/network_service_instance.h"
 #include "net/dns/public/dns_over_https_config.h"
-#include "net/dns/public/insecure_dns_mode.h"
 #include "net/dns/public/secure_dns_mode.h"
 #include "services/network/public/mojom/network_service.mojom.h"
 #include "profile_permission_controller.h"
@@ -193,6 +193,11 @@
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/web_authentication_delegate.h"
+#include "content/public/browser/web_contents_capability_type.h"
+#include "content/public/browser/devtools_agent_host.h"
+#include "content/public/common/result_codes.h"
+#include "base/feature_list.h"
+#include "base/metrics/field_trial_params.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/content_client.h"
 #include "content/public/common/isolated_world_ids.h"
@@ -284,6 +289,7 @@
 #include "workspace_printing.h"
 #if BUILDFLAG(ENABLE_PDF)
 #include "workspace_pdf_preview.h"
+#include "zitter_content/pdf_viewer.h"
 #endif
 #endif
 
@@ -491,6 +497,22 @@ class WorkspacePasswordCsvImport final : public ui::SelectFileDialog::Listener,
 };
 
 namespace {
+// The chrome returns only once macOS has finished leaving full screen: panel
+// windows can't be attached during the animation and would leave holes.
+bool IsInFullscreen(views::Widget& widget) {
+#if BUILDFLAG(IS_MAC)
+  if (prototype::IsWorkspaceFullscreenTransition(&widget)) return true;
+#endif
+  return widget.IsFullscreen();
+}
+
+
+// How long an unpinned tab stays loaded after it was last shown. Checks
+// shorten it with --enable-features=ZitterTabSleep:delay/20s.
+BASE_FEATURE(kZitterTabSleep, "ZitterTabSleep", base::FEATURE_ENABLED_BY_DEFAULT);
+constexpr base::FeatureParam<base::TimeDelta> kTabSleepDelay{
+    &kZitterTabSleep, "delay", base::Hours(3)};
+
 
 // Runs `release` after Views has finished closing a bubble widget.
 views::Widget::ClosedCallback ReleaseAfterClose(base::OnceClosure release) {
@@ -744,8 +766,8 @@ class NightShiftSettingsObserver final
 WEB_CONTENTS_USER_DATA_KEY_IMPL(NightShiftSettingsObserver);
 
 constexpr char kCommandCenterProbe[] = "zitter-content-command-center-probe";
-constexpr std::array<std::string_view, 19> kWorkspacePaletteShortcuts = {
-    "new_tab", "settings", "shortcuts", "engines", "spaces", "profiles",
+constexpr std::array<std::string_view, 20> kWorkspacePaletteShortcuts = {
+    "new_tab", "new_window", "settings", "shortcuts", "engines", "spaces", "profiles",
     "assistant", "assistant_settings", "sidebar", "downloads",
     "timeline", "reopen", "developer", "rss", "import", "history", "passwords",
     "reload_workspace_icons", "welcome"};
@@ -1150,6 +1172,9 @@ class WorkspaceWebView final : public LabWebView {
   }
 
   void ApplyPageZoom(content::WebContents& page, int step) {
+    // The viewer shows the document's zoom in its toolbar.
+    if (ZoomPdf(page, step))
+      return;
     const int percent = ZoomWorkspacePage(page, step);
     if (page_zoom_feedback_)
       page_zoom_feedback_.Run(percent, page.GetContainerBounds());
@@ -1174,6 +1199,12 @@ class WorkspaceWebView final : public LabWebView {
     if (event.GetType() == Type::kChar && suppress_page_zoom_char_)
       return Result::HANDLED;
     if (event.GetType() == Type::kRawKeyDown || event.GetType() == Type::kKeyDown) {
+      // Before the page, which could otherwise keep the person in full screen.
+      if (key == ui::VKEY_ESCAPE && accelerator.modifiers() == 0 && source &&
+          source->IsFullscreen()) {
+        source->ExitFullscreen(/*will_cause_resize=*/true);
+        return Result::HANDLED;
+      }
       page_zoom_keys_.erase(key);
       suppress_page_zoom_char_ = false;
       const auto step = PageZoomStep(accelerator);
@@ -1231,6 +1262,15 @@ class WorkspaceWebView final : public LabWebView {
   }
 
   prototype::CrashedPageView* crashed_page_for_testing() const { return crashed_page_; }
+
+  using UnresponsiveCallback = base::RepeatingCallback<void(
+      content::WebContents*, content::RenderWidgetHost*, base::RepeatingClosure)>;
+  void SetResponsivenessCallbacks(
+      UnresponsiveCallback unresponsive,
+      base::RepeatingCallback<void(content::WebContents*)> responsive) {
+    unresponsive_ = std::move(unresponsive);
+    responsive_ = std::move(responsive);
+  }
 
   // Picture-in-picture's back-to-tab control selects the page's tab.
   void SetActivatePageCallback(base::RepeatingCallback<void(content::WebContents*)> callback) {
@@ -1685,6 +1725,17 @@ class WorkspaceWebView final : public LabWebView {
     return true;
   }
 
+  void RendererUnresponsive(content::WebContents* source, content::RenderWidgetHost* widget,
+                            base::RepeatingClosure hang_monitor_restarter) override {
+    if (unresponsive_)
+      unresponsive_.Run(source, widget, std::move(hang_monitor_restarter));
+  }
+
+  void RendererResponsive(content::WebContents* source, content::RenderWidgetHost*) override {
+    if (responsive_)
+      responsive_.Run(source);
+  }
+
   content::WebContents* AddNewContents(
       content::WebContents* source, std::unique_ptr<content::WebContents> page,
       const GURL& target_url, WindowOpenDisposition disposition,
@@ -1776,6 +1827,8 @@ class WorkspaceWebView final : public LabWebView {
   base::RepeatingCallback<void(int, gfx::Rect)> page_zoom_feedback_;
   std::set<ui::KeyboardCode> page_zoom_keys_;
   bool suppress_page_zoom_char_ = false;
+  UnresponsiveCallback unresponsive_;
+  base::RepeatingCallback<void(content::WebContents*)> responsive_;
   base::RepeatingCallback<sidebar::DesignPalette()> crashed_page_palette_;
   raw_ptr<prototype::CrashedPageView> crashed_page_ = nullptr;
   bool crashed_while_hidden_ = false;
@@ -2202,29 +2255,42 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
                            bool offer_startup_import,
                            std::string startup_import_probe,
                            bool allow_factory_reset,
-                           bool defer_timeline)
-    : devtools_path_(temporary_root.AppendASCII("devtools")),
+                           bool defer_timeline,
+                           WorkspaceLab* window_owner)
+    : owned_state_(window_owner ? nullptr : std::make_unique<SharedState>()),
+      state_(window_owner ? window_owner->state_ : *owned_state_),
+      settings_path_(settings_path),
+      allow_factory_reset_(allow_factory_reset),
+      devtools_path_(temporary_root.AppendASCII("devtools")),
       session_path_(std::move(session_path)),
       user_download_directory_(std::move(user_download_directory)),
       download_safe_browsing_key_(std::move(download_safe_browsing_key)),
-      session_writer_(base::ThreadPool::CreateSequencedTaskRunner(
-          {base::MayBlock(), base::TaskShutdownBehavior::BLOCK_SHUTDOWN})),
-      timeline_(std::move(timeline)),
-      timeline_loading_(defer_timeline),
+      session_writer_(window_owner
+          ? window_owner->session_writer_
+          : base::ThreadPool::CreateSequencedTaskRunner(
+                {base::MayBlock(), base::TaskShutdownBehavior::BLOCK_SHUTDOWN})),
       session_probe_url_(std::move(session_probe_url)),
       dark_(dark),
       smoke_(smoke),
       private_owner_(private_owner),
+      window_owner_(window_owner),
       os_crypt_(os_crypt),
-      startup_import_pending_(offer_startup_import),
       startup_import_probe_(std::move(startup_import_probe)) {
-  if (work)
-    contexts_.push_back(work);
-  if (personal)
-    contexts_.push_back(personal);
-  for (const auto& profile : extra_profiles)
-    contexts_.push_back(profile.get());
-  profiles_ = ReadContentProfiles(session).value();
+  state_.windows.push_back(this);
+  if (!window_owner_) {
+    timeline_ = std::move(timeline);
+    timeline_loading_ = defer_timeline;
+    startup_import_pending_ = offer_startup_import;
+    if (work)
+      contexts_.push_back(work);
+    if (personal)
+      contexts_.push_back(personal);
+    for (const auto& profile : extra_profiles)
+      contexts_.push_back(profile.get());
+    profiles_ = ReadContentProfiles(session).value();
+  } else {
+    selected_ = window_owner_->selected_;
+  }
   if (private_owner_)
     profiles_.resize(1);
   CHECK_EQ(profiles_.size(), contexts_.size());
@@ -2246,7 +2312,7 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
 #if BUILDFLAG(IS_WIN)
   // Settings > Interface language: a small app-wide store beside the
   // session, read before the shell builds its text.
-  if (!private_owner_ && !session_path_.empty()) {
+  if (!private_owner_ && !window_owner_ && !session_path_.empty()) {
     auto registry = base::MakeRefCounted<PrefRegistrySimple>();
     registry->RegisterStringPref(language::prefs::kApplicationLocale, std::string());
     PrefServiceFactory factory;
@@ -2259,7 +2325,7 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
   prototype::ApplyUiLanguage("en-US");
 #endif
   prototype::WorkspaceShell::Callbacks callbacks;
-  if (!private_owner_ && !session_path_.empty() && !smoke_) {
+  if (!private_owner_ && !window_owner_ && !session_path_.empty() && !smoke_) {
     auto registry = base::MakeRefCounted<PrefRegistrySimple>();
     for (const char* key : {"method", "device", "credential", "wrapped_key"})
       registry->RegisterStringPref(key, {});
@@ -2284,17 +2350,19 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
                              &WorkspaceLab::RunPeriodicBookmarkSync);
       lab->RunBookmarkSync();
     }, weak_factory_.GetWeakPtr()));
+  }
+  if (sync_prefs_) {
     callbacks.bookmark_sync_action = base::BindRepeating(
-        &WorkspaceLab::ConfigureBookmarkSync, weak_factory_.GetWeakPtr());
+        &WorkspaceLab::ConfigureBookmarkSync, Root().weak_factory_.GetWeakPtr());
     callbacks.bookmark_sync_appearance_changed = base::BindRepeating(
-        &WorkspaceLab::ScheduleBookmarkSync, weak_factory_.GetWeakPtr());
+        &WorkspaceLab::ScheduleBookmarkSync, Root().weak_factory_.GetWeakPtr());
     callbacks.bookmark_sync_status = base::BindRepeating([](WorkspaceLab* lab) {
       const auto& method = lab->sync_prefs_->GetString("method");
       if (method == "folder" || method == "dropbox")
         return prototype::T(u"Brak szyfrowania. Wyłącz synchronizację i połącz ponownie.") + u" " + lab->sync_status_;
       if (!lab->sync_status_.empty()) return lab->sync_status_;
       return prototype::T(u"Synchronizuj przestrzenie, otwarte karty i zakładki między urządzeniami.");
-    }, base::Unretained(this));
+    }, base::Unretained(&Root()));
     callbacks.bookmark_sync_enabled = base::BindRepeating([](WorkspaceLab* lab) {
       return !lab->sync_prefs_->GetString("method").empty();
     }, base::Unretained(this));
@@ -2349,7 +2417,7 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
   callbacks.private_mode = private_owner_ != nullptr;
   if (allow_factory_reset)
     callbacks.factory_reset = base::BindRepeating(&WorkspaceLab::RequestFactoryReset,
-                                                   weak_factory_.GetWeakPtr());
+                                                   Root().weak_factory_.GetWeakPtr());
   // Enhanced spell check needs Google's spelling service; Content has none.
   callbacks.hidden_preferences = {"online_spellcheck"};
   if (!private_owner_ && IsManagedExtensionSession()) {
@@ -2384,7 +2452,7 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
 #endif
 #endif
   const auto weak = weak_factory_.GetWeakPtr();
-  if (!private_owner_) {
+  if (!private_owner_ && !window_owner_) {
     for (auto& profile : contexts_) {
       if (!smoke_ && session_path_.empty())
         profile->InitializePrivateAdblock();
@@ -2755,6 +2823,19 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
       [](base::WeakPtr<WorkspaceLab> lab, size_t index, std::string target) {
         return lab && lab->MoveSidebarTab(index, std::move(target));
       }, weak);
+  if (!private_owner_) {
+    callbacks.move_tab_to_window = base::BindRepeating(
+        [](base::WeakPtr<WorkspaceLab> lab, size_t index, std::optional<gfx::Point> at) {
+          return lab && lab->MoveTabToNewWindow(index, at);
+        }, weak);
+    callbacks.settings_changed = base::BindRepeating(
+        [](base::WeakPtr<WorkspaceLab> lab) {
+          if (!lab || !lab->shell_)
+            return;
+          for (WorkspaceLab* sibling : lab->Siblings())
+            sibling->shell_->AdoptSettings(*lab->shell_);
+        }, weak);
+  }
   callbacks.split_tab = base::BindRepeating(
       [](base::WeakPtr<WorkspaceLab> lab, size_t index) {
         return lab && lab->SplitTab(index);
@@ -2912,7 +2993,7 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
             lab->OpenNightShiftSettings(nullptr, true);
         }, weak), palette, kNightShiftSpark));
   }
-  if (!private_owner_ && !session_path_.empty() && !smoke_) {
+  if (!private_owner_ && !window_owner_ && !session_path_.empty() && !smoke_) {
     WorkspaceWebApps::Host apps;
     apps.find_profile = base::BindRepeating(
         [](base::WeakPtr<WorkspaceLab> lab, std::string_view id) -> ProfileContext* {
@@ -2932,6 +3013,8 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
         }, weak);
     apps.open_in_browser = base::BindRepeating(
         [](base::WeakPtr<WorkspaceLab> lab, const std::string& profile, const GURL& url) {
+          if (lab)
+            lab = lab->FrontWindow().weak_factory_.GetWeakPtr();
           if (!lab || !lab->model_.active() || !lab->CanEditWorkspace())
             return;
           if (lab->model_.active()->profile_id != profile) {
@@ -2946,16 +3029,23 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
         }, weak);
     apps.main_window = base::BindRepeating(
         [](base::WeakPtr<WorkspaceLab> lab) -> views::Widget* {
-          return lab ? lab->widget_.get() : nullptr;
+          return lab ? lab->FrontWindow().widget_.get() : nullptr;
         }, weak);
     apps.changed = base::BindRepeating([](base::WeakPtr<WorkspaceLab> lab) {
-      if (lab && lab->web_app_install_button_ && lab->web_apps_) {
-        auto* button = static_cast<views::Button*>(lab->web_app_install_button_.get());
-        button->SetVisible(lab->web_apps_->CanOfferInstall());
+      if (!lab || !lab->web_apps_)
+        return;
+      // The offer is about the front window's page.
+      for (auto* window : lab->Windows()) {
+        if (!window->web_app_install_button_)
+          continue;
+        auto* button = static_cast<views::Button*>(window->web_app_install_button_.get());
+        button->SetVisible(window->IsFrontWindow() && lab->web_apps_->CanOfferInstall());
         button->SetTooltipText(lab->web_apps_->InstallOfferTitle());
       }
     }, weak);
     web_apps_ = std::make_unique<WorkspaceWebApps>(std::move(apps));
+  }
+  if (web_apps_) {
     web_app_install_button_ = trailing->AddChildView(std::make_unique<ContentToolbarButton>(
         kWebAppInstall, prototype::T(u"Zainstaluj aplikację"),
         base::BindRepeating([](base::WeakPtr<WorkspaceLab> lab) {
@@ -3039,7 +3129,7 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
   widget_->Init(std::move(params));
 #if BUILDFLAG(IS_WIN)
   prototype::SetWorkspaceStartupCloaked(widget_.get(), true);
-  if (!private_owner_ && !session_path_.empty()) {
+  if (!private_owner_ && !window_owner_ && !session_path_.empty()) {
     prototype::SetWorkspaceCommandHandler(
         widget_.get(),
         base::BindRepeating(
@@ -3052,38 +3142,44 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
   }
 #endif
   fullscreen_observation_.Observe(widget_.get());
-  media_access_ = std::make_unique<WorkspaceMediaAccess>(
-      *widget_, base::BindRepeating([](base::WeakPtr<WorkspaceLab> lab) {
-        return lab ? lab->web_contents() : nullptr;
-      }, weak),
-      base::BindRepeating([](base::WeakPtr<WorkspaceLab> lab) {
-        std::vector<content::WebContents*> pages;
-        if (lab) {
-          for (const auto& tab : lab->tabs_[lab->active_index_])
-            pages.push_back(tab.view ? tab.view->web_contents() : nullptr);
-        }
-        return pages;
-      }, weak),
-      base::BindRepeating([](base::WeakPtr<WorkspaceLab> lab, std::u16string text,
-                             std::vector<std::u16string> choices,
-                             size_t tab_count,
-                             std::u16string audio_option, bool desktop_sources,
-                             base::OnceCallback<void(std::optional<size_t>, bool)> answer) {
-        if (!lab) {
-          std::move(answer).Run(std::nullopt, false);
-          return;
-        }
-        const bool tab = !choices.empty();
-        lab->ShowPermissionPrompt(
-            tab ? prototype::T(u"Co udostępnić?")
-                : prototype::T(u"Zezwolić na przechwytywanie?"),
-            std::move(text),
-            tab ? prototype::T(u"Udostępnij") : prototype::T(u"Zezwól"),
-            desktop_sources ? PermissionPrompt::kDesktopSource
-                            : tab ? PermissionPrompt::kTabCapture : PermissionPrompt::kDeviceCapture,
-            std::move(choices), tab_count, std::move(audio_option), std::move(answer),
-            /*offer_remember=*/!tab);
-      }, weak));
+  if (!window_owner_) {
+    media_access_ = std::make_unique<WorkspaceMediaAccess>(
+        base::BindRepeating([](base::WeakPtr<WorkspaceLab> lab, content::WebContents* page) {
+          return lab && std::ranges::any_of(lab->Windows(), [page](auto* window) {
+            return !window->tab_elsewhere_ && window->web_contents() == page;
+          });
+        }, weak),
+        base::BindRepeating([](base::WeakPtr<WorkspaceLab> lab, content::WebContents* page) {
+          std::vector<content::WebContents*> pages;
+          if (lab) {
+            const auto* window = lab->WindowForPage(page);
+            for (const auto& tab : lab->tabs_[window->active_index_])
+              pages.push_back(tab.view ? tab.view->web_contents() : nullptr);
+          }
+          return pages;
+        }, weak),
+        base::BindRepeating([](base::WeakPtr<WorkspaceLab> lab, content::WebContents* page,
+                               std::u16string text,
+                               std::vector<std::u16string> choices,
+                               size_t tab_count,
+                               std::u16string audio_option, bool desktop_sources,
+                               base::OnceCallback<void(std::optional<size_t>, bool)> answer) {
+          if (!lab) {
+            std::move(answer).Run(std::nullopt, false);
+            return;
+          }
+          const bool tab = !choices.empty();
+          lab->WindowForPage(page)->ShowPermissionPrompt(
+              tab ? prototype::T(u"Co udostępnić?")
+                  : prototype::T(u"Zezwolić na przechwytywanie?"),
+              std::move(text),
+              tab ? prototype::T(u"Udostępnij") : prototype::T(u"Zezwól"),
+              desktop_sources ? PermissionPrompt::kDesktopSource
+                              : tab ? PermissionPrompt::kTabCapture : PermissionPrompt::kDeviceCapture,
+              std::move(choices), tab_count, std::move(audio_option), std::move(answer),
+              /*offer_remember=*/!tab);
+        }, weak));
+  }
   ArmCloseHandler();
   shell_->Attach(widget_.get(), this);
   shell_->SetNotificationsMenuVisible(!private_owner_);
@@ -3096,7 +3192,7 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
   downloads_ = std::make_unique<prototype::DownloadPanel>();
   downloads_->SetStartedCallback(base::BindRepeating(
       [](base::WeakPtr<WorkspaceLab> lab, std::u16string name) {
-        if (lab)
+        if (lab && lab->IsFrontWindow())
           lab->shell_->DownloadStarted(std::move(name));
       }, weak));
   downloads_->SetProgressCallback(base::BindRepeating(
@@ -3197,7 +3293,10 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
                       if (lab->close_after_download_deletions_ &&
                           lab->pending_download_deletions_ == 0) {
                         lab->close_after_download_deletions_ = false;
-                        lab->RequestClose();
+                        if (std::exchange(lab->close_window_after_save_, false))
+                          lab->CloseThisWindow();
+                        else
+                          lab->RequestClose();
                       }
                     },
                     lab, std::move(done)));
@@ -3206,6 +3305,13 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
           },
           weak));
 
+  if (window_owner_) {
+    window_owner_->shell_->AddUpdateFollower(*shell_);
+    shell_->SetMiddleClickClosesTabs(middle_click_closes_tabs_);
+    shell_->SetNotificationsMenuVisible(notifications_menu_visible_);
+    UpdateAssistantHostSettings();
+    return;
+  }
   if (const auto* removed = session.FindDict("removed_workspaces"))
     removed_workspaces_ = removed->Clone();
   if (const auto* deletions = session.FindDict("sync_deletions"))
@@ -3234,7 +3340,14 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
     if (system_notifications_ != static_cast<int>(SystemNotificationMode::kNever))
       EnsureSystemToastRegistration();
 #endif
-    dns_mode_ = session.FindInt("dns_mode").value_or(0);
+    tab_sleep_ = session.FindBool("tab_sleep").value_or(true);
+    tab_sleep_timer_.Start(
+        FROM_HERE, std::min(kTabSleepDelay.Get(), base::Minutes(5)),
+        base::BindRepeating(&WorkspaceLab::DiscardIdleTabs, base::Unretained(this),
+                            kTabSleepDelay.Get()));
+    memory_pressure_.emplace(base::MemoryPressureListenerTag::kBackgroundTabLoadingPolicy,
+                             static_cast<base::MemoryPressureListener*>(this));
+    dns_mode_ = session.FindInt("dns_mode").value_or(kDefaultDnsMode);
     if (const auto* templates = session.FindString("dns_templates"))
       dns_templates_ = *templates;
     if (dns_mode_ != 0)
@@ -3270,6 +3383,8 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
   }
   if (const auto* active = session.FindString("active_workspace"))
     restored_workspace_ = WorkspaceIndex(*active).value();
+  if (auto* windows = session.FindList("windows"))
+    restored_windows_ = std::move(*windows);
   if (defer_timeline)
     deferred_timeline_session_ = std::move(session);
 }
@@ -3311,7 +3426,8 @@ void WorkspaceLab::AppendWorkspace(Workspace workspace, const base::DictValue* e
   pins_.emplace_back();
   closed_tabs_.emplace_back();
   splits_.emplace_back();
-  selected_.push_back(0);
+  for (WorkspaceLab* window : state_.windows)
+    window->selected_.push_back(0);
   sleeping_.push_back(false);
   if (!entry) {
     AddTab(index);
@@ -3329,7 +3445,8 @@ void WorkspaceLab::AppendWorkspace(Workspace workspace, const base::DictValue* e
     tabs_[index].back().custom_title = std::move(tab.custom_title).value_or(std::u16string());
     tabs_[index].back().sync_id = std::move(tab.sync_id).value_or("");
   }
-  selected_[index] = static_cast<size_t>(*entry->FindInt("active"));
+  for (WorkspaceLab* window : state_.windows)
+    window->selected_[index] = static_cast<size_t>(*entry->FindInt("active"));
   sleeping_[index] = entry->FindBool("sleeping").value_or(false);
   auto split = ReadWorkspaceSplit(*entry, restored->size());
   CHECK(split);
@@ -3628,7 +3745,8 @@ void WorkspaceLab::CommitWorkspaceRemoval(std::string id, bool from_cloud) {
   const auto fallback = removed.was_active
                             ? model_.workspaces()[index == 0 ? 1 : 0].id
                             : model_.active()->id;
-  if (removed.was_active) {
+  // The snapshot describes the front window, which may not be this one.
+  if (*session.FindString("active_workspace") == id) {
     session.Set("active_workspace", fallback);
     session.FindDict(fallback)->Remove("sleeping");
   }
@@ -3661,18 +3779,9 @@ void WorkspaceLab::CommitWorkspaceRemoval(std::string id, bool from_cloud) {
           return;
         }
         const auto& id = removed.workspace.id;
-        if (lab->peek_workspace_id_ == id)
-          lab->DiscardPeek();
-        if (removed.was_active) {
-          CHECK(lab->controller_.Activate(fallback));
-        } else {
-          lab->preconnect_timer_.Stop();
-          lab->address_history_tasks_.TryCancelAll();
-          lab->shell_->CloseOverlays(true);
-          lab->ad_blocking_rules_panel_.reset();
-          lab->history_panel_.reset();
-          lab->passwords_panel_.reset();
-        }
+        lab->MoveOffWorkspace(index, fallback);
+        for (WorkspaceLab* window : lab->state_.windows)
+          window->CloseWorkspacePanels();
         lab->EraseWorkspaceAt(index);
         lab->removed_workspaces_.Set(id, removed.workspace.profile_id);
         for (const auto [host, target] : removed.link_rules)
@@ -3685,31 +3794,33 @@ void WorkspaceLab::CommitWorkspaceRemoval(std::string id, bool from_cloud) {
           lab->shell_->HideToast();
         }
         lab->RefreshShell();
-        lab->tabs_[lab->active_index_][lab->selected_[lab->active_index_]].view->RequestFocus();
+        lab->FocusSelectedTab();
       }, weak_factory_.GetWeakPtr(), index, fallback, std::move(removed), device));
 }
 
 void WorkspaceLab::EraseWorkspaceAt(size_t index) {
   const auto id = model_.workspaces()[index].id;
   CHECK_NE(active_index_, index);
-  if (peek_workspace_id_ == id)
-    DiscardPeek();
+  const auto fallback = model_.active() ? model_.active()->id : std::string();
+  for (WorkspaceLab* window : state_.windows)
+    window->MoveOffWorkspace(index, fallback);
   base::AutoReset<bool> updating(&updating_panes_, true);
   for (auto& tab : tabs_[index]) {
     HideTabView(*tab.view);
-    if (tab.view->parent())
-      tab.detached_view = shell_->content_host()->RemoveChildViewT(tab.view.get());
+    DetachTabView(tab);
   }
   const auto erase = [index](auto& list) { list.erase(list.begin() + index); };
   erase(tabs_);
   erase(closed_tabs_);
   erase(pins_);
   erase(splits_);
-  erase(selected_);
   erase(sleeping_);
   CHECK(model_.Remove(id));
-  if (index < active_index_)
-    --active_index_;
+  for (WorkspaceLab* window : state_.windows) {
+    erase(window->selected_);
+    if (index < window->active_index_)
+      --window->active_index_;
+  }
   imported_workspace_sources_.erase(id);
 }
 
@@ -3765,7 +3876,7 @@ bool WorkspaceLab::RestoreWorkspace(std::string id) {
           lab->AppendWorkspace(std::move(removed.workspace), &removed.session);
           if (removed.was_active) {
             CHECK(lab->controller_.Activate(id));
-            lab->tabs_[lab->active_index_][lab->selected_[lab->active_index_]].view->RequestFocus();
+            lab->FocusSelectedTab();
           }
         }
         lab->RefreshShell();
@@ -3917,35 +4028,29 @@ void WorkspaceLab::SaveProfileWorkspaceMove(std::string source, std::string dest
 
 void WorkspaceLab::ReplaceWorkspaceProfile(size_t index, const std::string& epoch,
                                            const base::DictValue* layout) {
-  base::AutoReset<bool> updating(&updating_panes_, true);
   const auto& id = model_.workspaces()[index].id;
-  if (peek_workspace_id_ == id)
-    DiscardPeek();
-  const bool active = index == active_index_;
-  // A global timeline Undo can own a copy of the previous profile's data.
-  shell_->HideToast();
-  if (active) {
-    shell_->CloseOverlays(true);
-    fingerprint_toolbar_->Close();
-    if (user_agent_toolbar_)
-      user_agent_toolbar_->Close();
-    CloseAdblockShield();
-    CancelPermissionPrompt();
-    media_access_->Stop();
-    preconnect_timer_.Stop();
-    address_history_tasks_.TryCancelAll();
-    shell_->ResetDownloadPresentation();
-    ad_blocking_rules_panel_.reset();
-    history_panel_.reset();
-    passwords_panel_.reset();
-    devtools_.reset();
-    Observe(nullptr);
-    shell_->SetPanes({}, {});
+  const auto showing = WindowsShowing(index);
+  for (WorkspaceLab* window : state_.windows) {
+    if (window->peek_workspace_id_ == id)
+      window->DiscardPeek();
+    // A global timeline Undo can own a copy of the previous profile's data.
+    window->shell_->HideToast();
   }
+  if (!showing.empty())
+    media_access_->Stop();
+  for (WorkspaceLab* window : showing) {
+    window->CloseWorkspacePanels();
+    window->fingerprint_toolbar_->Close();
+    if (window->user_agent_toolbar_)
+      window->user_agent_toolbar_->Close();
+    window->CloseAdblockShield();
+    window->shell_->ResetDownloadPresentation();
+    window->ClearPanes();
+  }
+  base::AutoReset<bool> updating(&updating_panes_, true);
   for (auto& tab : tabs_[index]) {
     HideTabView(*tab.view);
-    if (tab.view->parent())
-      tab.detached_view = shell_->content_host()->RemoveChildViewT(tab.view.get());
+    DetachTabView(tab);
   }
   tabs_[index].clear();
   closed_tabs_[index].clear();
@@ -3975,15 +4080,19 @@ void WorkspaceLab::ReplaceWorkspaceProfile(size_t index, const std::string& epoc
   } else {
     AddTab(index);
   }
-  if (active) {
-    ShowTab();
-    auto* profile = WorkspaceProfile(index);
-    downloads_->SetSource(
-        profile->GetDownloadManager(), base::UTF8ToUTF16(WorkspaceProfileName(index)),
+  for (WorkspaceLab* window : state_.windows)
+    window->selected_[index] = selected_[index];
+  for (WorkspaceLab* window : showing) {
+    base::AutoReset<bool> updating_window(&window->updating_panes_, true);
+    window->ShowTab();
+    window->downloads_->SetSource(
+        WorkspaceProfile(index)->GetDownloadManager(),
+        base::UTF8ToUTF16(WorkspaceProfileName(index)),
         {}, {}, {}, prototype::DownloadPanel::FileActions::kOpenRevealAndDelete);
-    MountSelectedDownloads();
-    tabs_[index][selected_[index]].view->RequestFocus();
+    window->MountSelectedDownloads();
   }
+  if (std::ranges::contains(showing, this))
+    FocusSelectedTab();
 }
 
 bool WorkspaceLab::RenameProfile(std::string id, std::string name) {
@@ -4013,9 +4122,11 @@ bool WorkspaceLab::RenameProfile(std::string id, std::string name) {
           return;
         if (ok) {
           lab->profiles_[index].name = std::move(name);
-          if (lab->WorkspaceProfileIndex(lab->active_index_) == index) {
+          for (WorkspaceLab* window : lab->state_.windows) {
+            if (lab->WorkspaceProfileIndex(window->active_index_) != index)
+              continue;
             auto* profile = lab->contexts_[index].get();
-            lab->downloads_->SetSource(
+            window->downloads_->SetSource(
                 profile->GetDownloadManager(),
                 base::UTF8ToUTF16(lab->profiles_[index].name), {}, {}, {},
                 prototype::DownloadPanel::FileActions::kOpenRevealAndDelete);
@@ -4047,7 +4158,8 @@ bool WorkspaceLab::RemoveProfile(std::string id, std::optional<bool> from_cloud)
   }
   const auto profile = std::ranges::find(profiles_, id, &ContentProfileInfo::id);
   const size_t index = profile - profiles_.begin();
-  if (PrivateSessionForProfile(index) || pending_private_windows_.contains(index) ||
+  if (Root().PrivateSessionForProfile(index) ||
+      Root().pending_private_windows_.contains(index) ||
       contexts_[index]->BlockingDownloadCount() ||
       (web_apps_ && web_apps_->HasOpenWindows(id))) {
     shell_->SetProfileStatus(prototype::T(
@@ -4131,9 +4243,7 @@ void WorkspaceLab::SaveCatalogueChange(base::DictValue session,
         lab->saving_catalogue_ = false;
         std::move(done).Run(ok);
         if (ok && lab) lab->ScheduleBookmarkSync();
-        if (!lab) return;
-        if (std::exchange(lab->close_after_catalogue_save_, false))
-          lab->RequestClose();
+        if (lab) lab->RunDeferredCloses();
       }, weak_factory_.GetWeakPtr(), std::move(done)));
 }
 
@@ -4166,6 +4276,7 @@ void WorkspaceLab::PublishProfile(ContentProfileInfo profile,
 }
 
 void WorkspaceLab::ConfigureProfileForWorkspace(ProfileContext& profile) {
+  const auto weak = Root().weak_factory_.GetWeakPtr();
 #if BUILDFLAG(IS_WIN)
   if (!profile.IsOffTheRecord()) {
     auto profile_id = base::BindRepeating(
@@ -4177,7 +4288,7 @@ void WorkspaceLab::ConfigureProfileForWorkspace(ProfileContext& profile) {
             }
           }
           return std::string();
-        }, weak_factory_.GetWeakPtr(), profile.GetWeakPtr());
+        }, weak, profile.GetWeakPtr());
     profile.SetWebNotificationPresenter(
         base::BindRepeating(
             [](base::WeakPtr<WorkspaceLab> lab, base::RepeatingCallback<std::string()> profile_id,
@@ -4193,25 +4304,29 @@ void WorkspaceLab::ConfigureProfileForWorkspace(ProfileContext& profile) {
               lab->PresentWebNotification(
                   std::move(owner), id, std::move(sender), std::move(title),
                   std::move(body), std::move(click), std::move(actions), std::move(dismiss));
-            }, weak_factory_.GetWeakPtr(), profile_id),
+            }, weak, profile_id),
         base::BindRepeating(
             [](base::WeakPtr<WorkspaceLab> lab, base::RepeatingCallback<std::string()> profile_id,
                const std::string& id) {
               CloseSystemToast(id);
-              if (lab && lab->shell_)
-                lab->shell_->RemoveWebNotification(profile_id.Run(), id);
-            }, weak_factory_.GetWeakPtr(), profile_id));
+              if (!lab)
+                return;
+              for (WorkspaceLab* window : lab->state_.windows) {
+                if (window->shell_)
+                  window->shell_->RemoveWebNotification(profile_id.Run(), id);
+              }
+            }, weak, profile_id));
   }
 #endif
   if (!profile.IsOffTheRecord() && !user_download_directory_.empty())
     profile.EnableUserDownloads(user_download_directory_,
                                 download_safe_browsing_key_);
   profile.site_permissions().SetClipboardReadPrompt(base::BindRepeating(
-      &WorkspaceLab::ShowClipboardReadPrompt, weak_factory_.GetWeakPtr()));
+      &WorkspaceLab::ShowClipboardReadPrompt, weak));
   profile.site_permissions().SetNotificationPrompt(base::BindRepeating(
-      &WorkspaceLab::ShowNotificationPrompt, weak_factory_.GetWeakPtr()));
+      &WorkspaceLab::ShowNotificationPrompt, weak));
   profile.site_permissions().SetSitePrompt(base::BindRepeating(
-      &WorkspaceLab::ShowSitePermissionPrompt, weak_factory_.GetWeakPtr()));
+      &WorkspaceLab::ShowSitePermissionPrompt, weak));
 }
 
 bool WorkspaceLab::CanImportBrowser() const {
@@ -4233,6 +4348,7 @@ void WorkspaceLab::ImportPasswordsCsv(
 }
 
 #include "workspace_bookmark_sync.inc"
+#include "workspace_windows.inc"
 
 void WorkspaceLab::ShowWelcome(bool first_run) {
   session_writer_->PostTaskAndReplyWithResult(
@@ -4705,13 +4821,14 @@ void WorkspaceLab::FinishBrowserImport(bool ok, std::string error) {
     RequestClose();
     return;
   }
-  if (std::exchange(close_after_catalogue_save_, false))
-    RequestClose();
+  RunDeferredCloses();
 }
 
 WorkspaceLab::~WorkspaceLab() {
+  // The other windows refer to this one's state.
+  sibling_windows_.clear();
 #if BUILDFLAG(IS_WIN)
-  if (!private_owner_)
+  if (!private_owner_ && !window_owner_)
     CloseAllSystemToasts();
 #endif
   for (auto& [id, dialog] : extension_dialogs_) {
@@ -4724,7 +4841,7 @@ WorkspaceLab::~WorkspaceLab() {
   if (extension_shortcut_target_ && widget_ && widget_->GetFocusManager())
     widget_->GetFocusManager()->UnregisterAccelerators(extension_shortcut_target_.get());
   fullscreen_observation_.Reset();
-  if (!private_owner_ && IsWorkspaceExtensionRuntime()) {
+  if (!private_owner_ && !window_owner_ && IsWorkspaceExtensionRuntime()) {
     for (const auto& context : contexts_)
       DispatchWorkspaceExtensionWindowEvent(*context, false, true);
   }
@@ -4734,9 +4851,10 @@ WorkspaceLab::~WorkspaceLab() {
   }
   if (pending_extension_tab_removal_)
     CompleteExtensionTabRemoval(false);
-  for (const auto& workspace : tabs_) {
-    for (const auto& tab : workspace) {
-      MarkWorkspaceExtensionTabWindowClosing(tab.extension_tab.get());
+  if (!window_owner_) {
+    for (const auto& workspace : tabs_) {
+      for (const auto& tab : workspace)
+        MarkWorkspaceExtensionTabWindowClosing(tab.extension_tab.get());
     }
   }
 #if BUILDFLAG(ENABLE_PRINTING)
@@ -4759,7 +4877,7 @@ WorkspaceLab::~WorkspaceLab() {
   web_store_update_timer_.Stop();
   web_store_update_.reset();
   private_sessions_.clear();
-  if (!private_owner_) {
+  if (!private_owner_ && !window_owner_) {
     for (const auto& context : contexts_) {
       context->site_permissions().SetClipboardReadPrompt({});
       context->site_permissions().SetNotificationPrompt({});
@@ -4771,7 +4889,8 @@ WorkspaceLab::~WorkspaceLab() {
   extension_popup_delegate_.reset();
   managed_cache_views_ = {};
   managed_cache_probe_host_.reset();
-  media_access_.reset();
+  if (!window_owner_)
+    media_access_.reset();
   adblock_count_subscription_ = {};
   extensions_toolbar_menu_widget_.reset();
   extensions_toolbar_menu_.reset();
@@ -4788,7 +4907,8 @@ WorkspaceLab::~WorkspaceLab() {
   assistant_toolbar_button_ = nullptr;
   extensions_toolbar_button_ = nullptr;
   web_store_install_button_ = nullptr;
-  web_apps_.reset();
+  if (!window_owner_)
+    web_apps_.reset();
   web_app_install_button_ = nullptr;
   pinned_extension_toolbar_ = nullptr;
   extension_toolbar_divider_ = nullptr;
@@ -4803,9 +4923,15 @@ WorkspaceLab::~WorkspaceLab() {
     assistant_ = nullptr;
     shell_->SetAssistantView(nullptr);
   }
+  if (window_owner_)
+    ReleaseAllViews();
+  elsewhere_view_ = nullptr;
   shell_.reset();
-  for (auto& tabs : tabs_)
-    tabs.clear();
+  if (!window_owner_) {
+    for (auto& tabs : tabs_)
+      tabs.clear();
+  }
+  std::erase(state_.windows, this);
   widget_->CloseNow();
 }
 
@@ -4813,7 +4939,7 @@ void WorkspaceLab::Start(base::OnceCallback<void(bool)> done,
                          base::OnceClosure quit_from_app_for_testing) {
   done_ = std::move(done);
   quit_from_app_for_testing_ = std::move(quit_from_app_for_testing);
-  if (private_owner_) {
+  if (private_owner_ || window_owner_) {
     StartWorkspace();
     return;
   }
@@ -4857,8 +4983,10 @@ void WorkspaceLab::Start(base::OnceCallback<void(bool)> done,
         base::BindRepeating(&WorkspaceLab::RebuildAdblockProfiles,
                             weak_factory_.GetWeakPtr()),
         base::BindRepeating([](base::WeakPtr<WorkspaceLab> lab) {
-          if (lab)
-            lab->shell_->RefreshAdBlockingPreferences();
+          if (!lab)
+            return;
+          for (WorkspaceLab* window : lab->state_.windows)
+            window->shell_->RefreshAdBlockingPreferences();
         }, weak_factory_.GetWeakPtr()));
     if (test_lists)
       adblock_filter_lists_->SetLoopbackSourceForTesting(loopback);
@@ -4881,7 +5009,8 @@ void WorkspaceLab::RebuildAdblockProfiles() {
       base::BindOnce([](base::WeakPtr<WorkspaceLab> lab, bool resume) {
         if (!lab || !lab->done_)
           return;
-        lab->shell_->RefreshAdBlockingPreferences();
+        for (WorkspaceLab* window : lab->state_.windows)
+          window->shell_->RefreshAdBlockingPreferences();
         if (resume)
           lab->StartWorkspace();
       }, weak_factory_.GetWeakPtr(), resume && !early_window));
@@ -4948,6 +5077,11 @@ void WorkspaceLab::StartWorkspace() {
   if (private_owner_) {
     SelectWorkspace(std::string(kWorkspaceIds[0]));
     shell_->OpenAddress(false);
+    return;
+  }
+  if (window_owner_) {
+    RestoreFullscreen();
+    ready_for_external_urls_ = true;
     return;
   }
   if (switches.HasSwitch(kNightShiftThemeProbe)) {
@@ -5153,16 +5287,9 @@ void WorkspaceLab::StartWorkspace() {
         lab->ScheduleBackgroundPages(base::Milliseconds(150));
       }, weak_factory_.GetWeakPtr());
 #endif
-  if (std::exchange(restore_window_fullscreen_, false)) {
-    // AppKit needs the main window and its content to be ready before
-    // entering a full-screen space during launch.
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce([](base::WeakPtr<WorkspaceLab> lab) {
-          if (lab && lab->widget_->IsVisible() && !lab->saving_session_)
-            lab->widget_->SetFullscreen(true);
-        }, weak_factory_.GetWeakPtr()));
-  }
+  RestoreFullscreen();
   ready_for_external_urls_ = true;
+  RestoreSiblingWindows();
   if (sync_prefs_ && !sync_prefs_->GetString("method").empty()) {
     sync_timer_.Start(FROM_HERE, base::Seconds(30), this,
                       &WorkspaceLab::RunPeriodicBookmarkSync);
@@ -5234,20 +5361,20 @@ bool WorkspaceLab::Activate(std::string_view workspace_id,
       devtools_.reset();
       shell_->SetPanes({}, {});
       for (auto& tab : tabs_[active_index_]) {
+        if (!HostsView(tab.view))
+          continue;
         if (tab.view->GetVisible())
           HideTabView(*tab.view);
 #if BUILDFLAG(IS_MAC)
         // Remove the native surface from this window without destroying the
         // WebContents or the tab's navigation state.
-        if (tab.view->parent()) {
-          tab.detached_view =
-              shell_->content_host()->RemoveChildViewT(tab.view.get());
-        }
+        DetachTabView(tab);
 #endif
       }
     }
     active_index_ = index;
-    sleeping_[index] = false;
+    if (!parked_)
+      sleeping_[index] = false;
     ShowTab();
 #if BUILDFLAG(IS_WIN)
     // After the switch animation, so the new pages don't take its frames.
@@ -5450,9 +5577,16 @@ bool WorkspaceLab::RunShortcut(std::string id, bool show_tab_switcher) {
   if (id == "toggle_window_fullscreen") {
     if (!ExitPageFullscreen()) {
       widget_->SetFullscreen(!widget_->IsFullscreen());
-      shell_->SetWindowFullscreen(widget_->IsFullscreen());
+      shell_->SetWindowFullscreen(IsInFullscreen(*widget_));
     }
     return true;
+  }
+  if (tab_elsewhere_ && !PeekPage() &&
+      (id == "find" || id == "save_pdf" || id == "print" || id == "print_system" ||
+       id == "project_split" || id == "split" || id == "close_split" ||
+       id.starts_with("devtools"))) {
+    // These work on the page itself, so it moves to this window first.
+    ShowTabHere();
   }
   if (id == "assistant" || id == "assistant_hover")
     return ShowAssistant(id == "assistant_hover");
@@ -5461,6 +5595,8 @@ bool WorkspaceLab::RunShortcut(std::string id, bool show_tab_switcher) {
   if (id == "private_window") {
     return OpenPrivateWindow();
   }
+  if (id == "new_window")
+    return OpenWindow();
   if (id == "night_shift_settings")
     return OpenNightShiftSettings();
   if (id == "reload_workspace_icons")
@@ -5834,7 +5970,7 @@ bool WorkspaceLab::OpenDownloads() {
 }
 
 void WorkspaceLab::MountSelectedDownloads() {
-  if (!model_.active() || tabs_.size() <= active_index_)
+  if (!model_.active() || tab_elsewhere_ || parked_ || tabs_.size() <= active_index_)
     return;
   auto& tabs = tabs_[active_index_];
   const size_t index = selected_[active_index_];
@@ -5845,7 +5981,8 @@ void WorkspaceLab::MountSelectedDownloads() {
 
 void WorkspaceLab::DownloadCompleted(std::string guid, std::u16string name) {
   shell_->DownloadFinished();
-  shell_->ShowToast(prototype::T(u"Pobrano "), std::move(name), {});
+  if (IsFrontWindow())
+    shell_->ShowToast(prototype::T(u"Pobrano "), std::move(name), {});
   if (download_probe_active_) {
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(&WorkspaceLab::AdvanceDownloadProbe,
@@ -5866,10 +6003,12 @@ bool WorkspaceLab::HandleNativeMenuCommand(gfx::NativeWindow key,
   for (auto native : {key, main}) {
     if (!native)
       continue;
-    if (owns_window(*this, native)) {
-      target = this;
-      break;
+    for (auto* window : Windows()) {
+      if (owns_window(*window, native))
+        target = window;
     }
+    if (target)
+      break;
     for (const auto& [source, session] : private_sessions_) {
       auto child = std::ranges::find_if(session->windows,
           [&](const auto& window) {
@@ -5883,13 +6022,14 @@ bool WorkspaceLab::HandleNativeMenuCommand(gfx::NativeWindow key,
     if (target)
       break;
   }
-  if (!target && (command == "private_window" || command == "about" ||
-                  command == "new_tab" || command == "reopen_window")) {
-    target = this;
+  if (!target && (command == "private_window" || command == "new_window" ||
+                  command == "about" || command == "new_tab" ||
+                  command == "reopen_window")) {
+    target = &FrontWindow();
   }
-  if (!target && command == "night_shift_settings" && widget_->IsVisible() &&
-      private_sessions_.empty()) {
-    target = this;
+  if (!target && command == "night_shift_settings" &&
+      FrontWindow().widget_->IsVisible() && private_sessions_.empty()) {
+    target = &FrontWindow();
   }
   if (!target || !target->done_ || !target->model_.active() ||
       !target->CanEditWorkspace()) {
@@ -5918,6 +6058,8 @@ bool WorkspaceLab::HandleNativeMenuCommand(gfx::NativeWindow key,
     if (!validate) {
       const int step = command == "page_zoom_in" ? 1 :
                        command == "page_zoom_out" ? -1 : 0;
+      if (ZoomPdf(*page, step))
+        return true;
       const int percent = ZoomWorkspacePage(*page, step);
       target->shell_->ShowPageZoomLevel(percent, page->GetContainerBounds());
     }
@@ -5956,6 +6098,8 @@ bool WorkspaceLab::HandleNativeMenuCommand(gfx::NativeWindow key,
     return false;
   }
   if (command == "import" && !target->CanImportBrowser())
+    return false;
+  if (command == "new_window" && Windows().size() >= kMaxContentWindows)
     return false;
   if (command == "timeline" && !target->timeline_settings_ready_)
     return false;
@@ -5997,7 +6141,8 @@ void WorkspaceLab::SetNativeMenuProbe(
 bool WorkspaceLab::OpenPrivateWindow() {
   if (private_owner_)
     return private_owner_->OpenPrivateWindowForProfile(private_source_index_);
-  return model_.active() && OpenPrivateWindowForProfile(WorkspaceProfileIndex(active_index_));
+  return model_.active() &&
+         Root().OpenPrivateWindowForProfile(WorkspaceProfileIndex(active_index_));
 }
 
 WorkspaceLab::PrivateSession* WorkspaceLab::PrivateSessionForProfile(size_t source) const {
@@ -6496,6 +6641,11 @@ void WorkspaceLab::PromptExtensionPermissions(
     const extensions::PermissionSet& permissions,
     content::WebContents* source,
     base::OnceCallback<void(bool)> answer) {
+  if (auto& window = ExtensionWindow(profile); &window != this) {
+    window.PromptExtensionPermissions(profile, extension, permissions, source,
+                                      std::move(answer));
+    return;
+  }
   const bool from_active_popup = source && extension_popup_widget_ &&
       !extension_popup_widget_->IsClosed() && extension_popup_widget_->IsActive() &&
       extension_popup_view_->web_contents() == source &&
@@ -6547,6 +6697,11 @@ void WorkspaceLab::PromptExtensionPermissions(
 void WorkspaceLab::ShowClipboardReadPrompt(
     content::RenderFrameHost& frame,
     base::OnceCallback<void(bool, bool)> answer) {
+  if (auto* window = WindowForPage(content::WebContents::FromRenderFrameHost(&frame));
+      window != this) {
+    window->ShowClipboardReadPrompt(frame, std::move(answer));
+    return;
+  }
   auto* page = web_contents();
   if (!page || page->GetPrimaryMainFrame() != &frame) {
     std::move(answer).Run(false, false);
@@ -6568,6 +6723,10 @@ void WorkspaceLab::ShowSitePermissionPrompt(
     content::RenderFrameHost& frame, std::string_view key, bool offer_remember,
     base::OnceCallback<void(bool, bool)> answer) {
   auto* page = content::WebContents::FromRenderFrameHost(&frame);
+  if (auto* window = WindowForPage(page); window != this) {
+    window->ShowSitePermissionPrompt(frame, key, offer_remember, std::move(answer));
+    return;
+  }
   if (!page || page != web_contents() || !widget_ || !widget_->IsActive() ||
       page->GetVisibility() != content::Visibility::VISIBLE) {
     std::move(answer).Run(false, false);
@@ -6606,6 +6765,11 @@ void WorkspaceLab::ShowSitePermissionPrompt(
 void WorkspaceLab::ShowNotificationPrompt(
     content::RenderFrameHost& frame,
     base::OnceCallback<void(bool, bool)> answer) {
+  if (auto* window = WindowForPage(content::WebContents::FromRenderFrameHost(&frame));
+      window != this) {
+    window->ShowNotificationPrompt(frame, std::move(answer));
+    return;
+  }
   auto* page = web_contents();
   if (!page || page->GetPrimaryMainFrame() != &frame || !widget_ ||
       !widget_->IsActive()) {
@@ -7997,8 +8161,10 @@ void WorkspaceLab::ClearData(size_t profile, BrowsingDataSelection selection) {
   }
   clearing_profile_ = profile;
   // An earlier undo must not restore browsing records cleared here.
-  if (selection.history || selection.time_machine.value_or(false))
-    shell_->HideToast();
+  if (selection.history || selection.time_machine.value_or(false)) {
+    for (WorkspaceLab* window : state_.windows)
+      window->shell_->HideToast();
+  }
   address_history_tasks_.TryCancelAll();
   if (shell_->address_visible())
     shell_->CloseOverlays(true);
@@ -8102,8 +8268,12 @@ void WorkspaceLab::OnBrowsingDataRemoverDone(uint64_t failed_data_types) {
   data_remover_.Reset();
   const auto profile = *clearing_profile_;
   clearing_profile_.reset();
-  favicon_tasks_.TryCancelAll();
-  cached_favicons_.clear();
+  for (WorkspaceLab* window : state_.windows) {
+    window->favicon_tasks_.TryCancelAll();
+    window->cached_favicons_.clear();
+    if (window->history_panel_)
+      window->history_panel_->RefreshClosedTabs();
+  }
   RefreshShell();
   shell_->SetBrowsingDataBusy(false);
   const bool failed = std::exchange(clear_data_failed_, false) || failed_data_types;
@@ -8274,7 +8444,7 @@ bool WorkspaceLab::DeferPeekClose(base::OnceClosure follow_up) {
           std::move(follow_up).Run();
         else {
           lab->widget_->Activate();
-          lab->tabs_[lab->active_index_][lab->selected_[lab->active_index_]].view->RequestFocus();
+          lab->FocusSelectedTab();
         }
       }, weak_factory_.GetWeakPtr(), std::move(follow_up)));
   return true;
@@ -8298,7 +8468,7 @@ void WorkspaceLab::ClosePeek() {
     return;
   DiscardPeek();
   widget_->Activate();
-  tabs_[active_index_][selected_[active_index_]].view->RequestFocus();
+  FocusSelectedTab();
 }
 
 bool WorkspaceLab::PromotePeek(bool split) {
@@ -8320,7 +8490,7 @@ bool WorkspaceLab::PromotePeek(bool split) {
   SelectWorkspace(std::move(workspace));
   CHECK_EQ(active_index_, *target);
   auto& tabs = tabs_[*target];
-  tab.extension_tab = CreateWorkspaceExtensionTab(*WorkspaceProfile(*target), *this);
+  tab.extension_tab = CreateWorkspaceExtensionTab(*WorkspaceProfile(*target), Root());
   SetWorkspaceExtensionTabPage(tab.extension_tab.get(), tab.view->web_contents());
   tabs.push_back(std::move(tab));
   if (split)
@@ -8465,6 +8635,12 @@ void WorkspaceLab::PresentWebNotification(
     std::u16string body, base::RepeatingClosure click,
     std::vector<std::pair<std::u16string, base::RepeatingClosure>> actions,
     base::RepeatingClosure dismiss) {
+  if (auto& window = FrontWindow(); &window != this) {
+    window.PresentWebNotification(std::move(profile), id, std::move(sender),
+                                  std::move(title), std::move(body), std::move(click),
+                                  std::move(actions), std::move(dismiss));
+    return;
+  }
   // The in-app center keeps every notification; a Windows toast mirrors it
   // when the in-app banner could go unseen.
   const auto mode = static_cast<SystemNotificationMode>(system_notifications_);
@@ -8958,9 +9134,13 @@ void WorkspaceLab::OpenExternalUrl(GURL url) {
       startup_external_urls_.push_back(std::move(url));
     return;
   }
+  if (auto& window = FrontWindow(); &window != this) {
+    window.OpenExternalUrl(std::move(url));
+    return;
+  }
   if (!CanEditWorkspace())
     return;
-  const bool opened = prototype::IsLocalHtmlUrl(url)
+  const bool opened = prototype::IsLocalDocumentUrl(url)
       ? Navigate(url, /*new_tab=*/true)
       : OpenLink(url, model_.active()->id, /*new_tab=*/true, /*split=*/false);
   if (!opened)
@@ -8980,7 +9160,7 @@ bool WorkspaceLab::Navigate(const GURL& url, bool new_tab) {
       !web_contents() ||
       !url.is_valid() ||
       (!url.SchemeIsHTTPOrHTTPS() && !prototype::IsNativePageTabUrl(url) &&
-       !prototype::IsLocalHtmlUrl(url)) ||
+       !prototype::IsLocalDocumentUrl(url)) ||
       url.has_username() || url.has_password()) {
     return false;
   }
@@ -8996,6 +9176,8 @@ bool WorkspaceLab::Navigate(const GURL& url, bool new_tab) {
 
 WorkspaceExtensionTab* WorkspaceLab::CreateExtensionTab(
     content::BrowserContext& profile, const GURL& url, bool active) {
+  if (auto& window = ExtensionWindow(profile); &window != this)
+    return window.CreateExtensionTab(profile, url, active);
   if (smoke_ || !CanEditWorkspace())
     return nullptr;
   size_t workspace = active_index_;
@@ -9096,6 +9278,8 @@ bool WorkspaceLab::UpdateExtensionTab(WorkspaceExtensionTab& target,
                                       const GURL& url, bool active,
                                       std::optional<bool> muted,
                                       std::string_view extension_id) {
+  if (auto& window = ExtensionTabWindow(target); &window != this)
+    return window.UpdateExtensionTab(target, url, active, muted, extension_id);
   const auto position = ExtensionTabPosition(target);
   if (smoke_ || private_owner_ || !CanEditWorkspace() || !position)
     return false;
@@ -9168,70 +9352,151 @@ bool WorkspaceLab::ReloadExtensionTab(WorkspaceExtensionTab& target,
   return true;
 }
 
+bool WorkspaceLab::CanDiscardTab(size_t workspace, size_t index) const {
+  const auto& tab = tabs_[workspace][index];
+  // Another window may show it, or only say that it is shown elsewhere.
+  if (std::ranges::any_of(Windows(), [&](const auto* window) {
+        return workspace == window->active_index_ && window->selected_[workspace] == index;
+      })) {
+    return false;
+  }
+  auto* page = tab.view->web_contents();
+  if (!page || page->GetVisibility() != content::Visibility::HIDDEN ||
+      page->IsLoading() || page->NeedToFireBeforeUnload() ||
+      page->IsCurrentlyAudible() || page->IsBeingCaptured() ||
+      media_access_->IsCapturing(page) || page->HasPictureInPictureVideo() ||
+      page->HasPictureInPictureDocument()) {
+    return false;
+  }
+  auto& controller = page->GetController();
+  const auto* entry = controller.GetLastCommittedEntry();
+  return !controller.IsInitialNavigation() && !controller.GetPendingEntry() && entry &&
+         CanRestoreWorkspaceURL(page->GetLastCommittedURL()) &&
+         !content::ZitterHistoryEntryHasPost(*entry);
+}
+
+void WorkspaceLab::DiscardTab(Tab& tab) {
+  // Keep Chromium's controller and session storage snapshot off the view.
+  // The replacement has no renderer until it is shown or explicitly loaded.
+  auto* page = tab.view->web_contents();
+  content::WebContents::CreateParams params(page->GetBrowserContext());
+  params.initially_hidden = true;
+  params.desired_renderer_state = content::WebContents::CreateParams::kNoRendererProcess;
+  params.last_active_time = page->GetLastActiveTime();
+  params.last_active_time_ticks = page->GetLastActiveTimeTicks();
+  auto replacement = content::WebContents::Create(params);
+  replacement->GetController().CopyStateFrom(&page->GetController(),
+                                              /*needs_reload=*/true);
+  replacement->SetWasDiscarded(true);
+  page->AboutToBeDiscarded(replacement.get());
+  tab.deferred_url = page->GetLastCommittedURL();
+  tab.deferred_title = page->GetController().GetLastCommittedEntry()->GetTitleForDisplay();
+  tab.native_muted = page->IsAudioMuted();
+  tab.discarded_page = std::move(replacement);
+  SetWorkspaceExtensionTabPage(tab.extension_tab.get(), nullptr);
+  tab.view->SetWebContents(nullptr);
+}
+
 WorkspaceExtensionTab* WorkspaceLab::DiscardExtensionTab(
     content::BrowserContext& profile, WorkspaceExtensionTab* target) {
   if (smoke_ || private_owner_ || !CanEditWorkspace())
     return nullptr;
 
   Tab* candidate = nullptr;
-  content::WebContents* oldest = nullptr;
+  base::TimeTicks oldest;
   for (size_t workspace = 0; workspace < tabs_.size(); ++workspace) {
     if (WorkspaceProfile(workspace) != &profile)
       continue;
     for (size_t index = 0; index < tabs_[workspace].size(); ++index) {
       auto& tab = tabs_[workspace][index];
       if (!tab.extension_tab || (target && tab.extension_tab.get() != target) ||
-          (workspace == active_index_ && selected_[workspace] == index)) {
+          !CanDiscardTab(workspace, index)) {
         continue;
       }
 #if BUILDFLAG(IS_WIN)
       if (!target && IsProfileFavorite(workspace, tab))
         continue;
 #endif
-      auto* page = tab.view->web_contents();
-      if (!page || page->GetVisibility() != content::Visibility::HIDDEN ||
-          page->IsLoading() || page->NeedToFireBeforeUnload() ||
-          page->IsCurrentlyAudible() || page->IsBeingCaptured() ||
-          media_access_->IsCapturing(page) || page->HasPictureInPictureVideo() ||
-          page->HasPictureInPictureDocument()) {
-        continue;
-      }
-      auto& controller = page->GetController();
-      const auto* entry = controller.GetLastCommittedEntry();
-      if (controller.IsInitialNavigation() || controller.GetPendingEntry() ||
-          !entry || !CanRestoreWorkspaceURL(page->GetLastCommittedURL()) ||
-          content::ZitterHistoryEntryHasPost(*entry)) {
-        continue;
-      }
-      if (!oldest || page->GetLastActiveTimeTicks() < oldest->GetLastActiveTimeTicks()) {
+      const auto active = tab.view->web_contents()->GetLastActiveTimeTicks();
+      if (!candidate || active < oldest) {
         candidate = &tab;
-        oldest = page;
+        oldest = active;
       }
     }
   }
   if (!candidate)
     return nullptr;
-
-  // Keep Chromium's controller and session storage snapshot off the view.
-  // The replacement has no renderer until it is shown or explicitly loaded.
-  content::WebContents::CreateParams params(&profile);
-  params.initially_hidden = true;
-  params.desired_renderer_state = content::WebContents::CreateParams::kNoRendererProcess;
-  params.last_active_time = oldest->GetLastActiveTime();
-  params.last_active_time_ticks = oldest->GetLastActiveTimeTicks();
-  auto replacement = content::WebContents::Create(params);
-  replacement->GetController().CopyStateFrom(&oldest->GetController(),
-                                              /*needs_reload=*/true);
-  replacement->SetWasDiscarded(true);
-  oldest->AboutToBeDiscarded(replacement.get());
-  candidate->deferred_url = oldest->GetLastCommittedURL();
-  candidate->deferred_title =
-      oldest->GetController().GetLastCommittedEntry()->GetTitleForDisplay();
-  candidate->discarded_page = std::move(replacement);
-  SetWorkspaceExtensionTabPage(candidate->extension_tab.get(), nullptr);
-  candidate->view->SetWebContents(nullptr);
+  DiscardTab(*candidate);
   RefreshShell();
   return candidate->extension_tab.get();
+}
+
+void WorkspaceLab::DiscardIdleTabs(base::TimeDelta idle) {
+  if (!tab_sleep_ || smoke_ || private_owner_ || !done_ || !CanEditWorkspace())
+    return;
+  using Capability = content::WebContentsCapabilityType;
+  const auto cutoff = base::TimeTicks::Now() - idle;
+  bool discarded = false;
+  for (size_t workspace = 0; workspace < tabs_.size(); ++workspace) {
+    for (size_t index = 0; index < tabs_[workspace].size(); ++index) {
+      auto& tab = tabs_[workspace][index];
+      // Pinned tabs and favorites stay ready by design.
+      if (!tab.pin.empty() || !CanDiscardTab(workspace, index))
+        continue;
+      auto* page = tab.view->web_contents();
+      if (page->GetLastActiveTimeTicks() > cutoff ||
+          content::DevToolsAgentHost::IsDebuggerAttached(page) ||
+          std::ranges::any_of(
+              std::to_array({Capability::kUSB, Capability::kBluetoothConnected,
+                             Capability::kBluetoothScanning, Capability::kHID,
+                             Capability::kSerial, Capability::kGeolocation}),
+              [page](auto capability) { return page->IsCapabilityActive(capability); })) {
+        continue;
+      }
+      DiscardTab(tab);
+      discarded = true;
+    }
+  }
+  if (discarded)
+    RefreshShell();
+}
+
+void WorkspaceLab::OnMemoryPressure(base::MemoryPressureLevel level) {
+  if (level != base::MEMORY_PRESSURE_LEVEL_CRITICAL)
+    return;
+  // Closing pages here would re-enter whoever reported the pressure.
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(&WorkspaceLab::DiscardIdleTabs, weak_factory_.GetWeakPtr(),
+                                base::Minutes(10)));
+}
+
+void WorkspaceLab::OnPageUnresponsive(content::WebContents* page,
+                                      content::RenderWidgetHost* widget,
+                                      base::RepeatingClosure keep_waiting) {
+  // Ask again after the next timeout unless the user stops the page.
+  keep_waiting.Run();
+  if (page != web_contents())
+    return;
+  unresponsive_page_ = page->GetWeakPtr();
+  shell_->ShowToast(
+      prototype::T(u"Strona nie odpowiada: "),
+      base::UTF8ToUTF16(page->GetLastCommittedURL().GetHost()),
+      base::BindOnce(
+          [](base::WeakPtr<content::WebContents> page, int process) {
+            auto* host = content::RenderProcessHost::FromID(
+                content::ChildProcessId(process));
+            if (page && host)
+              host->Shutdown(content::RESULT_CODE_HUNG);
+          },
+          page->GetWeakPtr(), widget->GetProcess()->GetID().value()),
+      prototype::T(u"Zatrzymaj stronę"), base::Seconds(12));
+}
+
+void WorkspaceLab::OnPageResponsive(content::WebContents* page) {
+  if (unresponsive_page_.get() == page) {
+    unresponsive_page_.reset();
+    shell_->HideToast();
+  }
 }
 
 bool WorkspaceLab::NavigateExtensionTabHistory(WorkspaceExtensionTab& target,
@@ -9248,6 +9513,8 @@ bool WorkspaceLab::MoveExtensionTabs(
     content::BrowserContext& profile,
     base::span<WorkspaceExtensionTab* const> targets,
     int index) {
+  if (auto& window = ExtensionWindow(profile); &window != this)
+    return window.MoveExtensionTabs(profile, targets, index);
   if (smoke_ || private_owner_ || !CanEditWorkspace())
     return false;
   // Plan the whole batch using the same flattened order as tabs.query.
@@ -9329,6 +9596,7 @@ bool WorkspaceLab::MoveExtensionTabs(
     }
     auto moved = DetachTab(source, from, /*show=*/false);
     auto& destination_tabs = tabs_[destination];
+    TabListEdit edit(*this, destination);
     if (selected_[destination] >= to)
       ++selected_[destination];
     for (size_t& pane : splits_[destination].tabs) {
@@ -9359,6 +9627,10 @@ bool WorkspaceLab::MoveExtensionTabs(
 void WorkspaceLab::RemoveExtensionTabs(
     base::span<WorkspaceExtensionTab* const> targets,
     base::OnceCallback<void(bool)> done) {
+  if (auto& window = FrontWindow(); &window != this) {
+    window.RemoveExtensionTabs(targets, std::move(done));
+    return;
+  }
   if (smoke_ || private_owner_ || !CanEditWorkspace()) {
     std::move(done).Run(false);
     return;
@@ -9408,7 +9680,7 @@ void WorkspaceLab::CommitExtensionTabRemoval(
   }
   RefreshShell();
   if (active_removed)
-    tabs_[active_index_][selected_[active_index_]].view->RequestFocus();
+    FocusSelectedTab();
   RecordTimeline(true);
   if (timeline_dirty_)
     PersistTimeline();
@@ -9502,7 +9774,8 @@ bool WorkspaceLab::StartPdfExport(const prototype::PrintOptions& options,
 bool WorkspaceLab::ShowPdfPrintSheet() {
   auto* page = web_contents();
   if (!CanEditWorkspace() || pdf_export_ || !page || page->IsLoading() ||
-      !page->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() ||
+      (!page->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() &&
+       !page->GetLastCommittedURL().SchemeIsFile()) ||
       !widget_->IsVisible()) {
     return false;
   }
@@ -10046,10 +10319,7 @@ void WorkspaceLab::ApplySecureDns() {
   const auto mode = dns_mode_ == 2 && config ? net::SecureDnsMode::kSecure
                     : dns_mode_ >= 1           ? net::SecureDnsMode::kAutomatic
                                                : net::SecureDnsMode::kOff;
-  content::GetNetworkService()->ConfigureStubHostResolver(
-      net::InsecureDnsMode::kEnabledPlatform, /*happy_eyeballs_v3_enabled=*/false, mode,
-      config.value_or(net::DnsOverHttpsConfig()),
-      /*additional_dns_types_enabled=*/true, /*fallback_doh_nameservers=*/{});
+  SetSecureDns(mode, config.value_or(net::DnsOverHttpsConfig()));
 }
 
 BrowserPreferences WorkspaceLab::ReadPreferences() const {
@@ -10169,6 +10439,8 @@ BrowserPreferences WorkspaceLab::ReadPreferences() const {
   }
   settings["image_link_previews"] = {.value = image_link_previews_,
                                      .editable = CanEditWorkspace() && !private_owner_};
+  settings["tab_sleep"] = {.value = tab_sleep_,
+                           .editable = CanEditWorkspace() && !private_owner_};
   settings["shift_click_peek"] = {.value = shift_click_peek_, .editable = true};
   settings["clean_address_copies"] = {
       .value = CleanAddressCopies(), .editable = !private_owner_};
@@ -10339,7 +10611,8 @@ bool WorkspaceLab::WritePreference(std::string key, int value) {
     if (private_owner_ || !CanEditWorkspace())
       return false;
     middle_click_closes_tabs_ = value == 1;
-    shell_->SetMiddleClickClosesTabs(middle_click_closes_tabs_);
+    for (WorkspaceLab* window : state_.windows)
+      window->shell_->SetMiddleClickClosesTabs(middle_click_closes_tabs_);
     PersistWorkspaceChanges();
     return true;
   }
@@ -10347,7 +10620,8 @@ bool WorkspaceLab::WritePreference(std::string key, int value) {
     if (private_owner_ || !CanEditWorkspace())
       return false;
     notifications_menu_visible_ = value == 1;
-    shell_->SetNotificationsMenuVisible(notifications_menu_visible_);
+    for (WorkspaceLab* window : state_.windows)
+      window->shell_->SetNotificationsMenuVisible(notifications_menu_visible_);
     PersistWorkspaceChanges();
     return true;
   }
@@ -10362,6 +10636,13 @@ bool WorkspaceLab::WritePreference(std::string key, int value) {
     if (private_owner_ || !CanEditWorkspace())
       return false;
     image_link_previews_ = value == 1;
+    PersistWorkspaceChanges();
+    return true;
+  }
+  if (key == "tab_sleep") {
+    if (private_owner_ || !CanEditWorkspace())
+      return false;
+    tab_sleep_ = value == 1;
     PersistWorkspaceChanges();
     return true;
   }
@@ -10679,7 +10960,7 @@ void WorkspaceLab::SelectWorkspace(std::string id) {
   if (!saving_session_ && !saving_catalogue_ && !before_unload_batch_.pending() &&
       controller_.Activate(id)) {
     RefreshShell();
-    tabs_[active_index_][selected_[active_index_]].view->RequestFocus();
+    FocusSelectedTab();
     if (waking)
       PersistWorkspaceChanges();
   }
@@ -10966,8 +11247,12 @@ void WorkspaceLab::SleepOtherWorkspaces() {
   std::vector<size_t> targets;
   std::vector<content::WebContents*> pages;
   for (size_t index = 0; index < tabs_.size(); ++index) {
-    if (index == active_index_ || sleeping_[index] || WorkspaceHasCapture(index))
+    if (sleeping_[index] || WorkspaceHasCapture(index) ||
+        std::ranges::any_of(Windows(), [index](const auto* window) {
+          return window->active_index_ == index;
+        })) {
       continue;
+    }
     targets.push_back(index);
     auto workspace_pages = WorkspacePages(index);
     pages.insert(pages.end(), workspace_pages.begin(), workspace_pages.end());
@@ -10993,16 +11278,16 @@ bool WorkspaceLab::CommitWorkspaceSleep(size_t workspace) {
     return false;
   }
   const bool switching = workspace == active_index_;
+  const auto next = model_.workspaces()[(workspace + 1) % tabs_.size()].id;
   if (switching) {
     if (tabs_.size() < 2)
       return false;
-    const size_t next = (workspace + 1) % tabs_.size();
-    if (!controller_.Activate(model_.workspaces()[next].id))
+    if (!controller_.Activate(next))
       return false;
   }
 
-  if (peek_workspace_id_ == model_.workspaces()[workspace].id)
-    DiscardPeek();
+  for (WorkspaceLab* window : state_.windows)
+    window->MoveOffWorkspace(workspace, next);
   for (auto& tab : tabs_[workspace]) {
     auto* page = tab.view->web_contents();
     if (!page)
@@ -11025,71 +11310,96 @@ bool WorkspaceLab::CommitWorkspaceSleep(size_t workspace) {
   sleeping_[workspace] = true;
   RefreshShell();
   if (switching)
-    tabs_[active_index_][selected_[active_index_]].view->RequestFocus();
+    FocusSelectedTab();
   PersistWorkspaceChanges();
   return true;
 }
 
 WorkspaceLab::Tab WorkspaceLab::MakeTab(size_t workspace, views::View* host) {
   const uint64_t id = next_tab_id_++;
+  // The tab can move to another window, so callbacks ask which one shows it.
+  const auto window = TabWindow(id);
   auto owned = std::make_unique<WorkspaceWebView>(WorkspaceProfile(workspace),
           media_access_->GetWeakPtr(), base::BindRepeating(
-              [](base::WeakPtr<WorkspaceLab> lab, uint64_t id, GURL url) {
+              [](HostWindow host, uint64_t id, GURL url) {
+                auto* lab = host.Run();
                 if (lab && std::ranges::contains(lab->tabs_[lab->active_index_], id,
                                                   &Tab::id)) {
                   lab->Navigate(url, /*new_tab=*/true);
                 }
-              }, weak_factory_.GetWeakPtr(), id),
+              }, window, id),
           base::BindRepeating(
-              [](base::WeakPtr<WorkspaceLab> lab, content::RenderFrameHost& frame,
-                 const content::ContextMenuParams& params) {
+              [](HostWindow host, content::RenderFrameHost& frame,
+                 const content::ContextMenuParams& params) { auto* lab = host.Run();
                 return lab && lab->ShowPageMenu(frame, params);
-              }, weak_factory_.GetWeakPtr()),
+              }, window),
           base::BindRepeating(
-              [](base::WeakPtr<WorkspaceLab> lab, content::WebContents* source,
+              [](HostWindow host, content::WebContents* source,
                  std::unique_ptr<content::WebContents> page, const GURL& target,
                  WindowOpenDisposition disposition, bool user_gesture,
-                 bool shift_link) {
+                 bool shift_link) { auto* lab = host.Run();
                 return lab ? lab->AdoptPage(source, std::move(page), target,
                                             disposition, user_gesture, shift_link)
                            : nullptr;
-              }, weak_factory_.GetWeakPtr()),
+              }, window),
           base::BindRepeating(
-              [](base::WeakPtr<WorkspaceLab> lab, content::WebContents* source,
+              [](HostWindow host, content::WebContents* source,
                  const content::OpenURLParams& params,
-                 base::OnceCallback<void(content::NavigationHandle&)> callback) {
+                 base::OnceCallback<void(content::NavigationHandle&)> callback) { auto* lab = host.Run();
                 return lab ? lab->OpenPageURL(source, params, std::move(callback))
                            : nullptr;
-              }, weak_factory_.GetWeakPtr()),
-          base::BindRepeating(&WorkspaceLab::ClosePopup, weak_factory_.GetWeakPtr()),
+              }, window),
           base::BindRepeating(
-              [](base::WeakPtr<WorkspaceLab> lab, content::WebContents* page) {
+              [](HostWindow host, content::WebContents* page) {
+                if (auto* lab = host.Run())
+                  lab->ClosePopup(page);
+              }, window),
+          base::BindRepeating(
+              [](HostWindow host, content::WebContents* page) { auto* lab = host.Run();
                 return lab && lab->CanFullscreenPage(page);
-              }, weak_factory_.GetWeakPtr()),
-          base::BindRepeating(&WorkspaceLab::SetPageFullscreen, weak_factory_.GetWeakPtr()));
+              }, window),
+          base::BindRepeating(
+              [](HostWindow host, content::WebContents* page, bool enter) {
+                if (auto* lab = host.Run())
+                  lab->SetPageFullscreen(page, enter);
+              }, window));
   auto* view = owned.get();
   owned->SetDownloadsPanel(base::BindRepeating(
-      [](base::WeakPtr<WorkspaceLab> lab) -> prototype::DownloadPanel* {
+      [](HostWindow host) -> prototype::DownloadPanel* { auto* lab = host.Run();
         return lab ? lab->downloads_.get() : nullptr;
-      }, weak_factory_.GetWeakPtr()));
+      }, window));
   view->SetImagePreviews(base::BindRepeating(
-      [](base::WeakPtr<WorkspaceLab> lab) { return lab && lab->image_link_previews_; },
-      weak_factory_.GetWeakPtr()));
+      [](HostWindow host) { auto* lab = host.Run(); return lab && lab->image_link_previews_; },
+      window));
   view->SetPageZoomFeedback(base::BindRepeating(
-      [](base::WeakPtr<WorkspaceLab> lab, int percent, gfx::Rect bounds) {
+      [](HostWindow host, int percent, gfx::Rect bounds) { auto* lab = host.Run();
         if (lab)
           lab->shell_->ShowPageZoomLevel(percent, bounds);
-      }, weak_factory_.GetWeakPtr()));
+      }, window));
   view->SetPageZoomShortcutFilter(base::BindRepeating(
-      [](base::WeakPtr<WorkspaceLab> lab, const ui::Accelerator& accelerator) {
+      [](HostWindow host, const ui::Accelerator& accelerator) { auto* lab = host.Run();
         return lab && lab->CanEditWorkspace() &&
                lab->shell_->ShortcutFor(accelerator).empty();
-      }, weak_factory_.GetWeakPtr()));
+      }, window));
   view->SetActivatePageCallback(
-      base::BindRepeating(&WorkspaceLab::ActivatePage, weak_factory_.GetWeakPtr()));
+      base::BindRepeating([](HostWindow host, content::WebContents* page) {
+        if (auto* lab = host.Run())
+          lab->ActivatePage(page);
+      }, window));
   // Neutral surfaces, as the network error page (the card stands in for a
   // page), with the space's accent.
-  view->SetCrashedPagePalette(base::BindRepeating([](base::WeakPtr<WorkspaceLab> lab) {
+  view->SetResponsivenessCallbacks(
+      base::BindRepeating([](HostWindow host, content::WebContents* page,
+                             content::RenderWidgetHost* widget,
+                             base::RepeatingClosure keep_waiting) {
+        if (auto* lab = host.Run())
+          lab->OnPageUnresponsive(page, widget, std::move(keep_waiting));
+      }, window),
+      base::BindRepeating([](HostWindow host, content::WebContents* page) {
+        if (auto* lab = host.Run())
+          lab->OnPageResponsive(page);
+      }, window));
+  view->SetCrashedPagePalette(base::BindRepeating([](HostWindow host) { auto* lab = host.Run();
     const bool dark = lab && lab->widget_ &&
         lab->widget_->GetColorMode() == ui::ColorProviderKey::ColorMode::kDark;
     auto palette = sidebar::design_palette(dark, 0);
@@ -11101,13 +11411,14 @@ WorkspaceLab::Tab WorkspaceLab::MakeTab(size_t workspace, views::View* host) {
       palette.accent_ink = space.accent_ink;
     }
     return palette;
-  }, weak_factory_.GetWeakPtr()));
+  }, window));
   view->SetNavigationChangedCallback(base::BindRepeating(
-      [](base::WeakPtr<WorkspaceLab> lab, content::WebContents*) {
+      [](HostWindow host, content::WebContents*) { auto* lab = host.Run();
         if (lab) lab->ScheduleBookmarkSync();
-      }, weak_factory_.GetWeakPtr()));
+      }, window));
   view->SetPresentationChangedCallback(base::BindRepeating(
-      [](base::WeakPtr<WorkspaceLab> lab) {
+      [](HostWindow host) {
+        auto* lab = host.Run();
         if (!lab || std::exchange(lab->tab_audio_refresh_pending_, true))
           return;
         base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
@@ -11116,14 +11427,17 @@ WorkspaceLab::Tab WorkspaceLab::MakeTab(size_t workspace, views::View* host) {
                 lab->tab_audio_refresh_pending_ = false;
                 lab->RefreshShell();
               }
-            }, lab));
-      }, weak_factory_.GetWeakPtr()));
+            }, lab->weak_factory_.GetWeakPtr()));
+      }, window));
   view->SetVisible(false);
   if (host)
     host->AddChildView(std::move(owned));
   return {std::move(owned), view, id, {}, {}, {},
           view->AddWebContentsFocusedCallback(base::BindRepeating(
-              &WorkspaceLab::FocusVisibleView, weak_factory_.GetWeakPtr()))};
+              [](HostWindow host, views::WebView* view) {
+                if (auto* lab = host.Run())
+                  lab->FocusVisibleView(view);
+              }, window))};
 }
 
 void WorkspaceLab::AddTab(size_t workspace, GURL deferred_url,
@@ -11136,7 +11450,7 @@ void WorkspaceLab::AddTab(size_t workspace, GURL deferred_url,
     host = nullptr;
 #endif
   auto tab = MakeTab(workspace, host);
-  tab.extension_tab = CreateWorkspaceExtensionTab(*WorkspaceProfile(workspace), *this);
+  tab.extension_tab = CreateWorkspaceExtensionTab(*WorkspaceProfile(workspace), Root());
   tab.deferred_url = std::move(deferred_url);
   tab.deferred_title = std::move(deferred_title);
   tab.pin = std::move(pin);
@@ -11858,6 +12172,7 @@ bool WorkspaceLab::MoveTab(size_t index, size_t before) {
 void WorkspaceLab::ReorderWorkspaceTab(size_t workspace, size_t index,
                                        size_t before) {
   auto& tabs = tabs_[workspace];
+  TabListEdit edit(*this, workspace);
   const size_t destination = before > index ? before - 1 : before;
   if (destination != index) {
     if (destination < index) {
@@ -11951,44 +12266,59 @@ void WorkspaceLab::AttachPageServices(content::WebContents& page,
                                       size_t workspace) {
   page.SetColorProviderSource(widget_.get());
   SetInitialPageBackground(page, *widget_);
+  const auto window = PageWindow(page);
   if (!private_owner_ && IsManagedExtensionSession()) {
     AttachExtensionsManager(page, base::BindRepeating(
-        [](base::WeakPtr<WorkspaceLab> lab, content::WebContents& page,
-           const base::DictValue& request) {
+        [](HostWindow host, content::WebContents& page,
+           const base::DictValue& request) { auto* lab = host.Run();
           return lab ? lab->DispatchExtensionsManager(page, request)
                      : base::DictValue();
-        }, weak_factory_.GetWeakPtr()));
+        }, window));
   }
   if (!private_owner_ && base::CommandLine::ForCurrentProcess()->HasSwitch(
                              kRestoreWorkspaceExtensions)) {
     AttachWebStoreInstall(page, base::BindRepeating(
-        [](base::WeakPtr<WorkspaceLab> lab, content::RenderFrameHost& frame,
-           const std::string& id, base::OnceCallback<void(bool)> done) {
+        [](HostWindow host, content::RenderFrameHost& frame,
+           const std::string& id, base::OnceCallback<void(bool)> done) { auto* lab = host.Run();
           return lab && lab->InstallFromWebStore(frame, id, std::move(done));
-        }, weak_factory_.GetWeakPtr()));
+        }, window));
   }
   prototype::LinkNavigation::Attach(&page, base::BindRepeating(
-      [](base::WeakPtr<WorkspaceLab> lab, content::NavigationHandle& navigation) {
+      [](HostWindow host, content::NavigationHandle& navigation) { auto* lab = host.Run();
         return lab && lab->RouteNavigation(navigation);
-      }, weak_factory_.GetWeakPtr()));
+      }, window));
 #if BUILDFLAG(ENABLE_PRINTING) && BUILDFLAG(ENABLE_PDF)
   AttachScriptedPrint(
-      page, base::BindRepeating(&WorkspaceLab::RequestScriptedPrint,
-                                weak_factory_.GetWeakPtr()));
+      page, base::BindRepeating(
+                [](HostWindow host, content::RenderFrameHost& frame) {
+                  if (auto* lab = host.Run())
+                    lab->RequestScriptedPrint(frame);
+                }, window));
+  AttachPdfViewer(page, base::BindRepeating(
+      [](HostWindow host, base::WeakPtr<content::WebContents> page,
+         PdfViewerAction action) {
+        auto* lab = host.Run();
+        if (!lab || !page || lab->web_contents() != page.get())
+          return;
+        if (action == PdfViewerAction::kFind)
+          lab->StartFind();
+        else
+          lab->ShowPdfPrintSheet();
+      }, window, page.GetWeakPtr()));
 #endif
   ConfigurePagePasswordPrompt(
       page, base::UTF8ToUTF16(WorkspaceProfileName(workspace)),
       base::BindRepeating(
-          [](base::WeakPtr<WorkspaceLab> lab) {
+          [](HostWindow host) { auto* lab = host.Run();
             return lab ? lab->shell_->password_anchor_in_screen() : gfx::Rect();
-          }, weak_factory_.GetWeakPtr()));
+          }, window));
   ConfigurePageSignInNotice(
       page, base::BindRepeating(
-                [](base::WeakPtr<WorkspaceLab> lab, std::u16string account) {
+                [](HostWindow host, std::u16string account) { auto* lab = host.Run();
                   if (lab)
                     lab->shell_->ShowToast(prototype::T(u"Logowanie jako "),
                                            std::move(account), {});
-                }, weak_factory_.GetWeakPtr()));
+                }, window));
   prototype::PageDialogs::Attach(
       &page, base::BindRepeating(
                 [](std::u16string label, content::BrowserContext*) { return label; },
@@ -12057,7 +12387,7 @@ void WorkspaceLab::SetPageFullscreen(content::WebContents* page, bool enter) {
       view->holder()->SetNativeViewCornerRadii(gfx::RoundedCornersF(10));
     }
     widget_->SetFullscreen(window_was_fullscreen_);
-    shell_->SetWindowFullscreen(widget_->IsFullscreen());
+    shell_->SetWindowFullscreen(IsInFullscreen(*widget_));
     ShowTab();
     if (from_peek) {
       const auto* workspace = model_.Find(peek_workspace_id_);
@@ -12073,12 +12403,16 @@ void WorkspaceLab::SetPageFullscreen(content::WebContents* page, bool enter) {
 }
 
 bool WorkspaceLab::IsExtensionWindowFocused(content::BrowserContext& context) const {
+  if (auto& window = ExtensionWindow(context); &window != this)
+    return window.IsExtensionWindowFocused(context);
   return widget_ && widget_->IsActive() && model_.active() &&
          WorkspaceProfile(active_index_) == &context;
 }
 
 bool WorkspaceLab::OpenExtensionActionPopup(content::BrowserContext& context,
                                             const std::string& id) {
+  if (auto& window = ExtensionWindow(context); &window != this)
+    return window.OpenExtensionActionPopup(context, id);
   if (!widget_ || !model_.active() || WorkspaceProfile(active_index_) != &context ||
       (extension_popup_widget_ && !extension_popup_widget_->IsClosed())) {
     return false;
@@ -12094,6 +12428,8 @@ bool WorkspaceLab::OpenExtensionActionPopup(content::BrowserContext& context,
 }
 
 bool WorkspaceLab::FocusExtensionWindow(content::BrowserContext& context) {
+  if (auto& window = ExtensionWindow(context); &window != this)
+    return window.FocusExtensionWindow(context);
   if (!widget_ || !model_.active() || WorkspaceProfile(active_index_) != &context)
     return false;
   widget_->Activate();
@@ -12118,8 +12454,8 @@ base::DictValue WorkspaceLab::CreateExtensionDialog(content::BrowserContext& pro
   delegate->SetInitiallyFocusedView(view.get());
   delegate->SetContentsView(std::move(view));
   const auto area = display::Screen::Get()->GetDisplayNearestWindow(
-      widget_->GetNativeWindow()).work_area();
-  auto bounds = widget_->GetWindowBoundsInScreen();
+      FrontWindow().widget_->GetNativeWindow()).work_area();
+  auto bounds = FrontWindow().widget_->GetWindowBoundsInScreen();
   bounds.ClampToCenteredSize(gfx::Size(
       std::clamp(options.FindInt("width").value_or(480), 1, std::max(1, area.width())),
       std::clamp(options.FindInt("height").value_or(360), 1, std::max(1, area.height()))));
@@ -12192,7 +12528,9 @@ void WorkspaceLab::OnWidgetActivationChanged(views::Widget* widget, bool active)
     }
     return;
   }
-  if (active && !widget->IsMinimized() && web_contents()) {
+  if (active)
+    BringToFront();
+  if (active && !widget->IsMinimized() && web_contents() && !tab_elsewhere_) {
     // The window can regain focus before its native views report visibility.
     // Retire the active tab's automatic PiP before another tab hides it again.
     PictureInPicture::Get().OnTabVisibilityChanged(
@@ -12203,6 +12541,11 @@ void WorkspaceLab::OnWidgetActivationChanged(views::Widget* widget, bool active)
   }
 }
 
+void WorkspaceLab::OnWidgetVisibilityOnScreenChanged(views::Widget* widget, bool visible) {
+  if (widget == widget_.get() && visible && shell_)
+    shell_->RestoreChildWindows();
+}
+
 void WorkspaceLab::OnWidgetShowStateChanged(views::Widget* widget) {
   if (widget != widget_.get())
     return;
@@ -12210,7 +12553,7 @@ void WorkspaceLab::OnWidgetShowStateChanged(views::Widget* widget) {
     window_was_fullscreen_ = false;
     ExitPageFullscreen();
   }
-  if (shell_) shell_->SetWindowFullscreen(widget->IsFullscreen());
+  if (shell_) shell_->SetWindowFullscreen(IsInFullscreen(*widget));
   if (!window_placement_at_close_ && model_.active() && !widget->IsMinimized() &&
       CanEditWorkspace()) {
     PersistWorkspaceChanges();
@@ -12228,7 +12571,9 @@ void WorkspaceLab::OnWidgetThemeChanged(views::Widget* widget) {
   }
 }
 
-void WorkspaceLab::ShowTab() {
+void WorkspaceLab::ShowTab(bool take) {
+  if (parked_)
+    return;
 #if BUILDFLAG(IS_WIN)
   tabs_[active_index_][selected_[active_index_]].last_selection_order =
       ++tab_selection_order_;
@@ -12247,24 +12592,47 @@ void WorkspaceLab::ShowTab() {
   const size_t selected = selected_[active_index_];
   const auto& split = splits_[active_index_];
   const bool show_split = SplitShown();
-  const auto visible = show_split ? split.tabs : std::vector<size_t>{selected};
+  const auto visible = VisibleTabs();
+  shown_tab_ids_.clear();
+  for (size_t index : visible)
+    shown_tab_ids_.push_back(tabs[index].id);
+  tab_elsewhere_ = !take && ShownInOtherWindow(visible);
   for (size_t index = 0; index < tabs.size(); ++index) {
     auto& tab = tabs[index];
-    if (!tab.view->GetVisible() || std::ranges::contains(visible, index))
+    if (!HostsView(tab.view) || !tab.view->GetVisible() ||
+        (!tab_elsewhere_ && std::ranges::contains(visible, index))) {
       continue;
+    }
     // On Windows, keeping the hidden Aura surface attached preserves its
     // compositor state for the next switch back to the tab.
     HideTabView(*tab.view);
+  }
+  if (tab_elsewhere_) {
+    ShowElsewhereView(tabs[selected].view->web_contents());
+    return;
+  }
+  std::vector<WorkspaceLab*> yielded;
+  for (WorkspaceLab* sibling : Siblings()) {
+    if (sibling->active_index_ == active_index_ && !sibling->tab_elsewhere_ &&
+        std::ranges::any_of(visible, [&](size_t index) {
+          return sibling->ShowsPage(tabs[index]);
+        })) {
+      yielded.push_back(sibling);
+    }
+    sibling->ReleaseTabs(active_index_, visible);
   }
   std::vector<views::View*> panes;
   std::vector<size_t> pending_navigation;
   std::vector<content::WebContents*> restored_pages;
   for (size_t index : visible) {
     auto& tab = tabs[index];
-    if (tab.detached_view)
+    const bool moved = !!tab.detached_view;
+    if (moved)
       shell_->content_host()->AddChildView(std::move(tab.detached_view));
     auto* view = tab.view.get();
     const bool needs_contents = !view->web_contents();
+    if (moved && !needs_contents)
+      view->web_contents()->SetColorProviderSource(widget_.get());
     const bool restoring = !!tab.discarded_page;
     if (restoring)
       view->SetOwnedWebContents(std::move(tab.discarded_page));
@@ -12285,16 +12653,7 @@ void WorkspaceLab::ShowTab() {
     panes.push_back(view);
   }
   auto* page = tabs[selected].view->web_contents();
-  if (web_contents() != page) {
-    ClearAssistantAdblockPreview();
-#if BUILDFLAG(ENABLE_PRINTING)
-    shell_->HidePrint();
-    pdf_export_.reset();
-#endif
-    shell_->ResetFind();
-    find_page_.reset();
-    media_access_->StopOutside(page->GetBrowserContext());
-  }
+  PrepareToObserve(page);
   if (devtools_ && !devtools_->IsOpenFor(page))
     devtools_.reset();
   shell_->SetPanes(std::move(panes), show_split ? split.weights : std::vector<double>(),
@@ -12311,7 +12670,12 @@ void WorkspaceLab::ShowTab() {
     view->UpdateCrashedPage();
     view->web_contents()->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
   }
+  if (elsewhere_view_)
+    elsewhere_view_->SetVisible(false);
   Observe(page);
+  // The windows that lost the page say where it went.
+  for (WorkspaceLab* sibling : yielded)
+    sibling->ShowTab();
   for (auto* restored : restored_pages)
     restored->GetController().LoadIfNecessary();
   for (size_t index : pending_navigation) {
@@ -12363,7 +12727,7 @@ bool WorkspaceLab::SplitTab(size_t index) {
   selected_[active_index_] = index;
   shell_->CloseOverlays();
   UpdateSplitPresentation();
-  tabs[index].view->RequestFocus();
+  FocusSelectedTab();
   return true;
 }
 
@@ -12411,7 +12775,7 @@ void WorkspaceLab::LeaveSplit(size_t index) {
   if (!CanEditWorkspace() || !RemoveSplitMember(active_index_, index))
     return;
   UpdateSplitPresentation();
-  tabs_[active_index_][selected_[active_index_]].view->RequestFocus();
+  FocusSelectedTab();
 }
 
 void WorkspaceLab::ClearSplit(size_t index) {
@@ -12421,7 +12785,7 @@ void WorkspaceLab::ClearSplit(size_t index) {
   split = {};
   selected_[active_index_] = index;
   UpdateSplitPresentation();
-  tabs_[active_index_][index].view->RequestFocus();
+  FocusSelectedTab();
 }
 
 void WorkspaceLab::CloseSplitTabs(size_t index) {
@@ -12462,7 +12826,7 @@ void WorkspaceLab::CommitCloseSplitTabs() {
     RecordClosedTab(active_index_, member);
   auto detached = DetachTabs(active_index_, members);
   RefreshShell();
-  tabs[selected_[active_index_]].view->RequestFocus();
+  FocusSelectedTab();
   if (all)
     shell_->OpenAddress(false);
   RecordTimeline(true);
@@ -12520,7 +12884,7 @@ void WorkspaceLab::CommitCloseOtherTabs(std::vector<size_t> indices) {
     detached.push_back(DetachTab(active_index_, index, /*show=*/false));
   ShowTab();
   RefreshShell();
-  tabs_[active_index_][selected_[active_index_]].view->RequestFocus();
+  FocusSelectedTab();
   RecordTimeline(true);
   if (timeline_dirty_)
     PersistTimeline();
@@ -12579,7 +12943,7 @@ void WorkspaceLab::MoveSplitPane(size_t index, bool later) {
 }
 
 void WorkspaceLab::UpdateSplitPresentation() {
-  ShowTab();
+  ShowTab(/*take=*/true);
   RefreshShell();
   PersistWorkspaceChanges();
 }
@@ -12625,15 +12989,15 @@ void WorkspaceLab::SelectTab(size_t index) {
   auto& tabs = tabs_[active_index_];
   if (saving_session_ || before_unload_batch_.pending() || index >= tabs.size())
     return;
-  if (selected_[active_index_] != index) {
+  if (selected_[active_index_] != index || tab_elsewhere_) {
     ExitPageFullscreen();
     CaptureTabThumbnail(selected_[active_index_]);
     selected_[active_index_] = index;
-    ShowTab();
+    ShowTab(/*take=*/true);
   }
   MountSelectedDownloads();
   RefreshShell();
-  if (!shell_->FocusPreferencesTab()) tabs[index].view->RequestFocus();
+  if (!shell_->FocusPreferencesTab()) FocusSelectedTab();
 }
 
 void WorkspaceLab::NoteActiveTab() {
@@ -12784,6 +13148,8 @@ bool WorkspaceLab::DuplicateTab(size_t index) {
 
 WorkspaceExtensionTab* WorkspaceLab::DuplicateExtensionTab(
     WorkspaceExtensionTab& target) {
+  if (auto& window = ExtensionTabWindow(target); &window != this)
+    return window.DuplicateExtensionTab(target);
   const auto position = ExtensionTabPosition(target);
   if (private_owner_ || !position)
     return nullptr;
@@ -13048,7 +13414,7 @@ void WorkspaceLab::OpenRecoveredTab(ClosedTab tab) {
 
 void WorkspaceLab::RecordTimeline(bool force) {
   if (!timeline_ || !timeline_enabled_ || !timeline_settings_ready_ ||
-      smoke_ || replacing_timeline_ ||
+      smoke_ || replacing_timeline_ || (!force && !IsFrontWindow()) ||
       (clearing_profile_ && WorkspaceProfile(*clearing_profile_) ==
                                 WorkspaceProfile(active_index_)) ||
       WorkspaceProfile(active_index_)->IsOffTheRecord()) {
@@ -13304,16 +13670,14 @@ void WorkspaceLab::CommitTimelineLayout(size_t workspace,
   auto undo = restore_time.empty() ? base::DictValue()
                                    : CaptureWorkspaceSession(workspace);
   {
+    const auto showing = WindowsShowing(workspace);
     base::AutoReset<bool> updating(&updating_panes_, true);
-    CancelPermissionPrompt();
     media_access_->Stop();
-    devtools_.reset();
-    Observe(nullptr);
-    shell_->SetPanes({}, {});
+    for (WorkspaceLab* window : showing)
+      window->ClearPanes();
     for (auto& tab : tabs_[workspace]) {
       HideTabView(*tab.view);
-      if (tab.view->parent())
-        tab.detached_view = shell_->content_host()->RemoveChildViewT(tab.view.get());
+      DetachTabView(tab);
     }
     tabs_[workspace].clear();
     const auto pins = WorkspacePins(workspace);
@@ -13326,10 +13690,12 @@ void WorkspaceLab::CommitTimelineLayout(size_t workspace,
       tabs_[workspace].back().custom_title = std::move(tab.custom_title).value_or(std::u16string());
     }
     splits_[workspace] = std::move(*split);
-    selected_[workspace] = *active;
-    ShowTab();
+    for (WorkspaceLab* window : state_.windows)
+      window->selected_[workspace] = *active;
+    for (WorkspaceLab* window : showing)
+      window->ShowTab();
     RefreshShell();
-    tabs_[workspace][selected_[workspace]].view->RequestFocus();
+    FocusSelectedTab();
   }
   RecordTimeline(true);
   if (timeline_dirty_)
@@ -13364,7 +13730,7 @@ void WorkspaceLab::RemoveTab(size_t index) {
   }
   RefreshShell();
   if (was_active)
-    tabs_[active_index_][selected_[active_index_]].view->RequestFocus();
+    FocusSelectedTab();
   RecordTimeline(true);
   if (timeline_dirty_)
     PersistTimeline();
@@ -13393,6 +13759,18 @@ std::vector<WorkspaceLab::Tab> WorkspaceLab::DetachTabs(
   if (workspace == active_index_)
     ExitPageFullscreen();
   auto& tabs = tabs_[workspace];
+  // Another window can show these tabs, or say that they are elsewhere.
+  std::vector<WorkspaceLab*> affected;
+  for (WorkspaceLab* window : WindowsShowing(workspace)) {
+    if (window != this && std::ranges::any_of(indices, [&](size_t index) {
+          return std::ranges::contains(window->shown_tab_ids_, tabs[index].id);
+        })) {
+      affected.push_back(window);
+    }
+    if (window != this)
+      window->ReleaseTabs(workspace, indices);
+  }
+  TabListEdit edit(*this, workspace);
   std::vector<Tab> detached;
   detached.reserve(indices.size());
   // The indices are sorted so erasing a higher slot leaves the others valid.
@@ -13401,12 +13779,13 @@ std::vector<WorkspaceLab::Tab> WorkspaceLab::DetachTabs(
     detached.push_back(std::move(tabs[index]));
     tabs.erase(tabs.begin() + index);
   }
+  edit.Finish();
   if (show && workspace == active_index_)
     ShowTab();
-  for (auto& tab : detached) {
-    if (!tab.detached_view)
-      tab.detached_view = shell_->content_host()->RemoveChildViewT(tab.view.get());
-  }
+  for (WorkspaceLab* window : affected)
+    window->ShowTab();
+  for (auto& tab : detached)
+    DetachTabView(tab);
   return detached;
 }
 
@@ -13738,6 +14117,10 @@ void WorkspaceLab::PrefetchWorkspaceFavicons() {
 void WorkspaceLab::RefreshExtensionActionAppearance() {
   if (!IsWorkspaceExtensionRuntime() || !model_.active())
     return;
+  if (!window_owner_) {
+    for (auto* window : Siblings())
+      window->RefreshExtensionActionAppearance();
+  }
   if (shell_ && !private_owner_) shell_->RefreshAssistantPreferences();
   auto& profile = *WorkspaceProfile(active_index_);
   if (private_owner_) {
@@ -13815,10 +14198,12 @@ bool WorkspaceLab::RunExternalCommand(std::string command) {
   // An installed web app from its Start menu shortcut: only its window.
   if (command.starts_with(kWebAppCommandPrefix))
     return web_apps_ && web_apps_->RunExternalCommand(command);
+  if (auto& window = FrontWindow(); &window != this)
+    return window.RunExternalCommand(std::move(command));
   const GURL url(command.starts_with("url:") ? command.substr(4) : "");
   const bool url_command = prototype::IsExternalOpenUrl(url);
   if (!url_command && !command.starts_with("space:") && command != "new_tab" &&
-      command != "palette" && command != "focus") {
+      command != "new_window" && command != "palette" && command != "focus") {
     return false;
   }
   if (widget_->IsMinimized())
@@ -13840,7 +14225,8 @@ bool WorkspaceLab::RunExternalCommand(std::string command) {
 }
 
 void WorkspaceLab::RefreshShell() {
-  if (!web_contents() || !model_.active())
+  RefreshSiblings();
+  if (parked_ || !web_contents() || !model_.active())
     return;
   // Showing a deferred tab can synchronously notify DidStartLoading while
   // WorkspaceController::Activate is still committing the model selection.
@@ -13849,6 +14235,7 @@ void WorkspaceLab::RefreshShell() {
   if (model_.active()->id != model_.workspaces()[active_index_].id)
     return;
   NoteActiveTab();
+  shell_refresh_timer_.Stop();
   favicon_refresh_timer_.Stop();
   prototype::ShellState state;
   if (!private_owner_)
@@ -13867,14 +14254,18 @@ void WorkspaceLab::RefreshShell() {
     }
   }
 #endif
-  if (web_apps_)
+  if (web_apps_ && IsFrontWindow())
     web_apps_->Track(web_contents());
   if (web_store_install_button_) {
     auto* frame = web_contents()->GetPrimaryMainFrame();
     web_store_install_button_->SetVisible(
         !frame->IsErrorDocument() && !WebStoreListingId(frame->GetLastCommittedURL()).empty());
   }
-  ScheduleGitHubRefresh();
+  if (IsFrontWindow()) {
+    ScheduleGitHubRefresh();
+  } else {
+    github_timer_.Stop();
+  }
   RefreshNightShiftButton();
   if (assistant_ && assistant_profile_ != AssistantProfileId()) {
     if (assistant_->SwitchProfile()) {
@@ -13884,7 +14275,8 @@ void WorkspaceLab::RefreshShell() {
       shell_->LayoutAssistant(false);
     }
   }
-  if (IsWorkspaceExtensionRuntime()) {
+  // Extensions see one window: the front one's space and tab are active.
+  if (IsWorkspaceExtensionRuntime() && IsFrontWindow()) {
     std::map<const ProfileContext*, int> next_index;
     for (size_t workspace = 0; workspace < tabs_.size(); ++workspace) {
       int& index = next_index[WorkspaceProfile(workspace)];
@@ -13943,6 +14335,7 @@ void WorkspaceLab::RefreshShell() {
   state.can_go_back = web_contents()->GetController().CanGoBack();
   state.can_go_forward = web_contents()->GetController().CanGoForward();
   state.loading = web_contents()->IsLoading();
+  state.page_elsewhere = tab_elsewhere_;
   PopulateSidebarState(active_index_, state, true);
   const GURL developer_url = state.url;
   shell_->Update(std::move(state));
@@ -14068,7 +14461,7 @@ void WorkspaceLab::DidStartNavigation(content::NavigationHandle* navigation) {
     if (user_agent_toolbar_)
       user_agent_toolbar_->Close();
     CancelPermissionPrompt();
-    media_access_->CancelPending();
+    media_access_->CancelPending(web_contents());
   }
 }
 
@@ -14144,19 +14537,26 @@ void WorkspaceLab::DidFinishNavigation(content::NavigationHandle* navigation) {
   RefreshShell();
 }
 
+void WorkspaceLab::ScheduleShellRefresh() {
+  // Pages can change their title many times a second, and each refresh
+  // rebuilds the state of every tab.
+  if (!smoke_ && !shell_refresh_timer_.IsRunning()) {
+    shell_refresh_timer_.Start(FROM_HERE, base::Milliseconds(50),
+                               base::BindOnce(&WorkspaceLab::RefreshShell,
+                                              base::Unretained(this)));
+  }
+}
+
 void WorkspaceLab::DidStartLoading() {
-  if (!smoke_)
-    RefreshShell();
+  ScheduleShellRefresh();
 }
 
 void WorkspaceLab::DidStopLoading() {
-  if (!smoke_)
-    RefreshShell();
+  ScheduleShellRefresh();
 }
 
 void WorkspaceLab::TitleWasSet(content::NavigationEntry*) {
-  if (!smoke_)
-    RefreshShell();
+  ScheduleShellRefresh();
   if (!site_permission_probe_phase_.empty()) {
     CheckSitePermissionProbe();
     return;
@@ -14834,7 +15234,7 @@ void WorkspaceLab::ArmCloseHandler() {
           return;
         }
         lab->ArmCloseHandler();
-        lab->RequestClose();
+        lab->AskToCloseWindow();
       },
       weak_factory_.GetWeakPtr()));
 }
@@ -14845,8 +15245,12 @@ std::vector<content::WebContents*> WorkspaceLab::WorkspacePages(size_t workspace
     if (auto* page = tab.view->web_contents())
       pages.push_back(page);
   }
-  if (peek_workspace_id_ == model_.workspaces()[workspace].id && PeekPage())
-    pages.push_back(PeekPage());
+  for (const WorkspaceLab* window : state_.windows) {
+    if (window->peek_workspace_id_ == model_.workspaces()[workspace].id &&
+        window->PeekPage()) {
+      pages.push_back(window->PeekPage());
+    }
+  }
   return pages;
 }
 
@@ -14866,9 +15270,14 @@ std::vector<content::WebContents*> WorkspaceLab::OpenPages() const {
 }
 
 void WorkspaceLab::RequestClose() {
+  if (window_owner_) {
+    window_owner_->RequestClose();
+    return;
+  }
   if (!done_)
     return;
-  ExitPageFullscreen();
+  for (auto* window : Windows())
+    window->ExitPageFullscreen();
   if (!model_.active() && !smoke_ && !session_probe_url_.is_valid() &&
       !private_owner_) {
     // The saved session has not been activated or changed yet.
@@ -14879,12 +15288,16 @@ void WorkspaceLab::RequestClose() {
     close_after_catalogue_save_ = true;
     return;
   }
-  password_csv_import_.reset();
-  CancelPermissionPrompt();
+  for (WorkspaceLab* window : state_.windows) {
+    window->password_csv_import_.reset();
+    window->CancelPermissionPrompt();
+  }
   media_access_->Stop();
-  if (pending_download_deletions_) {
-    close_after_download_deletions_ = true;
-    return;
+  for (WorkspaceLab* window : state_.windows) {
+    if (window->pending_download_deletions_) {
+      window->close_after_download_deletions_ = true;
+      return;
+    }
   }
   if (smoke_) {
     Finish(false);
@@ -14896,7 +15309,8 @@ void WorkspaceLab::RequestClose() {
   }
   // Save the placement while the browser window is still in its current
   // Space. AppKit can change the show state while quit dialogs are active.
-  window_placement_at_close_ = CaptureWindowPlacement();
+  for (WorkspaceLab* window : state_.windows)
+    window->window_placement_at_close_ = window->CaptureWindowPlacement();
   auto pages = OpenPages();
   if (std::ranges::none_of(pages, [](auto* page) {
         return page->NeedToFireBeforeUnload();
@@ -14906,7 +15320,7 @@ void WorkspaceLab::RequestClose() {
   }
 
   // Ask about the visible tab first, then the rest of both workspaces.
-  const auto current = std::ranges::find(pages, web_contents());
+  const auto current = std::ranges::find(pages, FrontWindow().web_contents());
   if (current != pages.end())
     std::rotate(pages.begin(), current, current + 1);
   CheckBeforeUnload(
@@ -14914,7 +15328,7 @@ void WorkspaceLab::RequestClose() {
                             weak_factory_.GetWeakPtr()),
       base::BindOnce([](base::WeakPtr<WorkspaceLab> lab) {
         if (lab)
-          lab->window_placement_at_close_.reset();
+          lab->ForgetClosePlacements();
       }, weak_factory_.GetWeakPtr()));
 }
 
@@ -14940,12 +15354,13 @@ void WorkspaceLab::ConfirmDownloadShutdown() {
   }
 
   download_close_prompt_pending_ = true;
-  shell_->CloseOverlays(true);
-  if (widget_->IsMinimized())
-    widget_->Restore();
-  if (!widget_->IsVisible())
-    widget_->Show();
-  shell_->ConfirmQuitWithDownloads(
+  auto& window = FrontWindow();
+  window.shell_->CloseOverlays(true);
+  if (window.widget_->IsMinimized())
+    window.widget_->Restore();
+  if (!window.widget_->IsVisible())
+    window.widget_->Show();
+  window.shell_->ConfirmQuitWithDownloads(
       count, base::BindOnce(&WorkspaceLab::OnDownloadShutdownAnswered,
                             weak_factory_.GetWeakPtr()));
 }
@@ -14955,7 +15370,7 @@ void WorkspaceLab::OnDownloadShutdownAnswered(bool close) {
   if (close)
     CommitClose();
   else
-    window_placement_at_close_.reset();
+    ForgetClosePlacements();
 }
 
 base::DictValue WorkspaceLab::CaptureWindowPlacement() const {
@@ -15019,8 +15434,13 @@ struct WorkspaceLab::SessionPayload {
 };
 
 base::DictValue WorkspaceLab::CaptureSession(SessionPayload* deferred) const {
+  // The top level describes the front window, so it is in front next time too.
+  if (auto& front = FrontWindow(); &front != this)
+    return front.CaptureSession(deferred);
   base::DictValue session;
   session.Set("active_workspace", model_.active()->id);
+  if (auto windows = CaptureSiblingWindows(*this); !windows.empty())
+    session.Set("windows", std::move(windows));
   auto placement = window_placement_at_close_ ? window_placement_at_close_->Clone()
                                               : CaptureWindowPlacement();
   if (!placement.empty())
@@ -15055,7 +15475,9 @@ base::DictValue WorkspaceLab::CaptureSession(SessionPayload* deferred) const {
     session.Set("middle_click_closes_tabs", false);
   if (image_link_previews_)
     session.Set("image_link_previews", true);
-  if (dns_mode_ != 0)
+  if (!tab_sleep_)
+    session.Set("tab_sleep", false);
+  if (dns_mode_ != kDefaultDnsMode)
     session.Set("dns_mode", dns_mode_);
   if (!dns_templates_.empty())
     session.Set("dns_templates", dns_templates_);
@@ -15173,7 +15595,11 @@ void WorkspaceLab::SaveSession(base::OnceCallback<void(bool)> done) {
 }
 
 void WorkspaceLab::PersistWorkspaceChanges() {
-  if (session_path_.empty() || saving_catalogue_)
+  if (window_owner_) {
+    window_owner_->PersistWorkspaceChanges();
+    return;
+  }
+  if (!model_.active() || session_path_.empty() || saving_catalogue_)
     return;
   workspace_save_pending_ = true;
   if (!workspace_writes_in_flight_)
@@ -15183,6 +15609,10 @@ void WorkspaceLab::PersistWorkspaceChanges() {
 // Catalogue transactions and the final close are ordering barriers on the same
 // writer. Submit an outstanding edit before they enqueue their own snapshot.
 void WorkspaceLab::FlushPendingWorkspaceSave() {
+  if (window_owner_) {
+    window_owner_->FlushPendingWorkspaceSave();
+    return;
+  }
   if (!std::exchange(workspace_save_pending_, false))
     return;
   ++workspace_writes_in_flight_;
@@ -15204,7 +15634,7 @@ void WorkspaceLab::PinSessionSaved(bool crash_probe, bool ok) {
     return;
   }
   if (!ok && !saving_session_)
-    shell_->ShowFolderSaveError();
+    FrontWindow().shell_->ShowFolderSaveError();
   if (ok) ScheduleBookmarkSync();
 }
 
@@ -15214,13 +15644,17 @@ void WorkspaceLab::SessionSaved(bool ok) {
     return;
   }
   saving_session_ = false;
-  window_placement_at_close_.reset();
-  shell_->SetConfigurationError(true);
+  ForgetClosePlacements();
+  FrontWindow().shell_->SetConfigurationError(true);
 }
 
 void WorkspaceLab::CheckBeforeUnload(
     const std::vector<content::WebContents*>& pages,
     base::OnceClosure action, base::OnceClosure cancelled) {
+  if (parked_) {
+    FrontWindow().CheckBeforeUnload(pages, std::move(action), std::move(cancelled));
+    return;
+  }
   std::vector<base::WeakPtr<content::WebContents>> topology;
   for (auto* page : OpenPages())
     topology.push_back(page->GetWeakPtr());
@@ -21065,7 +21499,8 @@ void WorkspaceLab::ApplyNightShiftSettings(base::DictValue value) {
                            night_shift_config_.EnabledFor(profiles_[i].id),
                            night_shift_config_);
   }
-  RefreshNightShiftButton(true);
+  for (WorkspaceLab* window : state_.windows)
+    window->RefreshNightShiftButton(true);
 }
 
 void WorkspaceLab::RefreshNightShiftButton(bool force) {
@@ -22980,8 +23415,11 @@ void WorkspaceLab::Finish(bool success) {
   if (!done)
     return;
 #if BUILDFLAG(IS_WIN)
-  if (success)
+  if (success) {
     widget_->Hide();
+    for (const auto& window : sibling_windows_)
+      window->widget_->Hide();
+  }
 #endif
   std::move(done).Run(success);
 }
