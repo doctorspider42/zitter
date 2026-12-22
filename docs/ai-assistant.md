@@ -34,7 +34,7 @@ mode; they never send it or grant browser access.
   for regular profiles. Choose **Add to Codex** or **Add to Claude Code** here
   to register the local MCP server. Opening these settings checks each client
   separately. **Installed** means its registration points to the local adapter
-  and the executable exists. Setup uses the installed client and Python
+  and the adapter loads; otherwise the button offers a repair. Setup uses the installed client and Python
   3.10+ and downloads the adapter dependencies on first use. Open a new client
   chat, then click **Zitter
   Browser Bridge** in the extensions menu of the profile you want to share.

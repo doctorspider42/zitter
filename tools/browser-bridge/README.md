@@ -4,7 +4,13 @@ Connect Claude Code and Codex to the tabs of one running Zitter profile.
 In **Settings → AI Assistant**, choose **Add to Codex** or **Add to Claude Code**.
 Setup uses the installed client CLI and Python 3.10+ with venv. The first
 installation downloads the MCP package and its dependencies. Both clients
-share a per-user environment. Repeating setup checks the existing entry.
+share a per-user environment. Repeating setup checks the existing entry and
+repairs an environment whose packages no longer load.
+
+On macOS, files written by Zitter's child processes are quarantined, and
+Gatekeeper blocks the packages' native libraries because they are not notarized.
+Setup removes the quarantine attribute from the libraries in this environment only.
+
 Click **Zitter Browser Bridge** in the extensions menu of the desired profile.
 Use the profile switch to connect or disconnect. Pulses indicate recent commands. **Settings → AI Assistant → Browser control from Claude and Codex**
 disables the built-in extension for all profiles and disconnects active clients. Closing Zitter also ends

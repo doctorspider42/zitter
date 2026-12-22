@@ -13,6 +13,8 @@ from bridge import STATE, save_target, saved_target
 
 HERE = Path(__file__).resolve().parent
 SERVER = "zitter-browser"
+ADAPTER_VERSION = "3"
+QUARANTINE = "com.apple.quarantine"
 
 
 def run(args, timeout=60):
@@ -35,6 +37,41 @@ def install_lock():
         yield
 
 
+def quarantined_libraries(env):
+    """Return the environment's native libraries that Gatekeeper would block."""
+    if sys.platform != "darwin":
+        return []
+    libraries = sorted(p for p in (env / "lib").rglob("*") if p.suffix in (".so", ".dylib"))
+    return [p for p in libraries
+            if QUARANTINE in run(["/usr/bin/xattr", p], timeout=15).stdout.split()]
+
+
+def release_libraries(env):
+    # macOS quarantines every file written by Zitter's child processes, pip
+    # included. The wheels' libraries are not notarized, so Gatekeeper would
+    # refuse to load them and offer to move them to the Trash.
+    libraries = quarantined_libraries(env)
+    if libraries and run(["/usr/bin/xattr", "-d", QUARANTINE, *libraries]).returncode:
+        raise RuntimeError("runtime")
+
+
+def import_adapter(python):
+    return run([python, "-I", "-c",
+                "import mcp.server.fastmcp, sysconfig; print(sysconfig.get_path('purelib'))"])
+
+
+def runtime_ready():
+    env = STATE / "venv"
+    try:
+        if (STATE / "adapter.version").read_text(encoding="ascii") != ADAPTER_VERSION:
+            return False
+    except FileNotFoundError:
+        return False
+    # Importing a quarantined library would open the Gatekeeper dialog.
+    python = env / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    return not quarantined_libraries(env) and import_adapter(python).returncode == 0
+
+
 def prepare_runtime():
     env = STATE / "venv"
     scripts = env / ("Scripts" if os.name == "nt" else "bin")
@@ -45,24 +82,29 @@ def prepare_runtime():
     if not python.is_file():
         if run([sys.executable, "-m", "venv", env], 120).returncode:
             raise RuntimeError("runtime")
+    release_libraries(env)
     # Copy the module into the managed environment, including for the early
     # editable installation. Existing clients keep the same executable path.
-    check = run([python, "-I", "-c",
-                 "import mcp.server.fastmcp, sysconfig; print(sysconfig.get_path('purelib'))"])
+    check = import_adapter(python)
     if check.returncode or not command.is_file() or not host.is_file():
         with tempfile.TemporaryDirectory(prefix="zitter-mcp-package-") as directory:
             for name in ("bridge.py", "pyproject.toml"):
                 shutil.copyfile(HERE / name, Path(directory) / name)
+            # pip trusts package metadata, so only a forced install restores
+            # files missing from an earlier one.
             if run([python, "-m", "pip", "--disable-pip-version-check", "install",
-                    "--no-input", directory], 240).returncode:
+                    "--no-input", "--force-reinstall", directory], 240).returncode:
                 raise RuntimeError("dependencies")
+        release_libraries(env)
+        if import_adapter(python).returncode:
+            raise RuntimeError("client")
     else:
         dest = Path(check.stdout.strip()) / "bridge.py"
         if not dest.is_file() or dest.read_bytes() != (HERE / "bridge.py").read_bytes():
             tmp = dest.with_suffix(".update")
             shutil.copyfile(HERE / "bridge.py", tmp)
             os.replace(tmp, dest)
-    (STATE / "adapter.version").write_text("2", encoding="ascii")
+    (STATE / "adapter.version").write_text(ADAPTER_VERSION, encoding="ascii")
     return python, command
 
 
@@ -116,7 +158,7 @@ def main():
         if args.check:
             relative = "Scripts/zitter-browser-mcp.exe" if os.name == "nt" else "bin/zitter-browser-mcp"
             status = registration(args.client, args.cli, STATE / "venv" / relative)
-            if status == "installed" and not (STATE / "adapter.version").is_file():
+            if status == "installed" and not runtime_ready():
                 return "repair"
             return status
         with install_lock():
