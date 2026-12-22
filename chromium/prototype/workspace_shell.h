@@ -191,7 +191,6 @@ struct ShellState {
   bool can_go_back = false;
   bool can_go_forward = false;
   bool loading = false;
-  bool page_elsewhere = false;  // Another window shows the active tab.
 };
 
 class SidebarMetal;

@@ -80,6 +80,7 @@ void WorkspaceLab::BringToFront() {
     return;
   const auto position = std::ranges::find(windows, this);
   std::rotate(windows.begin(), position, position + 1);
+  PreferOwnPages();
   // The front window decides which tab is active for extensions.
   if (!syncing_with_siblings_)
     RefreshShell();
@@ -89,38 +90,92 @@ bool WorkspaceLab::HostsView(const views::View* view) const {
   return shell_ && view && view->parent() && view->parent() == shell_->content_host();
 }
 
-WorkspaceLab* WorkspaceLab::WindowForTab(uint64_t id) const {
+std::vector<WorkspaceLab::TabPage*> WorkspaceLab::Tab::Pages() {
+  std::vector<TabPage*> pages{this};
+  for (auto& copy : copies)
+    pages.push_back(&copy);
+  std::ranges::sort(pages, {}, &TabPage::key);
+  return pages;
+}
+
+std::vector<const WorkspaceLab::TabPage*> WorkspaceLab::Tab::Pages() const {
+  std::vector<const TabPage*> pages{this};
+  for (const auto& copy : copies)
+    pages.push_back(&copy);
+  std::ranges::sort(pages, {}, &TabPage::key);
+  return pages;
+}
+
+std::vector<content::WebContents*> WorkspaceLab::Tab::Contents() const {
+  std::vector<content::WebContents*> contents;
+  for (const auto* page : Pages()) {
+    if (page->view->web_contents())
+      contents.push_back(page->view->web_contents());
+  }
+  return contents;
+}
+
+WorkspaceLab::TabPage* WorkspaceLab::OwnPage(Tab& tab) const {
+  if (tab.window == this)
+    return &tab;
+  const auto copy = std::ranges::find_if(
+      tab.copies, [this](const TabPage& page) { return page.window == this; });
+  return copy == tab.copies.end() ? nullptr : &*copy;
+}
+
+WorkspaceLab::TabPage& WorkspaceLab::PageIn(Tab& tab) const {
+  auto* own = OwnPage(tab);
+  return own ? *own : tab;
+}
+
+const WorkspaceLab::TabPage& WorkspaceLab::PageIn(const Tab& tab) const {
+  return PageIn(const_cast<Tab&>(tab));
+}
+
+WorkspaceLab::TabPage* WorkspaceLab::FindPage(content::WebContents* contents) const {
+  const auto position = TabForPage(contents);
+  if (!position)
+    return nullptr;
+  for (auto* page : tabs_[position->first][position->second].Pages()) {
+    if (page->view->web_contents() == contents)
+      return page;
+  }
+  return nullptr;
+}
+
+WorkspaceLab* WorkspaceLab::WindowForKey(uint64_t key) const {
   for (WorkspaceLab* window : state_.windows) {
-    if (window->peek_tab_ && window->peek_tab_->id == id)
+    if (window->peek_tab_ && window->peek_tab_->key == key)
       return window;
   }
   for (size_t workspace = 0; workspace < tabs_.size(); ++workspace) {
-    const auto tab = std::ranges::find(tabs_[workspace], id, &Tab::id);
-    if (tab == tabs_[workspace].end())
-      continue;
-    // The window that shows the page, else one that shows its space.
-    WorkspaceLab* near = nullptr;
-    for (auto* window : Windows()) {
-      if (window->active_index_ != workspace)
+    for (const auto& tab : tabs_[workspace]) {
+      const auto pages = tab.Pages();
+      const auto page = std::ranges::find(pages, key, &TabPage::key);
+      if (page == pages.end())
         continue;
-      if (window->HostsView(tab->view))
-        return window;
-      if (!near)
-        near = window;
+      // The page's window, else one that shows its space.
+      WorkspaceLab* owner = (*page)->window;
+      if (owner && !owner->parked_ && owner->active_index_ == workspace)
+        return owner;
+      for (auto* window : Windows()) {
+        if (window->active_index_ == workspace)
+          return window;
+      }
+      return &FrontWindow();
     }
-    return near ? near : &FrontWindow();
   }
   return &FrontWindow();
 }
 
-WorkspaceLab* WorkspaceLab::WindowForPage(content::WebContents* page) const {
-  if (page) {
+WorkspaceLab* WorkspaceLab::WindowForPage(content::WebContents* contents) const {
+  if (contents) {
     for (WorkspaceLab* window : state_.windows) {
-      if (window->PeekPage() == page)
+      if (window->PeekPage() == contents)
         return window;
     }
-    if (const auto position = TabForPage(page))
-      return WindowForTab(tabs_[position->first][position->second].id);
+    if (const auto* page = FindPage(contents))
+      return WindowForKey(page->key);
   }
   return &FrontWindow();
 }
@@ -132,17 +187,16 @@ WorkspaceLab::HostWindow WorkspaceLab::PageWindow(content::WebContents& page) co
       }, Root().weak_factory_.GetWeakPtr(), page.GetWeakPtr());
 }
 
-WorkspaceLab::HostWindow WorkspaceLab::TabWindow(uint64_t id) const {
+WorkspaceLab::HostWindow WorkspaceLab::KeyWindow(uint64_t key) const {
   return base::BindRepeating(
-      [](base::WeakPtr<WorkspaceLab> root, uint64_t id) -> WorkspaceLab* {
-        return root ? root->WindowForTab(id) : nullptr;
-      }, Root().weak_factory_.GetWeakPtr(), id);
+      [](base::WeakPtr<WorkspaceLab> root, uint64_t key) -> WorkspaceLab* {
+        return root ? root->WindowForKey(key) : nullptr;
+      }, Root().weak_factory_.GetWeakPtr(), key);
 }
 
 WorkspaceLab& WorkspaceLab::ExtensionTabWindow(const WorkspaceExtensionTab& tab) const {
-  const auto position = ExtensionTabPosition(tab);
-  return position ? *WindowForTab(tabs_[position->first][position->second].id)
-                  : FrontWindow();
+  const auto* page = ExtensionPage(tab);
+  return page ? *WindowForKey(page->key) : FrontWindow();
 }
 
 std::vector<size_t> WorkspaceLab::VisibleTabs() const {
@@ -150,19 +204,78 @@ std::vector<size_t> WorkspaceLab::VisibleTabs() const {
                       : std::vector<size_t>{selected_[active_index_]};
 }
 
-bool WorkspaceLab::ShowsPage(const Tab& tab) const {
-  return !parked_ && !tab_elsewhere_ && HostsView(tab.view) &&
+bool WorkspaceLab::ShowsPage(const Tab& tab, const TabPage& page) const {
+  return !parked_ && page.window == this && HostsView(page.view) &&
          std::ranges::contains(shown_tab_ids_, tab.id);
 }
 
 bool WorkspaceLab::ShownInOtherWindow(base::span<const size_t> indices) const {
   const auto& tabs = tabs_[active_index_];
   return std::ranges::any_of(Siblings(), [&](const WorkspaceLab* sibling) {
-    return sibling->active_index_ == active_index_ &&
-           std::ranges::any_of(indices, [&](size_t index) {
-             return sibling->ShowsPage(tabs[index]);
-           });
+    return std::ranges::any_of(indices, [&](size_t index) {
+      return std::ranges::any_of(tabs[index].Pages(), [&](const auto* page) {
+        return sibling->ShowsPage(tabs[index], *page);
+      });
+    });
   });
+}
+
+void WorkspaceLab::ClaimPage(Tab& tab) {
+  if (OwnPage(tab))
+    return;
+  for (auto* page : tab.Pages()) {
+    WorkspaceLab* owner = page->window;
+    if (owner && owner != take_from_ && owner->ShowsPage(tab, *page))
+      continue;
+    for (WorkspaceLab* sibling : Siblings())
+      sibling->ReleasePage(tab, *page);
+    page->window = this;
+    return;
+  }
+  tab.copies.push_back(CopyPage(tab));
+}
+
+WorkspaceLab::TabPage WorkspaceLab::CopyPage(const Tab& tab) {
+  auto copy = MakePage(active_index_, shell_->content_host());
+  copy.window = this;
+  copy.extension_tab =
+      CreateWorkspaceExtensionTab(*WorkspaceProfile(active_index_), Root());
+  copy.deferred_url = tab.deferred_url;
+  copy.deferred_title = tab.deferred_title;
+  auto* source = tab.view->web_contents();
+  if (!source)
+    return copy;
+  copy.native_muted = source->IsAudioMuted();
+  if (copy.extension_tab && copy.native_muted)
+    SetWorkspaceExtensionTabMuted(*copy.extension_tab, true, {});
+  const GURL url = source->GetVisibleURL();
+  if (!url.is_empty()) {
+    copy.deferred_url = url;
+    copy.deferred_title = source->GetTitle();
+  }
+  auto& history = source->GetController();
+  const auto* entry = history.GetLastCommittedEntry();
+  // Loading a copied POST entry can send the form again, so such a page opens
+  // by its address, as one that is still on its way to its first document.
+  if (history.IsInitialNavigation() || !entry || prototype::IsNativePageTabUrl(url) ||
+      prototype::IsSettingsTabUrl(url) || content::ZitterHistoryEntryHasPost(*entry)) {
+    return copy;
+  }
+  content::WebContents::CreateParams params(source->GetBrowserContext());
+  params.initially_hidden = true;
+  params.desired_renderer_state = content::WebContents::CreateParams::kNoRendererProcess;
+  copy.discarded_page = content::WebContents::Create(params);
+  copy.discarded_page->GetController().CopyStateFrom(&history, /*needs_reload=*/true);
+  return copy;
+}
+
+void WorkspaceLab::PreferOwnPages() {
+  for (auto& tabs : tabs_) {
+    for (auto& tab : tabs) {
+      if (auto* own = OwnPage(tab); own && own != &tab)
+        std::swap(static_cast<TabPage&>(tab), *own);
+    }
+  }
 }
 
 std::vector<WorkspaceLab*> WorkspaceLab::WindowsShowing(size_t workspace) {
@@ -202,64 +315,33 @@ void WorkspaceLab::PrepareToObserve(content::WebContents* page) {
   media_access_->StopOutside(shown);
 }
 
-void WorkspaceLab::ShowElsewhereView(content::WebContents* page) {
-  PrepareToObserve(page);
-  devtools_.reset();
-  if (!elsewhere_view_) {
-    elsewhere_view_ = shell_->content_host()->AddChildView(
-        std::make_unique<prototype::PageElsewhereView>(
-            base::BindRepeating([](WorkspaceLab* lab) {
-              const bool dark =
-                  lab->widget_->GetColorMode() == ui::ColorProviderKey::ColorMode::kDark;
-              // Neutral surfaces with the space's accent, as a crashed page.
-              auto palette = sidebar::design_palette(dark, 0);
-              const auto space =
-                  sidebar::design_palette(dark, lab->shell_->active_workspace_color());
-              palette.accent = space.accent;
-              palette.on_accent = space.on_accent;
-              palette.accent_soft = space.accent_soft;
-              palette.accent_ink = space.accent_ink;
-              return palette;
-            }, base::Unretained(this)),
-            base::BindRepeating(&WorkspaceLab::ShowTabHere,
-                                weak_factory_.GetWeakPtr())));
-  }
-  shell_->SetPanes({elsewhere_view_.get()}, {});
-  shell_->content_host()->DeprecatedLayoutImmediately();
-  elsewhere_view_->SetVisible(true);
-  Observe(page);
-}
-
 void WorkspaceLab::ForgetClosePlacements() {
   for (WorkspaceLab* window : state_.windows)
     window->window_placement_at_close_.reset();
 }
 
-void WorkspaceLab::DetachTabView(Tab& tab) {
-  if (!tab.view->parent())
+void WorkspaceLab::DetachPageView(TabPage& page) {
+  if (!page.view->parent())
     return;
-  static_cast<WorkspaceWebView*>(tab.view.get())->UnmountDownloads();
-  tab.detached_view = tab.view->parent()->RemoveChildViewT(tab.view.get());
+  static_cast<WorkspaceWebView*>(page.view.get())->UnmountDownloads();
+  page.detached_view = page.view->parent()->RemoveChildViewT(page.view.get());
 }
 
-void WorkspaceLab::ReleaseTabs(size_t workspace, base::span<const size_t> indices) {
-  auto& tabs = tabs_[workspace];
-  if (std::ranges::none_of(indices, [&](size_t index) {
-        return HostsView(tabs[index].view);
-      })) {
+void WorkspaceLab::HideAndDetachPages(Tab& tab) {
+  for (auto* page : tab.Pages()) {
+    HideTabView(*page->view);
+    DetachPageView(*page);
+  }
+}
+
+void WorkspaceLab::ReleasePage(const Tab& tab, TabPage& page) {
+  if (!HostsView(page.view))
     return;
-  }
   // Leaving fullscreen lays the page out here again, so it comes first.
-  if (fullscreen_page_ && std::ranges::any_of(indices, [&](size_t index) {
-        return tabs[index].view->web_contents() == fullscreen_page_.get();
-      })) {
+  if (fullscreen_page_ && page.view->web_contents() == fullscreen_page_.get())
     ExitPageFullscreen();
-  }
   base::AutoReset<bool> updating(&updating_panes_, true);
-  const bool on_screen = std::ranges::any_of(indices, [&](size_t index) {
-    return ShowsPage(tabs[index]);
-  });
-  if (on_screen) {
+  if (ShowsPage(tab, page)) {
     CancelPermissionPrompt();
     devtools_.reset();
 #if BUILDFLAG(ENABLE_PRINTING)
@@ -271,42 +353,33 @@ void WorkspaceLab::ReleaseTabs(size_t workspace, base::span<const size_t> indice
     shell_->SetPanes({}, {});
     media_access_->CancelPending(web_contents());
   }
-  for (size_t index : indices) {
-    if (!HostsView(tabs[index].view))
-      continue;
-    // The next window shows the page at once, so it does not become hidden.
-    DetachTabView(tabs[index]);
-  }
+  // The next window shows the page at once, so it does not become hidden.
+  DetachPageView(page);
 }
 
 void WorkspaceLab::ReleaseAllViews() {
   shell_->SetPanes({}, {});
   for (auto& tabs : tabs_) {
     for (auto& tab : tabs) {
-      if (!HostsView(tab.view))
-        continue;
-      HideTabView(*tab.view);
-      DetachTabView(tab);
+      // A page of another window stands for the tab from now on.
+      if (tab.window == this && !tab.copies.empty())
+        std::swap(static_cast<TabPage&>(tab), tab.copies.back());
+      for (auto* page : tab.Pages()) {
+        if (!HostsView(page->view))
+          continue;
+        HideTabView(*page->view);
+        DetachPageView(*page);
+      }
+      std::erase_if(tab.copies, [this](const auto& copy) { return copy.window == this; });
+      if (tab.window == this)
+        tab.window = nullptr;
     }
   }
 }
 
-void WorkspaceLab::ShowTabHere() {
-  if (!tab_elsewhere_ || saving_session_ || before_unload_batch_.pending())
-    return;
-  ShowTab(/*take=*/true);
-  MountSelectedDownloads();
-  RefreshShell();
-  FocusSelectedTab();
-}
-
 void WorkspaceLab::FocusSelectedTab() {
-  if (parked_)
-    return;
-  if (tab_elsewhere_)
-    elsewhere_view_->RequestFocus();
-  else
-    tabs_[active_index_][selected_[active_index_]].view->RequestFocus();
+  if (!parked_)
+    PageIn(tabs_[active_index_][selected_[active_index_]]).view->RequestFocus();
 }
 
 void WorkspaceLab::RefreshSiblings() {
@@ -333,7 +406,7 @@ void WorkspaceLab::SyncWithSiblings() {
   std::vector<uint64_t> ids;
   for (size_t index : visible)
     ids.push_back(tabs_[active_index_][index].id);
-  if (ids != shown_tab_ids_ || tab_elsewhere_ != ShownInOtherWindow(visible)) {
+  if (ids != shown_tab_ids_) {
     ShowTab();
     MountSelectedDownloads();
   }
@@ -374,12 +447,13 @@ void WorkspaceLab::CloseSiblingWindow(WorkspaceLab* window) {
                 [window](const auto& entry) { return entry.get() == window; });
 }
 
-void WorkspaceLab::ShowSpace(size_t workspace, bool take) {
+void WorkspaceLab::ShowSpace(size_t workspace, WorkspaceLab* from) {
+  base::AutoReset<raw_ptr<WorkspaceLab>> take_from(&take_from_, from);
   shown_tab_ids_.clear();
   if (model_.active() && active_index_ == workspace)
-    ShowTab(take);
-  else if (controller_.Activate(model_.workspaces()[workspace].id) && take)
-    ShowTab(/*take=*/true);
+    ShowTab();
+  else
+    controller_.Activate(model_.workspaces()[workspace].id);
   MountSelectedDownloads();
   RefreshShell();
 }
@@ -412,7 +486,7 @@ bool WorkspaceLab::OpenWindow(std::optional<size_t> tab, std::optional<gfx::Poin
     window = root.CreateSiblingWindow(std::move(placement));
   }
   window->selected_ = std::move(selected);
-  window->ShowSpace(active_index_, tab.has_value());
+  window->ShowSpace(active_index_, tab ? this : nullptr);
   window->BringToFront();
   if (!tab)
     window->shell_->OpenAddress(/*new_tab=*/true);
@@ -443,7 +517,7 @@ bool WorkspaceLab::MoveTabToNewWindow(size_t index, std::optional<gfx::Point> at
     if (target->PeekPage())
       return false;
     target->selected_[active_index_] = index;
-    target->ShowSpace(active_index_, /*take=*/true);
+    target->ShowSpace(active_index_, this);
     if (!UiAutomationBlocksActivation())
       target->widget_->Activate();
     target->BringToFront();
@@ -453,7 +527,7 @@ bool WorkspaceLab::MoveTabToNewWindow(size_t index, std::optional<gfx::Point> at
   }
   // This window goes on with the nearest tab that no window shows. The list is
   // common, so the moved tab stays in it.
-  if (tab_elsewhere_ || std::ranges::contains(VisibleTabs(), index)) {
+  if (std::ranges::contains(VisibleTabs(), index)) {
     for (size_t distance = 1; distance < tabs.size(); ++distance) {
       std::optional<size_t> next;
       for (size_t candidate : {index + distance, index - distance}) {
@@ -493,7 +567,7 @@ void WorkspaceLab::RestoreSiblingWindows() {
         }
       }
     }
-    window->ShowSpace(workspace, /*take=*/false);
+    window->ShowSpace(workspace, nullptr);
   }
   // This window took over from the one that was in front.
   BringToFront();
@@ -586,6 +660,26 @@ void WorkspaceLab::CloseThisWindow() {
                                     weak_factory_.GetWeakPtr()))) {
     return;
   }
+  // The window's own copies of pages go with it.
+  std::vector<content::WebContents*> pages;
+  for (auto& tabs : tabs_) {
+    for (auto& tab : tabs) {
+      const auto* own = OwnPage(tab);
+      if (own && !tab.copies.empty() && own->view->web_contents())
+        pages.push_back(own->view->web_contents());
+    }
+  }
+  if (std::ranges::any_of(pages, &content::WebContents::NeedToFireBeforeUnload)) {
+    CheckBeforeUnload(pages, base::BindOnce(&WorkspaceLab::CommitCloseThisWindow,
+                                            weak_factory_.GetWeakPtr()));
+  } else {
+    CommitCloseThisWindow();
+  }
+}
+
+void WorkspaceLab::CommitCloseThisWindow() {
+  if (!done_ || parked_ || Windows().size() < 2)
+    return;
   DiscardPeek();
   CancelPermissionPrompt();
   devtools_.reset();
@@ -606,7 +700,6 @@ void WorkspaceLab::ParkWindow() {
   // Sync, filter lists, extensions and private windows live in the first
   // window's object, so it stays while any other window is open.
   parked_ = true;
-  tab_elsewhere_ = false;
   shown_tab_ids_.clear();
   CloseWorkspacePanels();
   DropAssistant();

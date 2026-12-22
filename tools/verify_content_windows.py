@@ -2,8 +2,8 @@
 """Verify several regular windows over the same tabs in the packaged macOS app.
 
 Drives the app through <root>/automation.sock in a disposable workspace root:
-windows share their tab list, a page moves between them without reloading,
-closing a window keeps the others and every tab, and a restart brings the
+windows share their tab list, a tab shown in two of them has a live page in
+each, one shown in a single window moves without reloading, closing a window keeps the others and every tab, and a restart brings the
 windows back. Test windows stay off the desktop.
 """
 
@@ -27,8 +27,6 @@ from verify_content_automation import (
     PALETTE_TITLES, SIDEBAR_TITLES, expect, temporary_workspace, wait)
 
 PRIVATE_TITLES = {"Zitter — tryb prywatny", "Zitter — Private browsing"}
-ELSEWHERE = {"Ta karta jest w innym oknie", "This tab is in another window"}
-SHOW_HERE = {"Pokaż tutaj", "Show here"}
 MOVE_TO_WINDOW = {"Przenieś do nowego okna", "Move to new window"}
 CLOSE_TAB = {"Zamknij kartę", "Close tab"}
 DELETE_SPACE = {"Usuń przestrzeń", "Delete space"}
@@ -56,6 +54,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = PAGE.format(name=name).encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
+        # So that every document the app opens is counted here.
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -112,8 +112,11 @@ class App:
     def names(self, window):
         return [view["name"] for view in self.send("tree", window=window)["views"]]
 
-    def elsewhere(self, window):
-        return bool(ELSEWHERE & set(self.names(window)))
+    def types(self, window, bar, page, text, what):
+        """Types into the window's page and waits for its own title."""
+        self.write(window, text)
+        return self.until(lambda: next((t for t in self.tabs(bar)
+                                        if t.startswith(page + ":") and text in t), None), what)
 
     def tabs(self, sidebar):
         return [name for name in dict.fromkeys(self.names(sidebar))
@@ -194,81 +197,96 @@ def verify(executable, root, server, theme):
         app.write(first, "x")
         app.until(lambda: "c:x" in app.tabs(first_bar), "the page took no text")
 
-        # A second window lists the same tabs and does not take the page.
+        # A second window on the same tab has a live page of its own.
         second, second_bar = app.new_window(first)
-        check(app.tabs(second_bar) == ["a:", "b:", "c:x"], "the windows list different tabs")
-        app.until(lambda: app.elsewhere(second), "the second window hides where the page is")
-        check(not app.elsewhere(first), "the new window took the page")
+        app.until(lambda: server.loads["c"] == 2, "the second window opened no page of its own")
+        check([name[:2] for name in app.tabs(second_bar)] == ["a:", "b:", "c:"],
+              "the windows list different tabs")
+        time.sleep(0.5)
+        app.types(second, second_bar, "c", "y", "the second window's page takes no text")
+        check("c:x" in app.tabs(first_bar), "typing in one window changed the other's page")
+        app.types(first, first_bar, "c", "z", "the first window's page takes no text")
+        mine = next(t for t in app.tabs(second_bar) if t.startswith("c:"))
+        check("z" not in mine, "the windows share one page")
 
-        # The page moves there and back with its document.
-        app.click(second, SHOW_HERE)
-        app.until(lambda: app.elsewhere(first) and not app.elsewhere(second),
-                  "the page did not move to the second window")
-        app.write(second, "y")
-        app.until(lambda: any(t in ("c:xy", "c:yx") for t in app.tabs(first_bar)),
-                  "the moved page lost its document")
-        page = app.tabs(first_bar)[2]
-        app.send("click", window=first_bar, name=page)
-        app.until(lambda: app.elsewhere(second) and not app.elsewhere(first),
-                  "clicking the tab did not bring the page back")
-
-        # Different tabs side by side, then a split next to another window.
+        # A page only one window shows moves with its document, and each window
+        # keeps its own page of the tab it left.
         app.send("click", window=second_bar, name="a:")
-        app.until(lambda: not app.elsewhere(second) and not app.elsewhere(first),
-                  "two windows do not show two tabs")
-        app.write(second, "s")
+        time.sleep(0.4)
+        app.types(second, second_bar, "a", "s", "the second window cannot show another tab")
         app.until(lambda: "a:s" in app.tabs(first_bar), "a tab title did not reach the other window")
+        app.send("click", window=second_bar, name=mine)
+        time.sleep(0.4)
+        app.types(second, second_bar, "c", "w", "the second window lost its page")
+        check(server.loads == {"a": 1, "b": 1, "c": 2}, f"a page reloaded: {server.loads}")
+        check("w" not in app.tabs(first_bar)[2], "the windows share one page after a switch")
+
+        # A split is on screen in both windows, each with pages of its own.
+        app.send("click", window=second_bar, name="a:s")
         app.menu(second_bar, "b:", SPLIT)
         time.sleep(0.6)
-        check(not app.elsewhere(first) and not app.elsewhere(second), "a split disturbed the other window")
+        app.send("click", window=first_bar, name="a:s")
+        app.until(lambda: server.loads["a"] == 2 and server.loads["b"] == 2,
+                  f"the split has no pages in the first window: {server.loads}")
+        page = app.tabs(first_bar)[2]
+        app.send("click", window=first_bar, name=page)
+        time.sleep(0.4)
 
-        # Moving a tab from its menu, then closing it from a window that does
-        # not show it.
-        third_before = len(app.windows())
+        # Moving a tab from its menu takes the live page along; then it closes
+        # from a window that does not show it.
+        loads = dict(server.loads)
         app.menu(first_bar, page, MOVE_TO_WINDOW)
-        third, third_bar = app.count(third_before + 1)[-1]
-        check(not app.elsewhere(third), "the moved tab is not in its new window")
-        check(app.tabs(third_bar) == app.tabs(first_bar), "moving a tab changed the list")
-        check(server.loads == {"a": 1, "b": 1, "c": 1}, f"a page reloaded: {server.loads}")
-        app.menu(first_bar, page, CLOSE_TAB)
-        app.until(lambda: page not in app.tabs(third_bar) and page not in app.tabs(first_bar),
+        third, third_bar = app.count(3)[-1]
+        time.sleep(0.4)
+        moved = app.types(third, third_bar, "c", "q", "the moved tab is not in its new window")
+        check("z" in moved and "x" in moved, f"the moved page lost its document: {moved}")
+        check(server.loads == loads, f"moving a tab reloaded a page: {server.loads}")
+        app.menu(first_bar, next(t for t in app.tabs(first_bar) if t.startswith("c:")), CLOSE_TAB)
+        app.until(lambda: not any(t.startswith("c:") for bar in (first_bar, second_bar, third_bar)
+                                  for t in app.tabs(bar)),
                   "the closed tab stayed in another window")
         app.open(first, "c")
 
         # Closing windows, the first one included, keeps tabs and the app.
-        tabs = app.tabs(first_bar)
+        def pages(bar):
+            return [name[:2] for name in app.tabs(bar)]
+        tabs = pages(first_bar)
         app.send("close", window=third)
         app.count(2)
-        check(app.tabs(first_bar) == tabs, "closing a window closed tabs")
+        check(pages(first_bar) == tabs, "closing a window closed tabs")
         app.send("close", window=first)
         (second, second_bar), = app.count(1)
-        check(app.tabs(second_bar) == tabs, "closing the first window closed tabs")
+        check(pages(second_bar) == tabs, "closing the first window closed tabs")
         app.send("click", window=second_bar, name="c:")
-        app.until(lambda: not app.elsewhere(second), "the last window cannot show a tab")
+        time.sleep(0.4)
+        app.types(second, second_bar, "c", "k", "the last window cannot show a tab")
         app.session(lambda s: "windows" not in s, "a closed window stayed in the session")
-        loads = dict(server.loads)
         again, again_bar = app.new_window(second)
-        app.send("click", window=again_bar, name="a:s")
-        app.until(lambda: not app.elsewhere(again), "a reopened window shows no page")
+        app.send("click", window=again_bar,
+                 name=next(t for t in app.tabs(again_bar) if t.startswith("a:")))
+        time.sleep(0.4)
+        app.types(again, again_bar, "a", "m", "a reopened window shows no page")
 
         # A tab dropped outside the window opens in a new one.
-        row = next(v for v in app.send("tree", window=again_bar)["views"] if v["name"] == "b:")
+        name = next(t for t in app.tabs(again_bar) if t.startswith("b:"))
+        row = next(v for v in app.send("tree", window=again_bar)["views"] if v["name"] == name)
         x, y = row["x"] + 20, row["y"] + row["height"] / 2
         app.send("drag", window=again_bar, x=x, y=y, to_x=x + 700, to_y=y + 700, steps=20)
         dropped, dropped_bar = app.count(3)[-1]
-        app.until(lambda: not app.elsewhere(dropped), "the dropped tab is not in its new window")
+        time.sleep(0.4)
+        loads = dict(server.loads)
 
         # Deleting a space moves the window that shows it to another one.
         app.click(dropped_bar, {"Przestrzeń: Personal", "Space: Personal"})
         app.until(lambda: not app.tabs(dropped_bar), "one window did not switch its space")
-        check(app.tabs(again_bar) == tabs, "switching a space changed another window")
+        check(pages(again_bar) == tabs, "switching a space changed another window")
         app.menu(again_bar, "Przestrzeń: Personal", DELETE_SPACE)
         dialog = app.until(lambda: [w["id"] for w in app.send("windows")["windows"]
                                     if w["visible"] and "Personal" in w["title"]],
                            "no question before deleting a space")[0]
         time.sleep(1)  # A dialog ignores clicks right after it opens.
         app.click(dialog, DELETE_SPACE)
-        app.until(lambda: app.tabs(dropped_bar) == tabs, "a window stayed in a deleted space")
+        app.until(lambda: pages(dropped_bar) == tabs, "a window stayed in a deleted space")
         app.send("close", window=dropped)
         app.count(2)
 
@@ -292,9 +310,9 @@ def verify(executable, root, server, theme):
     app = App(executable, root, origin, theme)
     try:
         pairs = app.until(lambda: len(w := app.windows()) == 2 and w, "windows did not come back", 30)
-        app.until(lambda: not any(app.elsewhere(main) for main, _ in pairs),
+        app.until(lambda: len(server.loads) >= 2 and all(app.tabs(bar) for _, bar in pairs),
                   "restored windows do not show their tabs")
-        lists = [app.tabs(bar) for _, bar in pairs]
+        lists = [[name[:2] for name in app.tabs(bar)] for _, bar in pairs]
         check(lists[0] == lists[1] and len(lists[0]) == 3, f"restored lists differ: {lists}")
         # The last window closes the app, and it comes back next time.
         app.send("close", window=pairs[0][0])

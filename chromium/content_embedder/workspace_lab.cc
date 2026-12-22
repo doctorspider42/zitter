@@ -94,7 +94,6 @@
 #include "chromium/prototype/link_navigation.h"
 #include "chromium/prototype/ad_blocking_rules_panel.h"
 #include "chromium/prototype/crashed_page_view.h"
-#include "chromium/prototype/page_elsewhere_view.h"
 #include "chromium/prototype/adblock.rs.h"
 #include "chromium/prototype/adblock_browser_support.h"
 #include "chromium/prototype/adblock_filter_lists.h"
@@ -3146,7 +3145,7 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
     media_access_ = std::make_unique<WorkspaceMediaAccess>(
         base::BindRepeating([](base::WeakPtr<WorkspaceLab> lab, content::WebContents* page) {
           return lab && std::ranges::any_of(lab->Windows(), [page](auto* window) {
-            return !window->tab_elsewhere_ && window->web_contents() == page;
+            return window->web_contents() == page;
           });
         }, weak),
         base::BindRepeating([](base::WeakPtr<WorkspaceLab> lab, content::WebContents* page) {
@@ -3154,7 +3153,7 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
           if (lab) {
             const auto* window = lab->WindowForPage(page);
             for (const auto& tab : lab->tabs_[window->active_index_])
-              pages.push_back(tab.view ? tab.view->web_contents() : nullptr);
+              pages.push_back(window->PageIn(tab).view->web_contents());
           }
           return pages;
         }, weak),
@@ -3806,8 +3805,7 @@ void WorkspaceLab::EraseWorkspaceAt(size_t index) {
     window->MoveOffWorkspace(index, fallback);
   base::AutoReset<bool> updating(&updating_panes_, true);
   for (auto& tab : tabs_[index]) {
-    HideTabView(*tab.view);
-    DetachTabView(tab);
+    HideAndDetachPages(tab);
   }
   const auto erase = [index](auto& list) { list.erase(list.begin() + index); };
   erase(tabs_);
@@ -4049,8 +4047,7 @@ void WorkspaceLab::ReplaceWorkspaceProfile(size_t index, const std::string& epoc
   }
   base::AutoReset<bool> updating(&updating_panes_, true);
   for (auto& tab : tabs_[index]) {
-    HideTabView(*tab.view);
-    DetachTabView(tab);
+    HideAndDetachPages(tab);
   }
   tabs_[index].clear();
   closed_tabs_[index].clear();
@@ -4854,7 +4851,8 @@ WorkspaceLab::~WorkspaceLab() {
   if (!window_owner_) {
     for (const auto& workspace : tabs_) {
       for (const auto& tab : workspace)
-        MarkWorkspaceExtensionTabWindowClosing(tab.extension_tab.get());
+        for (const auto* page : tab.Pages())
+          MarkWorkspaceExtensionTabWindowClosing(page->extension_tab.get());
     }
   }
 #if BUILDFLAG(ENABLE_PRINTING)
@@ -4925,7 +4923,6 @@ WorkspaceLab::~WorkspaceLab() {
   }
   if (window_owner_)
     ReleaseAllViews();
-  elsewhere_view_ = nullptr;
   shell_.reset();
   if (!window_owner_) {
     for (auto& tabs : tabs_)
@@ -5361,15 +5358,17 @@ bool WorkspaceLab::Activate(std::string_view workspace_id,
       devtools_.reset();
       shell_->SetPanes({}, {});
       for (auto& tab : tabs_[active_index_]) {
-        if (!HostsView(tab.view))
-          continue;
-        if (tab.view->GetVisible())
-          HideTabView(*tab.view);
+        for (auto* page : tab.Pages()) {
+          if (!HostsView(page->view))
+            continue;
+          if (page->view->GetVisible())
+            HideTabView(*page->view);
 #if BUILDFLAG(IS_MAC)
-        // Remove the native surface from this window without destroying the
-        // WebContents or the tab's navigation state.
-        DetachTabView(tab);
+          // Remove the native surface from this window without destroying the
+          // WebContents or the tab's navigation state.
+          DetachPageView(*page);
 #endif
+        }
       }
     }
     active_index_ = index;
@@ -5580,13 +5579,6 @@ bool WorkspaceLab::RunShortcut(std::string id, bool show_tab_switcher) {
       shell_->SetWindowFullscreen(IsInFullscreen(*widget_));
     }
     return true;
-  }
-  if (tab_elsewhere_ && !PeekPage() &&
-      (id == "find" || id == "save_pdf" || id == "print" || id == "print_system" ||
-       id == "project_split" || id == "split" || id == "close_split" ||
-       id.starts_with("devtools"))) {
-    // These work on the page itself, so it moves to this window first.
-    ShowTabHere();
   }
   if (id == "assistant" || id == "assistant_hover")
     return ShowAssistant(id == "assistant_hover");
@@ -5868,7 +5860,7 @@ bool WorkspaceLab::OpenRss() {
            pin == pins.end() ? "" : pin->id);
   }
   SelectTab(index);
-  auto* panel = static_cast<WorkspaceWebView*>(tabs[index].view.get())->MountReader();
+  auto* panel = static_cast<WorkspaceWebView*>(PageIn(tabs[index]).view.get())->MountReader();
   if (source != web_contents())
     panel->DiscoverFromPage(*source);
   panel->RequestFocus();
@@ -5970,13 +5962,13 @@ bool WorkspaceLab::OpenDownloads() {
 }
 
 void WorkspaceLab::MountSelectedDownloads() {
-  if (!model_.active() || tab_elsewhere_ || parked_ || tabs_.size() <= active_index_)
+  if (!model_.active() || parked_ || tabs_.size() <= active_index_)
     return;
   auto& tabs = tabs_[active_index_];
   const size_t index = selected_[active_index_];
   if (index >= tabs.size() || !prototype::IsDownloadsTabUrl(TabUrl(index, {})))
     return;
-  static_cast<WorkspaceWebView*>(tabs[index].view.get())->MountDownloads();
+  static_cast<WorkspaceWebView*>(PageIn(tabs[index]).view.get())->MountDownloads();
 }
 
 void WorkspaceLab::DownloadCompleted(std::string guid, std::u16string name) {
@@ -8553,7 +8545,7 @@ bool WorkspaceLab::RouteNavigation(content::NavigationHandle& navigation) {
   if (!preview) {
     auto& tab = tabs_[*workspace][position->second];
     const bool fresh_popup = tab.opener_id && page->GetController().IsInitialNavigation();
-    if (!fresh_popup && (*workspace != active_index_ || !tab.view->GetVisible()))
+    if (!fresh_popup && (*workspace != active_index_ || !FindPage(page)->view->GetVisible()))
       return false;
     if (fresh_popup) {
       peek = shift_click_peek_ && tab.shift_peek_url == url;
@@ -8621,7 +8613,7 @@ std::optional<std::pair<size_t, size_t>> WorkspaceLab::TabForPage(
   for (size_t workspace = 0; workspace < tabs_.size(); ++workspace) {
     const auto& tabs = tabs_[workspace];
     const auto tab = std::ranges::find_if(tabs, [page](const Tab& tab) {
-      return tab.view->web_contents() == page;
+      return std::ranges::contains(tab.Contents(), page);
     });
     if (tab != tabs.end())
       return std::pair(workspace, static_cast<size_t>(tab - tabs.begin()));
@@ -8780,7 +8772,7 @@ content::WebContents* WorkspaceLab::OpenPageURL(
       return nullptr;
     }
     auto* source_view = static_cast<WorkspaceWebView*>(
-        from_peek ? peek_tab_->view.get() : tabs[opener->second].view.get());
+        from_peek ? peek_tab_->view.get() : FindPage(source)->view.get());
     if (shift_click_peek_ && params.disposition == WindowOpenDisposition::kNewWindow &&
         params.is_renderer_initiated && !params.post_data &&
         ui::PageTransitionCoreTypeIs(params.transition, ui::PAGE_TRANSITION_LINK) &&
@@ -8877,8 +8869,9 @@ bool WorkspaceLab::ShowPageMenu(content::RenderFrameHost& frame,
   const bool preview = page && page == PeekPage();
   if (smoke_ || !CanEditWorkspace() || !model_.active() || !page ||
       !frame.IsActive() ||
-      (!preview && !std::ranges::any_of(tabs_[active_index_], [page](const Tab& tab) {
-        return tab.view->GetVisible() && tab.view->web_contents() == page;
+      (!preview && !std::ranges::any_of(tabs_[active_index_], [this, page](const Tab& tab) {
+        const auto& own = PageIn(tab);
+        return own.view->GetVisible() && own.view->web_contents() == page;
       }))) {
     return false;
   }
@@ -9217,7 +9210,9 @@ std::optional<std::pair<size_t, size_t>> WorkspaceLab::ExtensionTabPosition(
   for (size_t workspace = 0; workspace < tabs_.size(); ++workspace) {
     const auto& tabs = tabs_[workspace];
     const auto tab = std::ranges::find_if(tabs, [&](const Tab& entry) {
-      return entry.extension_tab.get() == &target;
+      return std::ranges::any_of(entry.Pages(), [&](const auto* page) {
+        return page->extension_tab.get() == &target;
+      });
     });
     if (tab != tabs.end())
       return std::pair(workspace, tab - tabs.begin());
@@ -9225,7 +9220,19 @@ std::optional<std::pair<size_t, size_t>> WorkspaceLab::ExtensionTabPosition(
   return std::nullopt;
 }
 
-void WorkspaceLab::NavigateExtensionTab(size_t workspace, Tab& tab,
+WorkspaceLab::TabPage* WorkspaceLab::ExtensionPage(
+    const WorkspaceExtensionTab& target) const {
+  const auto position = ExtensionTabPosition(target);
+  if (!position)
+    return nullptr;
+  for (auto* page : tabs_[position->first][position->second].Pages()) {
+    if (page->extension_tab.get() == &target)
+      return page;
+  }
+  return nullptr;
+}
+
+void WorkspaceLab::NavigateExtensionTab(size_t workspace, TabPage& tab,
                                         const GURL& url) {
   if (!tab.view->web_contents()) {
     tab.deferred_url = url;
@@ -9237,7 +9244,7 @@ void WorkspaceLab::NavigateExtensionTab(size_t workspace, Tab& tab,
 }
 
 content::WebContents& WorkspaceLab::EnsureHiddenTabPage(
-    size_t workspace, Tab& tab, const GURL& url) {
+    size_t workspace, TabPage& tab, const GURL& url) {
   if (auto* page = tab.view->web_contents())
     return *page;
 #if BUILDFLAG(IS_WIN)
@@ -9294,7 +9301,7 @@ bool WorkspaceLab::UpdateExtensionTab(WorkspaceExtensionTab& target,
   if (muted)
     SetWorkspaceExtensionTabMuted(target, *muted, extension_id);
   if (!url.is_empty())
-    NavigateExtensionTab(workspace, tabs_[workspace][index], url);
+    NavigateExtensionTab(workspace, *ExtensionPage(target), url);
   if (active)
     SelectTab(index);
   RefreshShell();
@@ -9307,8 +9314,8 @@ bool WorkspaceLab::ReloadExtensionTab(WorkspaceExtensionTab& target,
   const auto position = ExtensionTabPosition(target);
   if (smoke_ || private_owner_ || !CanEditWorkspace() || !position)
     return false;
-  const auto [workspace, index] = *position;
-  auto& tab = tabs_[workspace][index];
+  const size_t workspace = position->first;
+  auto& tab = *ExtensionPage(target);
   if (tab.discarded_page) {
     auto& page = EnsureHiddenTabPage(workspace, tab, tab.deferred_url);
     ReloadWorkspacePage(page, bypass_cache);
@@ -9352,15 +9359,13 @@ bool WorkspaceLab::ReloadExtensionTab(WorkspaceExtensionTab& target,
   return true;
 }
 
-bool WorkspaceLab::CanDiscardTab(size_t workspace, size_t index) const {
-  const auto& tab = tabs_[workspace][index];
-  // Another window may show it, or only say that it is shown elsewhere.
+bool WorkspaceLab::CanDiscardPage(const Tab& tab, const TabPage& candidate) const {
   if (std::ranges::any_of(Windows(), [&](const auto* window) {
-        return workspace == window->active_index_ && window->selected_[workspace] == index;
+        return window->ShowsPage(tab, candidate);
       })) {
     return false;
   }
-  auto* page = tab.view->web_contents();
+  auto* page = candidate.view->web_contents();
   if (!page || page->GetVisibility() != content::Visibility::HIDDEN ||
       page->IsLoading() || page->NeedToFireBeforeUnload() ||
       page->IsCurrentlyAudible() || page->IsBeingCaptured() ||
@@ -9375,7 +9380,7 @@ bool WorkspaceLab::CanDiscardTab(size_t workspace, size_t index) const {
          !content::ZitterHistoryEntryHasPost(*entry);
 }
 
-void WorkspaceLab::DiscardTab(Tab& tab) {
+void WorkspaceLab::DiscardPage(TabPage& tab) {
   // Keep Chromium's controller and session storage snapshot off the view.
   // The replacement has no renderer until it is shown or explicitly loaded.
   auto* page = tab.view->web_contents();
@@ -9402,31 +9407,32 @@ WorkspaceExtensionTab* WorkspaceLab::DiscardExtensionTab(
   if (smoke_ || private_owner_ || !CanEditWorkspace())
     return nullptr;
 
-  Tab* candidate = nullptr;
+  TabPage* candidate = nullptr;
   base::TimeTicks oldest;
   for (size_t workspace = 0; workspace < tabs_.size(); ++workspace) {
     if (WorkspaceProfile(workspace) != &profile)
       continue;
-    for (size_t index = 0; index < tabs_[workspace].size(); ++index) {
-      auto& tab = tabs_[workspace][index];
-      if (!tab.extension_tab || (target && tab.extension_tab.get() != target) ||
-          !CanDiscardTab(workspace, index)) {
-        continue;
-      }
+    for (auto& tab : tabs_[workspace]) {
 #if BUILDFLAG(IS_WIN)
       if (!target && IsProfileFavorite(workspace, tab))
         continue;
 #endif
-      const auto active = tab.view->web_contents()->GetLastActiveTimeTicks();
-      if (!candidate || active < oldest) {
-        candidate = &tab;
-        oldest = active;
+      for (auto* page : tab.Pages()) {
+        if (!page->extension_tab || (target && page->extension_tab.get() != target) ||
+            !CanDiscardPage(tab, *page)) {
+          continue;
+        }
+        const auto active = page->view->web_contents()->GetLastActiveTimeTicks();
+        if (!candidate || active < oldest) {
+          candidate = page;
+          oldest = active;
+        }
       }
     }
   }
   if (!candidate)
     return nullptr;
-  DiscardTab(*candidate);
+  DiscardPage(*candidate);
   RefreshShell();
   return candidate->extension_tab.get();
 }
@@ -9437,24 +9443,27 @@ void WorkspaceLab::DiscardIdleTabs(base::TimeDelta idle) {
   using Capability = content::WebContentsCapabilityType;
   const auto cutoff = base::TimeTicks::Now() - idle;
   bool discarded = false;
-  for (size_t workspace = 0; workspace < tabs_.size(); ++workspace) {
-    for (size_t index = 0; index < tabs_[workspace].size(); ++index) {
-      auto& tab = tabs_[workspace][index];
+  for (auto& tabs : tabs_) {
+    for (auto& tab : tabs) {
       // Pinned tabs and favorites stay ready by design.
-      if (!tab.pin.empty() || !CanDiscardTab(workspace, index))
+      if (!tab.pin.empty())
         continue;
-      auto* page = tab.view->web_contents();
-      if (page->GetLastActiveTimeTicks() > cutoff ||
-          content::DevToolsAgentHost::IsDebuggerAttached(page) ||
-          std::ranges::any_of(
-              std::to_array({Capability::kUSB, Capability::kBluetoothConnected,
-                             Capability::kBluetoothScanning, Capability::kHID,
-                             Capability::kSerial, Capability::kGeolocation}),
-              [page](auto capability) { return page->IsCapabilityActive(capability); })) {
-        continue;
+      for (auto* entry : tab.Pages()) {
+        if (!CanDiscardPage(tab, *entry))
+          continue;
+        auto* page = entry->view->web_contents();
+        if (page->GetLastActiveTimeTicks() > cutoff ||
+            content::DevToolsAgentHost::IsDebuggerAttached(page) ||
+            std::ranges::any_of(
+                std::to_array({Capability::kUSB, Capability::kBluetoothConnected,
+                               Capability::kBluetoothScanning, Capability::kHID,
+                               Capability::kSerial, Capability::kGeolocation}),
+                [page](auto capability) { return page->IsCapabilityActive(capability); })) {
+          continue;
+        }
+        DiscardPage(*entry);
+        discarded = true;
       }
-      DiscardTab(tab);
-      discarded = true;
     }
   }
   if (discarded)
@@ -9504,8 +9513,7 @@ bool WorkspaceLab::NavigateExtensionTabHistory(WorkspaceExtensionTab& target,
   const auto position = ExtensionTabPosition(target);
   if (smoke_ || private_owner_ || !CanEditWorkspace() || !position)
     return false;
-  const auto [workspace, index] = *position;
-  auto* page = tabs_[workspace][index].view->web_contents();
+  auto* page = ExtensionPage(target)->view->web_contents();
   return page && content::ZitterGoThroughHistory(page->GetController(), forward);
 }
 
@@ -9558,10 +9566,11 @@ bool WorkspaceLab::MoveExtensionTabs(
     const bool crossing = source != destination;
     if (crossing) {
       const auto& tab = tabs_[source][original->second];
-      auto* page = tab.view->web_contents();
       if (!tab.pin.empty() || to_tabs.size() >= prototype::kMaxWorkspaceSessionTabs ||
           (target == focused && PeekPage()) ||
-          (page && (page->IsBeingCaptured() || media_access_->IsCapturing(page)))) {
+          std::ranges::any_of(tab.Contents(), [this](auto* page) {
+            return page->IsBeingCaptured() || media_access_->IsCapturing(page);
+          })) {
         return false;
       }
     }
@@ -9644,7 +9653,7 @@ void WorkspaceLab::RemoveExtensionTabs(
       return;
     }
     const auto [workspace, index] = *position;
-    if (auto* page = tabs_[workspace][index].view->web_contents())
+    for (auto* page : tabs_[workspace][index].Contents())
       pages.push_back(page);
     positions.push_back(*position);
   }
@@ -10097,7 +10106,7 @@ bool WorkspaceLab::OpenHistoryOffsetInNewTab(int offset) {
     return false;
   }
   const size_t index = selected_[active_index_];
-  auto* page = tabs[index].view->web_contents();
+  auto* page = PageIn(tabs[index]).view->web_contents();
   if (!page || page != web_contents())
     return false;
   auto& history = page->GetController();
@@ -11289,6 +11298,12 @@ bool WorkspaceLab::CommitWorkspaceSleep(size_t workspace) {
   for (WorkspaceLab* window : state_.windows)
     window->MoveOffWorkspace(workspace, next);
   for (auto& tab : tabs_[workspace]) {
+    // The copies of other windows wake up as this page.
+    for (auto& copy : tab.copies) {
+      HideTabView(*copy.view);
+      DetachPageView(copy);
+    }
+    tab.copies.clear();
     auto* page = tab.view->web_contents();
     if (!page)
       continue;
@@ -11316,18 +11331,25 @@ bool WorkspaceLab::CommitWorkspaceSleep(size_t workspace) {
 }
 
 WorkspaceLab::Tab WorkspaceLab::MakeTab(size_t workspace, views::View* host) {
-  const uint64_t id = next_tab_id_++;
-  // The tab can move to another window, so callbacks ask which one shows it.
-  const auto window = TabWindow(id);
+  Tab tab{MakePage(workspace, host)};
+  tab.id = tab.key;
+  return tab;
+}
+
+WorkspaceLab::TabPage WorkspaceLab::MakePage(size_t workspace, views::View* host) {
+  const uint64_t key = next_tab_id_++;
+  // The page can move to another window, so callbacks ask which one has it.
+  const auto window = KeyWindow(key);
   auto owned = std::make_unique<WorkspaceWebView>(WorkspaceProfile(workspace),
           media_access_->GetWeakPtr(), base::BindRepeating(
-              [](HostWindow host, uint64_t id, GURL url) {
+              [](HostWindow host, uint64_t key, GURL url) {
                 auto* lab = host.Run();
-                if (lab && std::ranges::contains(lab->tabs_[lab->active_index_], id,
-                                                  &Tab::id)) {
+                if (lab && std::ranges::any_of(lab->tabs_[lab->active_index_], [key](const Tab& tab) {
+                      return std::ranges::contains(tab.Pages(), key, &TabPage::key);
+                    })) {
                   lab->Navigate(url, /*new_tab=*/true);
                 }
-              }, window, id),
+              }, window, key),
           base::BindRepeating(
               [](HostWindow host, content::RenderFrameHost& frame,
                  const content::ContextMenuParams& params) { auto* lab = host.Run();
@@ -11432,8 +11454,8 @@ WorkspaceLab::Tab WorkspaceLab::MakeTab(size_t workspace, views::View* host) {
   view->SetVisible(false);
   if (host)
     host->AddChildView(std::move(owned));
-  return {std::move(owned), view, id, {}, {}, {},
-          view->AddWebContentsFocusedCallback(base::BindRepeating(
+  return {.detached_view = std::move(owned), .view = view, .key = key,
+          .focus_subscription = view->AddWebContentsFocusedCallback(base::BindRepeating(
               [](HostWindow host, views::WebView* view) {
                 if (auto* lab = host.Run())
                   lab->FocusVisibleView(view);
@@ -12094,9 +12116,9 @@ bool WorkspaceLab::PinTab(size_t index, std::string parent, std::string before) 
   if (pins.size() >= prototype::kMaxWorkspaceSessionTabs ||
       url.is_empty() || !CanRestoreWorkspaceURL(url) || url.spec().size() > 32768)
     return false;
-  auto* page = tab.view->web_contents();
+  auto* page = PageIn(tab).view->web_contents();
   const auto title = page && !page->GetTitle().empty() ? page->GetTitle()
-                                                     : tab.deferred_title;
+                                                     : PageIn(tab).deferred_title;
   std::string id = "pin-" + base::Uuid::GenerateRandomV4().AsLowercaseString();
   if (!PlacePin(pins, {id, {}, title.empty() ? std::string(url.host()) : base::UTF16ToUTF8(title.substr(0, 8192)),
                  url, false, false, std::nullopt, base::UTF16ToUTF8(tab.custom_title)}, std::move(parent), std::move(before))) {
@@ -12351,12 +12373,12 @@ void WorkspaceLab::SetPageFullscreen(content::WebContents* page, bool enter) {
     auto& tabs = tabs_[active_index_];
     const bool from_peek = page == PeekPage();
     auto* view = from_peek ? peek_tab_->view.get()
-                           : tabs[selected_[active_index_]].view.get();
+                           : PageIn(tabs[selected_[active_index_]]).view.get();
     window_was_fullscreen_ = widget_->IsFullscreen();
     fullscreen_page_ = page->GetWeakPtr();
     for (auto& tab : tabs) {
-      if (tab.view != view && tab.view->GetVisible())
-        HideTabView(*tab.view);
+      if (auto* own = OwnPage(tab); own && own->view != view && own->view->GetVisible())
+        HideTabView(*own->view);
     }
     if (from_peek) {
       auto owned = shell_->peek_host()->RemoveChildViewT(view);
@@ -12382,9 +12404,8 @@ void WorkspaceLab::SetPageFullscreen(content::WebContents* page, bool enter) {
       auto owned = shell_->content_host()->RemoveChildViewT(view);
       shell_->peek_host()->AddChildView(std::move(owned));
       view->holder()->SetNativeViewCornerRadii(gfx::RoundedCornersF(10));
-    } else if (const auto position = TabForPage(page)) {
-      auto* view = tabs_[position->first][position->second].view.get();
-      view->holder()->SetNativeViewCornerRadii(gfx::RoundedCornersF(10));
+    } else if (const auto* entry = FindPage(page)) {
+      entry->view->holder()->SetNativeViewCornerRadii(gfx::RoundedCornersF(10));
     }
     widget_->SetFullscreen(window_was_fullscreen_);
     shell_->SetWindowFullscreen(IsInFullscreen(*widget_));
@@ -12419,7 +12440,7 @@ bool WorkspaceLab::OpenExtensionActionPopup(content::BrowserContext& context,
   }
   const auto& tab = tabs_[active_index_][selected_[active_index_]];
   if (!WorkspaceExtensionPopupUrl(context, id,
-                                  WorkspaceExtensionTabId(tab.extension_tab.get())).is_valid()) {
+                                  WorkspaceExtensionTabId(PageIn(tab).extension_tab.get())).is_valid()) {
     return false;
   }
   widget_->Activate();
@@ -12530,7 +12551,7 @@ void WorkspaceLab::OnWidgetActivationChanged(views::Widget* widget, bool active)
   }
   if (active)
     BringToFront();
-  if (active && !widget->IsMinimized() && web_contents() && !tab_elsewhere_) {
+  if (active && !widget->IsMinimized() && web_contents()) {
     // The window can regain focus before its native views report visibility.
     // Retire the active tab's automatic PiP before another tab hides it again.
     PictureInPicture::Get().OnTabVisibilityChanged(
@@ -12565,13 +12586,16 @@ void WorkspaceLab::OnWidgetThemeChanged(views::Widget* widget) {
     return;
   for (const auto& tabs : tabs_) {
     for (const auto& tab : tabs) {
-      if (auto* page = tab.view->web_contents())
-        SetInitialPageBackground(*page, *widget);
+      for (const auto* entry : tab.Pages()) {
+        auto* page = entry->view->web_contents();
+        if (page && (!entry->window || entry->window == this))
+          SetInitialPageBackground(*page, *widget);
+      }
     }
   }
 }
 
-void WorkspaceLab::ShowTab(bool take) {
+void WorkspaceLab::ShowTab() {
   if (parked_)
     return;
 #if BUILDFLAG(IS_WIN)
@@ -12580,7 +12604,7 @@ void WorkspaceLab::ShowTab(bool take) {
 #endif
   if (fullscreen_page_) {
     if (fullscreen_page_.get() == PeekPage() ||
-        tabs_[active_index_][selected_[active_index_]].view->web_contents() ==
+        PageIn(tabs_[active_index_][selected_[active_index_]]).view->web_contents() ==
             fullscreen_page_.get()) {
       return;
     }
@@ -12596,36 +12620,26 @@ void WorkspaceLab::ShowTab(bool take) {
   shown_tab_ids_.clear();
   for (size_t index : visible)
     shown_tab_ids_.push_back(tabs[index].id);
-  tab_elsewhere_ = !take && ShownInOtherWindow(visible);
   for (size_t index = 0; index < tabs.size(); ++index) {
-    auto& tab = tabs[index];
-    if (!HostsView(tab.view) || !tab.view->GetVisible() ||
-        (!tab_elsewhere_ && std::ranges::contains(visible, index))) {
-      continue;
+    for (auto* page : tabs[index].Pages()) {
+      if (!HostsView(page->view) || !page->view->GetVisible() ||
+          (page->window == this && std::ranges::contains(visible, index))) {
+        continue;
+      }
+      // On Windows, keeping the hidden Aura surface attached preserves its
+      // compositor state for the next switch back to the tab.
+      HideTabView(*page->view);
     }
-    // On Windows, keeping the hidden Aura surface attached preserves its
-    // compositor state for the next switch back to the tab.
-    HideTabView(*tab.view);
   }
-  if (tab_elsewhere_) {
-    ShowElsewhereView(tabs[selected].view->web_contents());
-    return;
-  }
-  std::vector<WorkspaceLab*> yielded;
-  for (WorkspaceLab* sibling : Siblings()) {
-    if (sibling->active_index_ == active_index_ && !sibling->tab_elsewhere_ &&
-        std::ranges::any_of(visible, [&](size_t index) {
-          return sibling->ShowsPage(tabs[index]);
-        })) {
-      yielded.push_back(sibling);
-    }
-    sibling->ReleaseTabs(active_index_, visible);
-  }
+  for (size_t index : visible)
+    ClaimPage(tabs[index]);
+  if (IsFrontWindow())
+    PreferOwnPages();
   std::vector<views::View*> panes;
   std::vector<size_t> pending_navigation;
   std::vector<content::WebContents*> restored_pages;
   for (size_t index : visible) {
-    auto& tab = tabs[index];
+    auto& tab = PageIn(tabs[index]);
     const bool moved = !!tab.detached_view;
     if (moved)
       shell_->content_host()->AddChildView(std::move(tab.detached_view));
@@ -12652,7 +12666,7 @@ void WorkspaceLab::ShowTab(bool take) {
     }
     panes.push_back(view);
   }
-  auto* page = tabs[selected].view->web_contents();
+  auto* page = PageIn(tabs[selected]).view->web_contents();
   PrepareToObserve(page);
   if (devtools_ && !devtools_->IsOpenFor(page))
     devtools_.reset();
@@ -12662,7 +12676,7 @@ void WorkspaceLab::ShowTab(bool take) {
   // first, especially when switching between horizontal and vertical splits.
   shell_->content_host()->DeprecatedLayoutImmediately();
   for (size_t index : visible) {
-    auto* view = static_cast<WorkspaceWebView*>(tabs[index].view.get());
+    auto* view = static_cast<WorkspaceWebView*>(PageIn(tabs[index]).view.get());
     view->SetVisible(true);
 #if BUILDFLAG(IS_WIN)
     view->UpdatePageHolderVisibility();
@@ -12670,16 +12684,11 @@ void WorkspaceLab::ShowTab(bool take) {
     view->UpdateCrashedPage();
     view->web_contents()->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
   }
-  if (elsewhere_view_)
-    elsewhere_view_->SetVisible(false);
   Observe(page);
-  // The windows that lost the page say where it went.
-  for (WorkspaceLab* sibling : yielded)
-    sibling->ShowTab();
   for (auto* restored : restored_pages)
     restored->GetController().LoadIfNecessary();
   for (size_t index : pending_navigation) {
-    auto& tab = tabs[index];
+    auto& tab = PageIn(tabs[index]);
     if (prototype::IsNativePageTabUrl(tab.deferred_url) ||
         prototype::IsSettingsTabUrl(tab.deferred_url)) {
       prototype::LoadWorkspaceTab(tab.view->web_contents(), tab.deferred_url,
@@ -12794,7 +12803,7 @@ void WorkspaceLab::CloseSplitTabs(size_t index) {
     return;
   std::vector<content::WebContents*> pages;
   for (size_t member : split.tabs) {
-    if (auto* page = tabs_[active_index_][member].view->web_contents())
+    for (auto* page : tabs_[active_index_][member].Contents())
       pages.push_back(page);
   }
   if (std::ranges::any_of(pages, [](auto* page) {
@@ -12854,7 +12863,7 @@ bool WorkspaceLab::CloseOtherTabs() {
 
   std::vector<content::WebContents*> pages;
   for (size_t index : indices) {
-    if (auto* page = tabs_[active_index_][index].view->web_contents())
+    for (auto* page : tabs_[active_index_][index].Contents())
       pages.push_back(page);
   }
   if (std::ranges::any_of(pages, [](auto* page) {
@@ -12943,7 +12952,7 @@ void WorkspaceLab::MoveSplitPane(size_t index, bool later) {
 }
 
 void WorkspaceLab::UpdateSplitPresentation() {
-  ShowTab(/*take=*/true);
+  ShowTab();
   RefreshShell();
   PersistWorkspaceChanges();
 }
@@ -12959,7 +12968,7 @@ void WorkspaceLab::FocusVisibleView(views::WebView* view) {
     return;
   const auto& tabs = tabs_[active_index_];
   for (size_t index : splits_[active_index_].tabs) {
-    if (tabs[index].view == view && selected_[active_index_] != index) {
+    if (PageIn(tabs[index]).view == view && selected_[active_index_] != index) {
       SelectTab(index);
       return;
     }
@@ -12989,11 +12998,11 @@ void WorkspaceLab::SelectTab(size_t index) {
   auto& tabs = tabs_[active_index_];
   if (saving_session_ || before_unload_batch_.pending() || index >= tabs.size())
     return;
-  if (selected_[active_index_] != index || tab_elsewhere_) {
+  if (selected_[active_index_] != index) {
     ExitPageFullscreen();
     CaptureTabThumbnail(selected_[active_index_]);
     selected_[active_index_] = index;
-    ShowTab(/*take=*/true);
+    ShowTab();
   }
   MountSelectedDownloads();
   RefreshShell();
@@ -13016,9 +13025,9 @@ void WorkspaceLab::NoteActiveTab() {
 
 void WorkspaceLab::CaptureTabThumbnail(size_t index) {
   const auto& tabs = tabs_[active_index_];
-  if (smoke_ || index >= tabs.size() || !tabs[index].view->GetVisible())
+  if (smoke_ || index >= tabs.size() || !PageIn(tabs[index]).view->GetVisible())
     return;
-  auto* page = tabs[index].view->web_contents();
+  auto* page = PageIn(tabs[index]).view->web_contents();
   auto* view = page ? page->GetRenderWidgetHostView() : nullptr;
   if (!view)
     return;
@@ -13069,7 +13078,7 @@ void WorkspaceLab::SwitchRecentTab(bool backwards, bool show_switcher) {
   std::vector<prototype::TabSwitcherView::Card> cards;
   for (size_t index : order) {
     const auto& tab = tabs[index];
-    auto* page = tab.view->web_contents();
+    auto* page = PageIn(tab).view->web_contents();
     prototype::TabSwitcherView::Card card;
     card.id = tab.id;
     card.url = TabUrl(index, {});
@@ -13078,7 +13087,7 @@ void WorkspaceLab::SwitchRecentTab(bool backwards, bool show_switcher) {
         : prototype::IsRssTabUrl(card.url) ? prototype::T(u"Czytnik RSS")
         : prototype::IsDownloadsTabUrl(card.url) ? prototype::T(u"Pobrane")
         : page && !page->GetTitle().empty() ? page->GetTitle()
-                                          : tab.deferred_title;
+                                          : PageIn(tab).deferred_title;
     if (card.title.empty() && card.url.host().empty())
       card.title = prototype::T(u"Nowa karta");
     if (const auto it = tab_thumbnails_.find(tab.id); it != tab_thumbnails_.end())
@@ -13108,7 +13117,7 @@ bool WorkspaceLab::TabMuted(size_t index) const {
   const auto& tabs = tabs_[active_index_];
   if (index >= tabs.size())
     return false;
-  const auto& tab = tabs[index];
+  const auto& tab = PageIn(tabs[index]);
   if (tab.extension_tab)
     return WorkspaceExtensionTabMuted(*tab.extension_tab);
   auto* page = tab.view->web_contents();
@@ -13119,12 +13128,13 @@ void WorkspaceLab::SetTabMuted(size_t index, bool muted) {
   auto& tabs = tabs_[active_index_];
   if (smoke_ || !CanEditWorkspace() || index >= tabs.size())
     return;
-  auto& tab = tabs[index];
-  if (tab.extension_tab) {
-    SetWorkspaceExtensionTabMuted(*tab.extension_tab, muted, {});
-  } else {
-    tab.native_muted = muted;
-    if (auto* page = tab.view->web_contents())
+  for (auto* entry : tabs[index].Pages()) {
+    if (entry->extension_tab) {
+      SetWorkspaceExtensionTabMuted(*entry->extension_tab, muted, {});
+      continue;
+    }
+    entry->native_muted = muted;
+    if (auto* page = entry->view->web_contents())
       page->SetAudioMuted(muted);
   }
 }
@@ -13167,7 +13177,7 @@ std::optional<size_t> WorkspaceLab::DuplicateWorkspaceTab(size_t workspace,
       (switch_workspace && PeekPage())) {
     return std::nullopt;
   }
-  const auto& source = tabs[index];
+  const auto& source = PageIn(tabs[index]);
   auto* page = source.view->web_contents();
   if (!page)
     page = source.discarded_page.get();
@@ -13228,11 +13238,11 @@ bool WorkspaceLab::MoveSidebarTab(size_t index, std::string target) {
       tabs_[*destination].size() >= prototype::kMaxWorkspaceSessionTabs) {
     return false;
   }
-  auto* page = tabs_[active_index_][index].view->web_contents();
+  const auto pages = tabs_[active_index_][index].Contents();
   if (WorkspaceProfile(active_index_) != WorkspaceProfile(*destination) &&
-      page && page->NeedToFireBeforeUnload()) {
+      std::ranges::any_of(pages, &content::WebContents::NeedToFireBeforeUnload)) {
     CheckBeforeUnload(
-        {page}, base::BindOnce(
+        pages, base::BindOnce(
             [](base::WeakPtr<WorkspaceLab> lab, size_t source, size_t index,
                size_t destination) {
               if (lab)
@@ -13247,9 +13257,11 @@ bool WorkspaceLab::CommitTabMove(size_t source_workspace, size_t index,
                                  size_t target) {
   if (!CanEditWorkspace())
     return false;
-  auto& source = tabs_[source_workspace][index];
+  auto& source = PageIn(tabs_[source_workspace][index]);
   auto* page = source.view->web_contents();
-  if (page && (page->IsBeingCaptured() || media_access_->IsCapturing(page))) {
+  if (std::ranges::any_of(tabs_[source_workspace][index].Contents(), [this](auto* page) {
+        return page->IsBeingCaptured() || media_access_->IsCapturing(page);
+      })) {
     shell_->SetOperationStatus(prototype::WorkspaceShell::OperationStatusEvent::kStopCapture);
     return false;
   }
@@ -13293,31 +13305,32 @@ void WorkspaceLab::CloseTab(size_t index) {
     RequestClose();
     return;
   }
-  auto* page = tabs[index].view->web_contents();
-  if (!page || !page->NeedToFireBeforeUnload()) {
+  const auto pages = tabs[index].Contents();
+  if (std::ranges::none_of(pages, &content::WebContents::NeedToFireBeforeUnload)) {
     RemoveTab(index);
     return;
   }
 
   SelectTab(index);
   CheckBeforeUnload(
-      {page}, base::BindOnce(&WorkspaceLab::RemoveTab,
+      pages, base::BindOnce(&WorkspaceLab::RemoveTab,
                              weak_factory_.GetWeakPtr(), index));
 }
 
 WorkspaceLab::ClosedTab WorkspaceLab::RecordClosedTab(size_t workspace,
                                                        size_t index) {
-  const auto& tab = tabs_[workspace][index];
+  const auto& tab = PageIn(tabs_[workspace][index]);
+  const uint64_t tab_id = tabs_[workspace][index].id;
   auto* page = tab.view->web_contents();
   const auto committed = page ? WorkspaceDocumentURL(*page) : GURL();
   const auto& url = committed.is_empty() ? tab.deferred_url : committed;
   if (url.is_empty() || (!CanRestoreWorkspaceURL(url) && !prototype::IsSettingsTabUrl(url)) ||
       url.spec().size() > 32768) {
-    return ClosedTab{.tab_id = tab.id};
+    return ClosedTab{.tab_id = tab_id};
   }
   const auto& title = page && !page->GetTitle().empty() ? page->GetTitle()
                                                        : tab.deferred_title;
-  ClosedTab entry{url, title.substr(0, 8192), base::Time::Now(), tab.id};
+  ClosedTab entry{url, title.substr(0, 8192), base::Time::Now(), tab_id};
   if (WorkspaceProfile(workspace)->IsOffTheRecord())
     return entry;
   auto& closed = closed_tabs_[workspace];
@@ -13630,7 +13643,7 @@ bool WorkspaceLab::ApplyTimelineLayout(size_t workspace,
   }
   std::vector<content::WebContents*> pages;
   for (const auto& tab : tabs_[workspace]) {
-    if (auto* page = tab.view->web_contents())
+    for (auto* page : tab.Contents())
       pages.push_back(page);
   }
   if (std::ranges::any_of(pages, [](auto* page) {
@@ -13676,8 +13689,7 @@ void WorkspaceLab::CommitTimelineLayout(size_t workspace,
     for (WorkspaceLab* window : showing)
       window->ClearPanes();
     for (auto& tab : tabs_[workspace]) {
-      HideTabView(*tab.view);
-      DetachTabView(tab);
+      HideAndDetachPages(tab);
     }
     tabs_[workspace].clear();
     const auto pins = WorkspacePins(workspace);
@@ -13759,7 +13771,6 @@ std::vector<WorkspaceLab::Tab> WorkspaceLab::DetachTabs(
   if (workspace == active_index_)
     ExitPageFullscreen();
   auto& tabs = tabs_[workspace];
-  // Another window can show these tabs, or say that they are elsewhere.
   std::vector<WorkspaceLab*> affected;
   for (WorkspaceLab* window : WindowsShowing(workspace)) {
     if (window != this && std::ranges::any_of(indices, [&](size_t index) {
@@ -13767,15 +13778,20 @@ std::vector<WorkspaceLab::Tab> WorkspaceLab::DetachTabs(
         })) {
       affected.push_back(window);
     }
-    if (window != this)
-      window->ReleaseTabs(workspace, indices);
+  }
+  for (WorkspaceLab* window : Siblings()) {
+    for (size_t index : indices) {
+      for (auto* page : tabs[index].Pages())
+        window->ReleasePage(tabs[index], *page);
+    }
   }
   TabListEdit edit(*this, workspace);
   std::vector<Tab> detached;
   detached.reserve(indices.size());
   // The indices are sorted so erasing a higher slot leaves the others valid.
   for (size_t index : base::Reversed(indices)) {
-    HideTabView(*tabs[index].view);
+    for (auto* page : tabs[index].Pages())
+      HideTabView(*page->view);
     detached.push_back(std::move(tabs[index]));
     tabs.erase(tabs.begin() + index);
   }
@@ -13784,8 +13800,10 @@ std::vector<WorkspaceLab::Tab> WorkspaceLab::DetachTabs(
     ShowTab();
   for (WorkspaceLab* window : affected)
     window->ShowTab();
-  for (auto& tab : detached)
-    DetachTabView(tab);
+  for (auto& tab : detached) {
+    for (auto* page : tab.Pages())
+      DetachPageView(*page);
+  }
   return detached;
 }
 
@@ -13802,7 +13820,7 @@ GURL WorkspaceLab::WorkspaceTabUrl(size_t workspace, size_t index) const {
   const auto& tabs = tabs_[workspace];
   if (index >= tabs.size())
     return {};
-  const auto& entry = tabs[index];
+  const auto& entry = PageIn(tabs[index]);
   auto* page = entry.view->web_contents();
   if (prototype::IsSettingsTabUrl(entry.deferred_url) &&
       (!page || page->GetController().IsInitialNavigation()))
@@ -13881,7 +13899,7 @@ bool WorkspaceLab::RefreshWorkspaceFavicons() {
     if (!url.SchemeIsHTTPOrHTTPS() || url.has_username() || url.has_password())
       continue;
     auto& known_icon = pages[url];
-    auto* page = tabs_[active_index_][index].view->web_contents();
+    auto* page = PageIn(tabs_[active_index_][index]).view->web_contents();
     if (page && page->GetLastCommittedURL() == url && !known_icon.is_valid()) {
       if (auto* entry = page->GetController().GetLastCommittedEntry())
         known_icon = entry->GetFavicon().url;
@@ -13944,14 +13962,15 @@ void WorkspaceLab::PublishWorkspaceFavicon(const GURL& url, const GURL& icon,
     return;
   }
   for (auto& tab : tabs_[active_index_]) {
-    auto* page = tab.view->web_contents();
-    if (!page || page->GetLastCommittedURL() != url)
-      continue;
-    if (auto* entry = page->GetController().GetLastCommittedEntry()) {
-      auto& favicon = entry->GetFavicon();
-      favicon.valid = true;
-      favicon.url = icon;
-      favicon.image = image;
+    for (auto* page : tab.Contents()) {
+      if (page->GetLastCommittedURL() != url)
+        continue;
+      if (auto* entry = page->GetController().GetLastCommittedEntry()) {
+        auto& favicon = entry->GetFavicon();
+        favicon.valid = true;
+        favicon.url = icon;
+        favicon.image = image;
+      }
     }
   }
   StoreWorkspaceFavicon(model_.active()->profile_id, url, icon, image);
@@ -14141,7 +14160,7 @@ void WorkspaceLab::RefreshExtensionActionAppearance() {
       window->RefreshExtensionActionAppearance();
   }
   const auto& tab = tabs_[active_index_][selected_[active_index_]];
-  const int tab_id = WorkspaceExtensionTabId(tab.extension_tab.get());
+  const int tab_id = WorkspaceExtensionTabId(PageIn(tab).extension_tab.get());
   const auto configured = GetConfiguredExtensions(profile);
   if (pinned_extension_toolbar_) {
     pinned_extension_toolbar_->RemoveAllChildViews();
@@ -14289,6 +14308,11 @@ void WorkspaceLab::RefreshShell() {
         UpdateWorkspaceExtensionTab(entry.extension_tab.get(), index, active,
                                     highlighted, !entry.pin.empty(),
                                     entry.deferred_url, entry.deferred_title);
+        for (const auto& copy : entry.copies) {
+          UpdateWorkspaceExtensionTab(copy.extension_tab.get(), index, /*active=*/false,
+                                      /*highlighted=*/false, !entry.pin.empty(),
+                                      copy.deferred_url, copy.deferred_title);
+        }
       }
     }
   }
@@ -14335,7 +14359,6 @@ void WorkspaceLab::RefreshShell() {
   state.can_go_back = web_contents()->GetController().CanGoBack();
   state.can_go_forward = web_contents()->GetController().CanGoForward();
   state.loading = web_contents()->IsLoading();
-  state.page_elsewhere = tab_elsewhere_;
   PopulateSidebarState(active_index_, state, true);
   const GURL developer_url = state.url;
   shell_->Update(std::move(state));
@@ -14379,7 +14402,8 @@ void WorkspaceLab::PopulateSidebarState(size_t workspace,
   }
   auto& tabs = tabs_[workspace];
   for (size_t index = 0; index < tabs.size(); ++index) {
-    auto* page = tabs[index].view->web_contents();
+    auto& entry = PageIn(tabs[index]);
+    auto* page = entry.view->web_contents();
     const GURL url = WorkspaceTabUrl(workspace, index);
     const auto pinned = pinned_urls.find(tabs[index].pin);
     if (pinned != pinned_urls.end() && !url.is_empty() && url != *pinned->second)
@@ -14388,24 +14412,23 @@ void WorkspaceLab::PopulateSidebarState(size_t workspace,
         : prototype::IsRssTabUrl(url) ? prototype::T(u"Czytnik RSS")
         : prototype::IsDownloadsTabUrl(url) ? prototype::T(u"Pobrane")
         : page && !page->GetTitle().empty() ? page->GetTitle()
-                                          : tabs[index].deferred_title;
+                                          : entry.deferred_title;
     if (smoke_)
       title = base::UTF8ToUTF16(kTitles[workspace]);
     auto* driver = page ? favicon::ContentFaviconDriver::FromWebContents(page)
                         : nullptr;
     if (driver && driver->FaviconIsValid() && url.SchemeIsHTTPOrHTTPS() &&
         page->GetLastCommittedURL() == url) {
-      auto& tab = tabs[index];
       const gfx::Image image = driver->GetFavicon();
-      if (tab.favicon_source != image) {
-        tab.favicon_source = image;
-        tab.favicon_pixels = FaviconPixels(image);
+      if (entry.favicon_source != image) {
+        entry.favicon_source = image;
+        entry.favicon_pixels = FaviconPixels(image);
       }
-      if (tab.favicon_pixels)
-        state.favicons[url.spec()] = tab.favicon_pixels;
-    } else if (tabs[index].favicon_pixels || !tabs[index].favicon_source.IsEmpty()) {
-      tabs[index].favicon_pixels.reset();
-      tabs[index].favicon_source = gfx::Image();
+      if (entry.favicon_pixels)
+        state.favicons[url.spec()] = entry.favicon_pixels;
+    } else if (entry.favicon_pixels || !entry.favicon_source.IsEmpty()) {
+      entry.favicon_pixels.reset();
+      entry.favicon_source = gfx::Image();
     }
     if (url.SchemeIsHTTPOrHTTPS() && !state.favicons.contains(url.spec()))
       cached_icon_urls.insert(url);
@@ -14421,7 +14444,8 @@ void WorkspaceLab::PopulateSidebarState(size_t workspace,
       title = base::UTF8ToUTF16(url.host());
     prototype::ShellTab row{title.empty() ? u"New tab" : std::move(title),
                             url, index, tabs[index].pin, {tabs[index].id, 1},
-                            page && page->IsCurrentlyAudible(), 0,
+                            std::ranges::any_of(tabs[index].Contents(),
+                                                &content::WebContents::IsCurrentlyAudible), 0,
                             !custom_title.empty(), refresh_icons && TabMuted(index)};
     // An open profile favorite is shown by its tile, as in the Chrome-backed
     // shell; only a split lists it as a tab row.
@@ -15242,7 +15266,7 @@ void WorkspaceLab::ArmCloseHandler() {
 std::vector<content::WebContents*> WorkspaceLab::WorkspacePages(size_t workspace) const {
   std::vector<content::WebContents*> pages;
   for (const auto& tab : tabs_[workspace]) {
-    if (auto* page = tab.view->web_contents())
+    for (auto* page : tab.Contents())
       pages.push_back(page);
   }
   for (const WorkspaceLab* window : state_.windows) {
@@ -21230,7 +21254,7 @@ void WorkspaceLab::OpenExtensionPopupAt(std::string id, gfx::Rect anchor) {
   }
   const auto& tab = tabs_[active_index_][selected_[active_index_]];
   GURL url = WorkspaceExtensionPopupUrl(
-      profile, id, WorkspaceExtensionTabId(tab.extension_tab.get()));
+      profile, id, WorkspaceExtensionTabId(PageIn(tab).extension_tab.get()));
   // Without a popup, a click goes to the extension as action.onClicked.
   if (!url.is_valid()) {
     DispatchWorkspaceExtensionActionClicked(profile, id, web_contents());
@@ -21555,7 +21579,7 @@ bool WorkspaceLab::SetExtensionSidePanel(WorkspaceExtensionTab& target,
                          url.GetHost() != id)) {
     return false;
   }
-  auto& tab = tabs_[workspace][index];
+  auto& tab = *ExtensionPage(target);
   auto* page = tab.view->web_contents();
   if (!url.is_empty() && !page)
     return false;

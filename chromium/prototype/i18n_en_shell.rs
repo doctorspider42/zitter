@@ -144,8 +144,6 @@ pub static EN: &[(&str, &str)] = &[
     ("Zapisano gesty myszy.", "Mouse gestures saved."),
     ("Nowe okno", "New Window"),
     ("Nowe okno prywatne", "New Private Window"),
-    ("Ta karta jest w innym oknie", "This tab is in another window"),
-    ("Pokaż tutaj", "Show here"),
     ("Tryb prywatny", "Private browsing"),
     ("Zitter — tryb prywatny", "Zitter — Private browsing"),
     ("Zitter Dev — tryb prywatny", "Zitter Dev — Private browsing"),

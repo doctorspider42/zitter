@@ -305,13 +305,14 @@ class WorkspaceLab final : private WorkspaceRuntime,
                          int index);
 
  private:
+  struct TabPage;
   struct Tab;
   struct SharedState;
   const std::unique_ptr<SharedState> owned_state_;
   RAW_PTR_EXCLUSION SharedState& state_;
 
-  // Regular windows show the same spaces and tabs, but each page is on screen
-  // in one of them. The first window (`Root`) also runs what the browser has
+  // Regular windows show the same spaces and tabs. A tab that several of them
+  // show has a page of its own in each. The first window (`Root`) also runs what the browser has
   // once: the session file, sync, filter lists, extensions and private windows.
   WorkspaceLab& Root() const;
   // Windows on screen, the most recently active first.
@@ -322,12 +323,12 @@ class WorkspaceLab final : private WorkspaceRuntime,
   bool IsFrontWindow() const { return &FrontWindow() == this; }
   void BringToFront();
   bool HostsView(const views::View* view) const;
-  // The window that shows a page or a tab, or the front one for hidden pages.
+  // The window a page belongs to, or the front one for pages without one.
   using HostWindow = base::RepeatingCallback<WorkspaceLab*()>;
   WorkspaceLab* WindowForPage(content::WebContents* page) const;
-  WorkspaceLab* WindowForTab(uint64_t id) const;
+  WorkspaceLab* WindowForKey(uint64_t key) const;
   HostWindow PageWindow(content::WebContents& page) const;
-  HostWindow TabWindow(uint64_t id) const;
+  HostWindow KeyWindow(uint64_t key) const;
   WorkspaceLab& ExtensionTabWindow(const WorkspaceExtensionTab& tab) const;
   // The window that shows the profile, for extension APIs that name none.
   WorkspaceLab& ExtensionWindow(content::BrowserContext& context) const;
@@ -341,9 +342,11 @@ class WorkspaceLab final : private WorkspaceRuntime,
   void RestoreSiblingWindows();
   base::ListValue CaptureSiblingWindows(const WorkspaceLab& main) const;
   void CloseSiblingWindow(WorkspaceLab* window);
-  void ShowSpace(size_t workspace, bool take);
+  // Moves the page of the shown tab out of `from` when that is set.
+  void ShowSpace(size_t workspace, WorkspaceLab* from);
   // Closes this window and leaves the others, with every tab still open.
   void CloseThisWindow();
+  void CommitCloseThisWindow();
   void ParkWindow();
   // The assistant's panel is in one window at a time: panels share a file.
   void DropAssistant();
@@ -370,22 +373,32 @@ class WorkspaceLab final : private WorkspaceRuntime,
   };
   // Indices of the tabs the active space shows: one, or the panes of a split.
   std::vector<size_t> VisibleTabs() const;
-  bool ShowsPage(const Tab& tab) const;
+  // This window's page of a tab, null when it has none.
+  TabPage* OwnPage(Tab& tab) const;
+  // The page this window lists for a tab: its own, else the shared one.
+  TabPage& PageIn(Tab& tab) const;
+  const TabPage& PageIn(const Tab& tab) const;
+  TabPage* FindPage(content::WebContents* page) const;
+  bool ShowsPage(const Tab& tab, const TabPage& page) const;
+  // Gives this window a page of the tab: one that no window shows, or a copy.
+  void ClaimPage(Tab& tab);
+  TabPage CopyPage(const Tab& tab);
+  // Makes this window's pages the ones that the session, sync and extensions
+  // use for their tabs.
+  void PreferOwnPages();
   bool ShownInOtherWindow(base::span<const size_t> indices) const;
   // Windows whose active space is `workspace`, this one first.
   std::vector<WorkspaceLab*> WindowsShowing(size_t workspace);
   // Empties the content area before the space's tabs are replaced.
   void ClearPanes();
-  // Shows that the selected tab's page is on screen in another window.
-  void ShowElsewhereView(content::WebContents* page);
   // Ends what this window does with the page it leaves for `page`.
   void PrepareToObserve(content::WebContents* page);
   void ForgetClosePlacements();
-  void ReleaseTabs(size_t workspace, base::span<const size_t> indices);
+  void ReleasePage(const Tab& tab, TabPage& page);
   void ReleaseAllViews();
-  // Takes the tab's view out of the window that holds it.
-  void DetachTabView(Tab& tab);
-  void ShowTabHere();
+  // Takes a page's view out of the window that holds it.
+  void DetachPageView(TabPage& page);
+  void HideAndDetachPages(Tab& tab);
   void FocusSelectedTab();
   // Redraws the other windows after a change made in this one.
   void RefreshSiblings();
@@ -399,11 +412,11 @@ class WorkspaceLab final : private WorkspaceRuntime,
   const bool allow_factory_reset_;
   bool close_window_after_save_ = false;
   bool parked_ = false;
-  bool tab_elsewhere_ = false;
+  // The window that gives its page away while this one shows the tab.
+  raw_ptr<WorkspaceLab> take_from_ = nullptr;
   bool sibling_refresh_pending_ = false;
   bool syncing_with_siblings_ = false;
   std::vector<uint64_t> shown_tab_ids_;
-  raw_ptr<views::View> elsewhere_view_ = nullptr;
   std::vector<std::unique_ptr<WorkspaceLab>> sibling_windows_;
   base::ListValue restored_windows_;
 
@@ -475,8 +488,9 @@ class WorkspaceLab final : private WorkspaceRuntime,
   void CompleteExtensionTabRemoval(bool success);
   std::optional<std::pair<size_t, size_t>> ExtensionTabPosition(
       const WorkspaceExtensionTab& target) const;
-  void NavigateExtensionTab(size_t workspace, Tab& tab, const GURL& url);
-  content::WebContents& EnsureHiddenTabPage(size_t workspace, Tab& tab,
+  TabPage* ExtensionPage(const WorkspaceExtensionTab& target) const;
+  void NavigateExtensionTab(size_t workspace, TabPage& tab, const GURL& url);
+  content::WebContents& EnsureHiddenTabPage(size_t workspace, TabPage& tab,
                                                const GURL& url);
   void ReloadWorkspacePage(content::WebContents& page, bool bypass_cache);
   struct ClosedTab {
@@ -513,6 +527,7 @@ class WorkspaceLab final : private WorkspaceRuntime,
                             std::u16string restore_time);
   std::optional<size_t> LastClosedTab() const;
   bool ReopenClosedTab(size_t newest);
+  TabPage MakePage(size_t workspace, views::View* host);
   Tab MakeTab(size_t workspace, views::View* host);
   void AddTab(size_t workspace, GURL deferred_url = {},
               std::u16string deferred_title = {}, std::string pin = {});
@@ -564,7 +579,7 @@ class WorkspaceLab final : private WorkspaceRuntime,
                 std::string parent, std::string before);
   // Puts the active space's selected tab on screen. A page that another window
   // shows stays there, and this one says so, unless `take` moves it here.
-  void ShowTab(bool take = false);
+  void ShowTab();
   bool CanFullscreenPage(content::WebContents* page) const;
   bool ExitPageFullscreen();
   void SetPageFullscreen(content::WebContents* page, bool enter);
@@ -1511,31 +1526,45 @@ class WorkspaceLab final : private WorkspaceRuntime,
   size_t pending_download_deletions_ = 0;
   bool close_after_download_deletions_ = false;
   std::string download_probe_work_guid_;
-  struct Tab {
+  // A live page and its view.
+  struct TabPage {
     // Release the view reference before destroying its detached owner.
     std::unique_ptr<views::WebView> detached_view;
     raw_ptr<views::WebView> view;
-    uint64_t id;
-    GURL deferred_url;
-    std::u16string deferred_title;
-    std::string pin;
+    uint64_t key = 0;
+    // The window that showed the page last, null before any did.
+    raw_ptr<WorkspaceLab> window = nullptr;
     base::CallbackListSubscription focus_subscription;
-    std::optional<uint64_t> opener_id = std::nullopt;
-    bool routing = false;
-    GURL shift_peek_url = {};
+    GURL deferred_url = {};
+    std::u16string deferred_title = {};
     WorkspaceExtensionTabOwner extension_tab = {};
     std::unique_ptr<content::WebContents> discarded_page = {};
     bool native_muted = false;
-    std::u16string custom_title = {};
-    std::string sync_id = {};
     gfx::Image favicon_source = {};
     std::shared_ptr<const std::vector<uint32_t>> favicon_pixels = {};
+  };
+  // An entry of the tab list. Its own page is the one the most recently active
+  // window uses; `copies` are the pages of other windows that show the tab.
+  struct Tab : TabPage {
+    uint64_t id = 0;
+    std::string pin = {};
+    std::optional<uint64_t> opener_id = std::nullopt;
+    bool routing = false;
+    GURL shift_peek_url = {};
+    std::u16string custom_title = {};
+    std::string sync_id = {};
 #if BUILDFLAG(IS_WIN)
     uint64_t last_selection_order = 0;
 #endif
+    std::vector<TabPage> copies = {};
+
+    // Every page of the tab, in the order they were made.
+    std::vector<TabPage*> Pages();
+    std::vector<const TabPage*> Pages() const;
+    std::vector<content::WebContents*> Contents() const;
   };
-  bool CanDiscardTab(size_t workspace, size_t index) const;
-  void DiscardTab(Tab& tab);
+  bool CanDiscardPage(const Tab& tab, const TabPage& candidate) const;
+  void DiscardPage(TabPage& tab);
   void DiscardIdleTabs(base::TimeDelta idle);
   void OnMemoryPressure(base::MemoryPressureLevel level) override;
   void OnPageUnresponsive(content::WebContents* page, content::RenderWidgetHost* widget,

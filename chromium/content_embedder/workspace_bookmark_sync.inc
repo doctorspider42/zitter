@@ -541,8 +541,9 @@ bool WorkspaceLab::ApplyBookmarkTabs(const base::DictValue& collections) {
     bool blocked = false;
     for (size_t i = 0; i < previous_count; ++i) {
       if (retained[i]) continue;
-      auto* page = tabs[i].view->web_contents();
-      if (page && (page->NeedToFireBeforeUnload() || page->GetController().GetPendingEntry())) {
+      if (std::ranges::any_of(tabs[i].Contents(), [](auto* page) {
+            return page->NeedToFireBeforeUnload() || page->GetController().GetPendingEntry();
+          })) {
         blocked = true;
         break;
       }
@@ -602,8 +603,7 @@ bool WorkspaceLab::ApplyBookmarkTabs(const base::DictValue& collections) {
     for (const auto index : order) result.push_back(std::move(tabs[index]));
     for (size_t i = 0; i < previous_count; ++i) {
       if (retained[i]) continue;
-      HideTabView(*tabs[i].view);
-      DetachTabView(tabs[i]);
+      HideAndDetachPages(tabs[i]);
     }
     tabs = std::move(result);
     if (tabs.empty()) AddTab(workspace);

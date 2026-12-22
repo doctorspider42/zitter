@@ -9194,7 +9194,7 @@ constexpr gfx::VectorIcon kMenuUnpinTabIcon(kMenuUnpinTabRep, 1, "zitter_menu_un
 constexpr gfx::PathElement kMenuNewTabPath[]={CANVAS_DIMENSIONS,16,STROKE,1.6f,MOVE_TO,8,3,V_LINE_TO,13,MOVE_TO,3,8,H_LINE_TO,13};
 constexpr gfx::PathElement kMenuSidebarPath[]={CANVAS_DIMENSIONS,16,STROKE,1.6f,ROUND_RECT,2.5f,3,11,10,2,MOVE_TO,6.5f,3,V_LINE_TO,13};
 constexpr gfx::VectorIconRep kMenuNewTabRep[]={{kMenuNewTabPath}};
-// Two overlapping windows, as on PageElsewhereView.
+// Two overlapping windows.
 constexpr gfx::PathElement kMenuNewWindowPath[] = {
     CANVAS_DIMENSIONS, 16, STROKE, 1.6f, ROUND_RECT, 2, 3, 8.5f, 7, 1.5f,
     MOVE_TO, 13, 6.5f, V_LINE_TO, 13, H_LINE_TO, 5.5f};
@@ -14755,7 +14755,7 @@ bool WorkspaceShell::DismissPreferencesTab() {
 void WorkspaceShell::SyncPreferencesTab() {
   if (!callbacks_.open_preferences_tab)
     return;
-  if (!IsSettingsTabUrl(state_.url) || state_.page_elsewhere || content_fullscreen_ || !widget_->IsVisible()) {
+  if (!IsSettingsTabUrl(state_.url) || content_fullscreen_ || !widget_->IsVisible()) {
     if (general_widget_ && general_widget_->IsVisible())
       general_widget_->Hide();
     return;

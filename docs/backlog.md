@@ -141,9 +141,11 @@ Item Q1 closes this class of gaps for good.
 - B2, on macOS: PDFs open in a tab, in frames and from the disk, with thumbnails,
   outline, search, printing, passwords and filled-in forms. PDFium runs in a
   process of its own. `tools/verify_content_pdf.py` checks it.
-- B3, on macOS: several regular windows over the same spaces and tabs. A page is live
-  in one window and the others offer to bring it over. `tools/verify_content_windows.py`
-  checks it.
+- B3, on macOS: several regular windows over the same spaces and tabs. A tab shown in
+  two windows has a page of its own in each, with its own address, history and form
+  text. A page that only one window needs moves there without reloading. The session,
+  sync and extensions follow the page of the window used last, so after a restart both
+  windows open that address. `tools/verify_content_windows.py` checks it.
 - B14, on macOS: H.264 and AAC play through the system's decoders, and FFmpeg's own
   are out of the package. `tools/verify_content_codecs.py` checks it.
 - Zoom commands scale a PDF instead of the viewer's toolbar, and a PDF ignores the
