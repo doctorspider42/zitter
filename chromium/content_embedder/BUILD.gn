@@ -105,6 +105,23 @@ action("content_blocking_probe_script") {
   ]
 }
 
+# The parts of the file preview, in the order the page runs them.
+action("file_preview_page") {
+  script = "//zitter/chromium/file_preview/bundle.py"
+  sources = [
+    "//zitter/chromium/file_preview/page.html",
+    "//zitter/chromium/file_preview/page.css",
+    "//third_party/devtools-frontend/src/front_end/third_party/marked/package/lib/marked.umd.js",
+    "//zitter/chromium/file_preview/page.js",
+    "//zitter/chromium/file_preview/text.js",
+    "//zitter/chromium/file_preview/archive.js",
+    "//zitter/chromium/file_preview/office.js",
+    "//zitter/chromium/file_preview/media.js",
+  ]
+  outputs = [ "$target_gen_dir/file_preview_page.h" ]
+  args = rebase_path(outputs + sources, root_build_dir)
+}
+
 if (enable_printing && enable_pdf) {
   mojom("pdf_preview") {
     sources = [ "pdf_preview.mojom" ]
@@ -225,6 +242,12 @@ lab_sources = [
   "bookmark_sync.cc",
   "workspace_session_store.cc",
   "workspace_session_store.h",
+  "file_preview.cc",
+  "file_preview.h",
+  "viewer_response.cc",
+  "viewer_response.h",
+  "viewer_shell.css.inc",
+  "viewer_shell.js.inc",
   "workspace_timeline.cc",
   "workspace_timeline.h",
 ]
@@ -246,6 +269,7 @@ lab_deps = [
   "//services/device/public/mojom",
   ":adblock_probe",
   ":content_blocking_probe_script",
+  ":file_preview_page",
   ":extension_archive",
   ":fingerprint_state",
   "//ui/base/emoji",

@@ -15,6 +15,7 @@
 #include "base/functional/bind.h"
 #include "base/i18n/rtl.h"
 #include "base/memory/weak_ptr.h"
+#include "base/no_destructor.h"
 #include "base/supports_user_data.h"
 #include "base/timer/timer.h"
 #include "base/task/bind_post_task.h"
@@ -47,11 +48,17 @@
 namespace zitter::content_embedder {
 namespace {
 
-void SetFont(blink::web_pref::ScriptFontFamilyMap& map, const std::string& family) {
+using FontMap = blink::web_pref::ScriptFontFamilyMap;
+
+// An empty setting means the engine's own font, not no font.
+void SetFont(blink::web_pref::WebPreferences& web,
+             FontMap blink::web_pref::WebPreferences::*map,
+             const std::string& family) {
+  static const base::NoDestructor<blink::web_pref::WebPreferences> defaults;
   if (family.empty())
-    map.erase(blink::web_pref::kCommonScript);
+    web.*map = (*defaults).*map;
   else
-    map[blink::web_pref::kCommonScript] = base::UTF8ToUTF16(family);
+    (web.*map)[blink::web_pref::kCommonScript] = base::UTF8ToUTF16(family);
 }
 
 std::string DefaultAcceptLanguages() {
@@ -286,10 +293,10 @@ void ApplyBrowsingWebPreferences(const ProfilePermissionController& prefs,
   web.default_font_size = prefs.BrowsingNumber("font_size");
   web.default_fixed_font_size = prefs.BrowsingNumber("fixed_font_size");
   web.minimum_font_size = prefs.BrowsingNumber("minimum_font_size");
-  SetFont(web.standard_font_family_map, prefs.BrowsingText("font_standard"));
-  SetFont(web.serif_font_family_map, prefs.BrowsingText("font_serif"));
-  SetFont(web.sans_serif_font_family_map, prefs.BrowsingText("font_sans"));
-  SetFont(web.fixed_font_family_map, prefs.BrowsingText("font_fixed"));
+  SetFont(web, &blink::web_pref::WebPreferences::standard_font_family_map, prefs.BrowsingText("font_standard"));
+  SetFont(web, &blink::web_pref::WebPreferences::serif_font_family_map, prefs.BrowsingText("font_serif"));
+  SetFont(web, &blink::web_pref::WebPreferences::sans_serif_font_family_map, prefs.BrowsingText("font_sans"));
+  SetFont(web, &blink::web_pref::WebPreferences::fixed_font_family_map, prefs.BrowsingText("font_fixed"));
 }
 
 void ApplyBrowsingPagePreferences(const ProfilePermissionController& prefs,

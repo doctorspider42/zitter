@@ -512,7 +512,7 @@ CONTENT_EXPORT void ZitterBeforeDocumentCommit(
 
     files = {
         path.relative_to(ROOT): path
-        for directory in ("chromium/assistant", "chromium/browser_bridge", "chromium/installer", "chromium/night_shift",
+        for directory in ("chromium/assistant", "chromium/browser_bridge", "chromium/file_preview", "chromium/installer", "chromium/night_shift",
                           "chromium/prototype", "chromium/renderer", "zitter")
         for path in (ROOT / directory).rglob("*")
         if path.is_file()

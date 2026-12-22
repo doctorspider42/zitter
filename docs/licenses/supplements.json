@@ -112,6 +112,15 @@
       "rationale": "Unmodified, pinned Brave rules embedded for clipboard URL cleaning. NOTICE identifies the exact source."
     },
     {
+      "Name": "Marked",
+      "dir": "third_party/devtools-frontend/src/front_end/third_party/marked",
+      "License": "MIT AND BSD-3-Clause",
+      "License File": [
+        "third_party/devtools-frontend/src/front_end/third_party/marked/package/LICENSE"
+      ],
+      "rationale": "Chromium's unmodified copy, embedded in the file preview to show Markdown."
+    },
+    {
       "Name": "Lucide (icon geometry)",
       "dir": "zitter/third_party/lucide",
       "License": "ISC",

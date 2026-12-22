@@ -1,6 +1,7 @@
 #include "chromium/prototype/download_panel.h"
 #include "chromium/prototype/browser_data.h"
 #include "chromium/prototype/i18n.h"
+#include "chromium/prototype/preview_files.h"
 #include "chromium/prototype/sidebar_metal.h"
 #include "chromium/prototype/sidebar_layout.h"
 #include "build/build_config.h"
@@ -178,7 +179,7 @@ class ClearMenuModel final : public ui::SimpleMenuModel {
   int strong_ = -1;
 };
 // Menu commands: a file's menu, the type menu (100 + filter) and „Wyczyść” (200 + Clear).
-enum : int { kRowOpen = 1, kRowReveal, kRowCopy, kRowRetry, kRowRemove, kRowDelete, kTypeBase = 100, kClearBase = 200 };
+enum : int { kRowOpen = 1, kRowReveal, kRowCopy, kRowRetry, kRowRemove, kRowDelete, kRowPreview, kTypeBase = 100, kClearBase = 200 };
 // Facts for the Rust status wording; byte formatting stays with the locale service.
 sidebar::DownloadRow RustRow(Item* item) {
   sidebar::DownloadFacts facts{};
@@ -680,6 +681,8 @@ void DownloadPanel::ShowRowMenu(std::string guid, views::View* anchor) {
   const bool history_only = IsHistoryOnly(*items_.at(guid));
   if (!history_only && file_actions_ != FileActions::kNone) {
     model->AddItem(kRowOpen, T(u"Otwórz"));
+    if (preview_ && OpensInTab(items_.at(guid)->GetTargetFilePath()))
+      model->AddItem(kRowPreview, T(u"Otwórz w nowej karcie"));
     model->AddItem(kRowReveal, RevealLabel());
   }
   model->AddItem(kRowCopy, T(u"Kopiuj adres pliku"));
@@ -727,7 +730,7 @@ bool DownloadPanel::IsCommandIdEnabled(int id) const {
   Item* item = found->second;
   const bool safe = !Unsafe(item);
   switch (id) {
-    case kRowOpen: case kRowReveal: return !IsHistoryOnly(*item) && file_actions_ != FileActions::kNone && safe && OnDisk(item);
+    case kRowOpen: case kRowReveal: case kRowPreview: return !IsHistoryOnly(*item) && file_actions_ != FileActions::kNone && safe && OnDisk(item);
     case kRowCopy: return item->GetURL().is_valid();
     case kRowRetry: return !IsHistoryOnly(*item) && safe && !Active(item) && (item->CanResume() || Failed(item) || item->GetFileExternallyRemoved());
     case kRowRemove: return true;
@@ -739,7 +742,8 @@ void DownloadPanel::ExecuteCommand(int id, int) {
   if (id >= kClearBase) { ClearList(static_cast<Clear>(id - kClearBase)); return; }
   if (id >= kTypeBase) { SetCategory(static_cast<uint32_t>(id - kTypeBase)); return; }
   static constexpr std::array<Action, 6> kActions = {Action::kOpen, Action::kReveal, Action::kCopyLink, Action::kRetry, Action::kRemove, Action::kDelete};
-  if (id >= kRowOpen && id <= kRowDelete) Act(menu_guid_, kActions[id - kRowOpen]);
+  if (id == kRowPreview) Act(menu_guid_, Action::kPreview);
+  else if (id >= kRowOpen && id <= kRowDelete) Act(menu_guid_, kActions[id - kRowOpen]);
 }
 void DownloadPanel::OpenFolder() {
   if (open_folder_)
@@ -867,9 +871,12 @@ bool DownloadPanel::Act(std::string guid, Action action) {
       } else if (Active(item)) item->Pause();
       else return false;
       break;
-    case Action::kReveal: case Action::kOpen:
+    case Action::kReveal: case Action::kOpen: case Action::kPreview:
       if (file_actions_ == FileActions::kNone || IsHistoryOnly(*item) || Unsafe(item) || !OnDisk(item)) return false;
-      if (action == Action::kReveal) item->ShowDownloadInShell(); else item->OpenDownload();
+      if (action == Action::kReveal) item->ShowDownloadInShell();
+      else if (action == Action::kOpen) item->OpenDownload();
+      else if (preview_ && OpensInTab(item->GetTargetFilePath())) preview_.Run(net::FilePathToFileURL(item->GetTargetFilePath()));
+      else return false;
       break;
     case Action::kCopyLink:
       if (!item->GetURL().is_valid()) return false;

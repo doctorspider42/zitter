@@ -4,6 +4,7 @@
 #define ZITTER_CHROMIUM_PROTOTYPE_WORKSPACE_URLS_H_
 
 #include "base/files/file_path.h"
+#include "chromium/prototype/preview_files.h"
 #include "net/base/filename_util.h"
 #include "url/gurl.h"
 
@@ -34,7 +35,7 @@ inline bool IsLocalDocumentUrl(const GURL& url) {
           path.MatchesExtension(FILE_PATH_LITERAL(".xhtml")) ||
           path.MatchesExtension(FILE_PATH_LITERAL(".xht")) ||
           path.MatchesExtension(FILE_PATH_LITERAL(".shtml")) ||
-          path.MatchesExtension(FILE_PATH_LITERAL(".pdf")));
+          OpensInTab(path));
 }
 
 inline GURL ExternalOpenArgument(const base::FilePath& argument) {

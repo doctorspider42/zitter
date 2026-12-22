@@ -8,7 +8,6 @@
 #include <utility>
 #include <vector>
 
-#include "base/containers/span.h"
 #include "base/functional/bind.h"
 #include "base/json/json_writer.h"
 #include "base/memory/ref_counted_memory.h"
@@ -52,12 +51,10 @@
 #include "content/public/common/url_constants.h"
 #include "mojo/public/cpp/bindings/associated_receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
-#include "mojo/public/cpp/system/data_pipe.h"
 #include "net/base/filename_util.h"
 #include "net/http/http_response_headers.h"
 #include "pdf/mojom/pdf.mojom.h"
 #include "services/network/public/cpp/resource_request.h"
-#include "services/network/public/cpp/url_loader_completion_status.h"
 #include "services/network/public/mojom/fetch_api.mojom-shared.h"
 #include "services/network/public/mojom/url_loader.mojom.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
@@ -68,6 +65,7 @@
 #include "ui/base/page_transition_types.h"
 #include "ui/color/color_provider_key.h"
 #include "zitter_content/pdf_viewer_origin.h"
+#include "zitter_content/viewer_response.h"
 
 namespace zitter::content_embedder {
 namespace {
@@ -76,9 +74,11 @@ constexpr char kHtml[] =
 #include "zitter_content/pdf_viewer.html.inc"
     ;
 constexpr char kCss[] =
+#include "zitter_content/viewer_shell.css.inc"
 #include "zitter_content/pdf_viewer.css.inc"
     ;
 constexpr char kScript[] =
+#include "zitter_content/viewer_shell.js.inc"
 #include "zitter_content/pdf_viewer.js.inc"
     ;
 constexpr char kFrameScript[] =
@@ -515,41 +515,9 @@ class PdfResponseThrottle final : public blink::URLLoaderThrottle {
     Stream stream{.id = base::Uuid::GenerateRandomV4().AsLowercaseString(),
                   .original_url = url,
                   .frame = frame_};
-    const std::string body = HolderPage(stream);
-    mojo::ScopedDataPipeProducerHandle producer;
-    mojo::ScopedDataPipeConsumerHandle consumer;
-    if (mojo::CreateDataPipe(body.size(), producer, consumer) != MOJO_RESULT_OK ||
-        producer->WriteAllData(base::as_byte_span(body)) != MOJO_RESULT_OK) {
+    stream.loader = ReplaceResponse(*delegate_, *head, HolderPage(stream), stream.stream_url());
+    if (!stream.loader)
       return;
-    }
-    producer.reset();
-
-    mojo::PendingRemote<network::mojom::URLLoader> loader;
-    std::ignore = loader.InitWithNewPipeAndPassReceiver();
-    mojo::Remote<network::mojom::URLLoaderClient> client;
-    auto receiver = client.BindNewPipeAndPassReceiver();
-    network::URLLoaderCompletionStatus status(net::OK);
-    status.decoded_body_length = base::ByteSize(body.size());
-    client->OnComplete(status);
-
-    stream.loader = blink::mojom::TransferrableURLLoader::New();
-    stream.loader->url = stream.stream_url();
-    stream.loader->head = head->Clone();
-    if (head->headers) {
-      stream.loader->head->headers =
-          base::MakeRefCounted<net::HttpResponseHeaders>(head->headers->raw_headers());
-    }
-    stream.loader->head->intercepted_by_plugin = true;
-    delegate_->InterceptResponse(std::move(loader), std::move(receiver),
-                                 &stream.loader->url_loader,
-                                 &stream.loader->url_loader_client, &consumer);
-    stream.loader->body = std::move(consumer);
-
-    // Content would otherwise treat the replaced response as a download.
-    head->intercepted_by_plugin = true;
-    head->mime_type = "text/html";
-    head->charset = "utf-8";
-    head->client_side_content_decoding_types.clear();
 
     RegisterViewer();
     PdfPage::CreateForWebContents(page);

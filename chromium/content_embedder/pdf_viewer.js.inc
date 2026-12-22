@@ -1,32 +1,4 @@
 R"VIEWER(
-'use strict';
-
-const $ = id => document.getElementById(id);
-const text = JSON.parse(document.documentElement.dataset.strings);
-const icons = {
-  panel: 'M4 5h16v14H4zM10 5v14',
-  minus: 'M6 12h12',
-  plus: 'M6 12h12M12 6v12',
-  fit: 'M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4',
-  rotate: 'M19 12a7 7 0 1 1-2-5l2 2M19 4v5h-5',
-  search: 'M15.5 15.5 20 20M17 11a6 6 0 1 1-12 0 6 6 0 0 1 12 0z',
-  print: 'M7 9V4h10v5M7 17H4v-7h16v7h-3M7 14h10v6H7z',
-  download: 'M12 4v11M7 11l5 5 5-5M5 20h14',
-  lock: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3',
-};
-for (const node of document.querySelectorAll('[data-icon]')) {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('aria-hidden', 'true');
-  const path = document.createElementNS(svg.namespaceURI, 'path');
-  path.setAttribute('d', icons[node.dataset.icon]);
-  svg.append(path);
-  node.append(svg);
-}
-for (const node of document.querySelectorAll('[data-label]')) {
-  node.setAttribute('aria-label', text[node.dataset.label]);
-  node.title = text[node.dataset.label];
-}
 $('pagesTab').textContent = text.pages;
 $('outlineTab').textContent = text.outline;
 $('password').querySelector('input').placeholder = text.password;

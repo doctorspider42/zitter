@@ -142,6 +142,20 @@ def configure_production_identity_trial(app, *, content_release=False):
                         "CFBundleTypeRole": "Viewer",
                         "LSHandlerRank": "Alternate",
                         "LSItemContentTypes": ["com.adobe.pdf"],
+                    }, {
+                        "CFBundleTypeName": "Previewed document",
+                        "CFBundleTypeRole": "Viewer",
+                        "LSHandlerRank": "Alternate",
+                        "LSItemContentTypes": [
+                            "public.json", "public.comma-separated-values-text",
+                            "public.tab-separated-values-text", "net.daringfireball.markdown",
+                            "org.openxmlformats.spreadsheetml.sheet",
+                            "org.openxmlformats.wordprocessingml.document",
+                            "org.openxmlformats.presentationml.presentation",
+                            "org.oasis-open.opendocument.spreadsheet",
+                            "public.zip-archive", "public.mp3", "public.mpeg-4-audio",
+                            "org.xiph.flac",
+                        ],
                     }]
                     info["CFBundleURLTypes"] = [{
                         "CFBundleTypeRole": "Viewer",

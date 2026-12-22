@@ -208,6 +208,7 @@
 #include "workspace_lab.h"
 #include "zitter_content/adblock_probe.mojom.h"
 #include "zitter_content/content_blocking_probe_script.h"
+#include "zitter_content/file_preview.h"
 #include "zitter_content/fingerprint_state.mojom.h"
 
 namespace zitter::content_embedder {
@@ -1403,6 +1404,8 @@ bool LabBrowserClientBase::CanCreateWindow(
     const blink::mojom::WindowFeatures& features, bool user_gesture,
     bool opener_suppressed, bool* no_javascript_access) {
   *no_javascript_access = false;
+  if (RunFilePreviewCommand(opener, target_url, user_gesture))
+    return false;
   if (user_gesture)
     return true;
   // Automatic document picture-in-picture is authorised by the browser
@@ -1532,6 +1535,8 @@ LabBrowserClientBase::CreateURLLoaderThrottles(
   if (auto throttle = CreatePdfResponseThrottle(request, frame_tree_node_id, navigation_id))
     throttles.push_back(std::move(throttle));
 #endif
+  if (auto throttle = CreateFilePreviewThrottle(request, frame_tree_node_id, navigation_id))
+    throttles.push_back(std::move(throttle));
   return throttles;
 }
 

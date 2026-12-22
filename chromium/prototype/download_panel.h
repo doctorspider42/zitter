@@ -32,7 +32,7 @@ class DownloadPanel final : public content::DownloadManager::Observer,
                             public ui::SimpleMenuModel::Delegate {
  public:
   enum class FileActions { kNone, kOpenAndReveal, kOpenRevealAndDelete };
-  enum class Action { kPauseResume, kCancel, kReveal, kOpen, kCopyLink, kRetry, kRemove, kDelete };
+  enum class Action { kPauseResume, kCancel, kReveal, kOpen, kCopyLink, kRetry, kRemove, kDelete, kPreview };
   // The state chips: all, in progress, done, interrupted (with cancelled).
   enum class StateFilter { kAll, kActive, kDone, kFailed };
   // What „Wyczyść” removes from the list (never from the disk).
@@ -90,6 +90,8 @@ class DownloadPanel final : public content::DownloadManager::Observer,
       base::RepeatingCallback<bool(const download::DownloadItem&)> history_only);
   // Starts the file's address again (a file gone from the disk).
   void SetRedownloadCallback(base::RepeatingCallback<void(GURL)> redownload) { redownload_ = std::move(redownload); }
+  // Shows a finished file in a tab, when Zitter has a view for it.
+  void SetPreviewCallback(base::RepeatingCallback<void(GURL)> preview) { preview_ = std::move(preview); }
   // „Zmień” beside the downloads folder.
   void SetChangeFolderCallback(base::RepeatingClosure change_folder) { change_folder_ = std::move(change_folder); }
   // The files the filters show, newest first.
@@ -174,6 +176,7 @@ class DownloadPanel final : public content::DownloadManager::Observer,
   base::RepeatingCallback<bool(const download::DownloadItem&)> history_only_;
   DeleteFile delete_file_;
   base::RepeatingCallback<void(GURL)> redownload_;
+  base::RepeatingCallback<void(GURL)> preview_;
   base::RepeatingClosure change_folder_;
   bool initialized_ = false;  // History loaded: later creations are new transfers.
   // Filters and choosing.

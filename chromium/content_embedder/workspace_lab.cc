@@ -168,6 +168,7 @@
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/site_instance.h"
+#include "zitter_content/file_preview.h"
 #include "zitter_content/fingerprint_state.mojom.h"
 #include "browsing_preferences.h"
 #include "net/base/network_anonymization_key.h"
@@ -1172,7 +1173,7 @@ class WorkspaceWebView final : public LabWebView {
 
   void ApplyPageZoom(content::WebContents& page, int step) {
     // The viewer shows the document's zoom in its toolbar.
-    if (ZoomPdf(page, step))
+    if (ZoomPdf(page, step) || ZoomFilePreview(page, step))
       return;
     const int percent = ZoomWorkspacePage(page, step);
     if (page_zoom_feedback_)
@@ -3228,6 +3229,11 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
       }, weak));
   downloads_->SetCompletedCallback(
       base::BindRepeating(&WorkspaceLab::DownloadCompleted, weak));
+  downloads_->SetPreviewCallback(base::BindRepeating(
+      [](base::WeakPtr<WorkspaceLab> lab, GURL file) {
+        if (lab && lab->CanEditWorkspace())
+          lab->Navigate(file, /*new_tab=*/true);
+      }, weak));
   downloads_->SetRemovedCallback(base::BindRepeating(
       [](base::WeakPtr<WorkspaceLab> lab, int count, base::OnceClosure undo) {
         if (lab) {
@@ -6050,7 +6056,7 @@ bool WorkspaceLab::HandleNativeMenuCommand(gfx::NativeWindow key,
     if (!validate) {
       const int step = command == "page_zoom_in" ? 1 :
                        command == "page_zoom_out" ? -1 : 0;
-      if (ZoomPdf(*page, step))
+      if (ZoomPdf(*page, step) || ZoomFilePreview(*page, step))
         return true;
       const int percent = ZoomWorkspacePage(*page, step);
       target->shell_->ShowPageZoomLevel(percent, page->GetContainerBounds());
@@ -12328,6 +12334,19 @@ void WorkspaceLab::AttachPageServices(content::WebContents& page,
           lab->ShowPdfPrintSheet();
       }, window, page.GetWeakPtr()));
 #endif
+  AttachFilePreview(page, base::BindRepeating(
+      [](HostWindow host, base::WeakPtr<content::WebContents> page,
+         FilePreviewAction action) {
+        auto* lab = host.Run();
+        if (!lab || !page || lab->web_contents() != page.get())
+          return;
+        if (action == FilePreviewAction::kFind)
+          lab->StartFind();
+#if BUILDFLAG(ENABLE_PRINTING) && BUILDFLAG(ENABLE_PDF)
+        else
+          lab->ShowPdfPrintSheet();
+#endif
+      }, window, page.GetWeakPtr()));
   ConfigurePagePasswordPrompt(
       page, base::UTF8ToUTF16(WorkspaceProfileName(workspace)),
       base::BindRepeating(

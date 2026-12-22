@@ -6,6 +6,7 @@
 #include "profile_context.h"
 #include "profile_permission_controller.h"
 #include "download_file_reputation.h"
+#include "zitter_content/file_preview.h"
 #include "download_save_picker.h"
 #include "download_url_reputation.h"
 #include "profile_download_history.h"
@@ -386,16 +387,17 @@ bool ProfileDownloadDelegate::IsUserDownload(const download::DownloadItem& item)
     return false;
   if (AllowsDownloadTransport(item.GetUrlChain(), item.GetRequestInitiator()))
     return true;
-#if BUILDFLAG(ENABLE_PDF)
-  // Local pages may not download, except a form filled in the PDF viewer. The
-  // tab may leave the PDF once the target is approved.
+  // Local pages may not download, except a form filled in the PDF viewer and a
+  // file taken out of an archive in the file preview. The tab may move on once
+  // the target is approved.
+  auto* page = content::DownloadItemUtils::GetWebContents(&item);
+  const auto& initiator = item.GetRequestInitiator();
   return item.GetUrlChain().size() == 1 && item.GetURL().SchemeIsBlob() &&
          (item.GetUserData(kApprovedDownloadKey) ||
-          IsLocalPdfCopy(content::DownloadItemUtils::GetWebContents(&item),
-                         item.GetURL(), item.GetRequestInitiator()));
-#else
-  return false;
+#if BUILDFLAG(ENABLE_PDF)
+          IsLocalPdfCopy(page, item.GetURL(), initiator) ||
 #endif
+          IsLocalPreviewCopy(page, item.GetURL(), initiator));
 }
 
 bool ProfileDownloadDelegate::NeedsAutomaticDownloadConsent(
@@ -1030,6 +1032,7 @@ void ProfileDownloadDelegate::CheckDownloadAllowed(
 #if BUILDFLAG(ENABLE_PDF)
        || IsLocalPdfCopy(page, url, request_initiator)
 #endif
+       || IsLocalPreviewCopy(page, url, request_initiator)
       );
   const bool fixture = (http_fixture || secure_transport) &&
                        !probe_directory_.empty() && url == probe_url_ &&

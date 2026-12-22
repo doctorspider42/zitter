@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="{{language}}" data-strings="{{strings}}" data-file="{{file}}">
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>{{title}}</title>
+<style nonce="{{nonce}}">{{style}}</style>
+<header>
+  <div class="group">
+    <button id="back" data-label="back" data-icon="back" hidden></button>
+    <button id="source" data-label="source" data-icon="code" aria-pressed="false" hidden></button>
+    <button id="fold" data-label="fold" data-icon="fold" aria-pressed="false" hidden></button>
+    <span id="name" hidden></span>
+  </div>
+  <div class="group" id="zoom">
+    <button id="zoomOut" data-label="zoomOut" data-icon="minus"></button>
+    <button id="scale" class="text" data-label="actualSize">100%</button>
+    <button id="zoomIn" data-label="zoomIn" data-icon="plus"></button>
+  </div>
+  <div class="group end">
+    <button id="find" data-label="find" data-icon="search"></button>
+    <button id="print" data-label="print" data-icon="print"></button>
+    <button id="external" data-label="external" data-icon="external" hidden></button>
+    <button id="save" data-label="save" data-icon="download" hidden></button>
+  </div>
+  <div id="progress"></div>
+</header>
+<main id="content"></main>
+<nav id="sheets" role="tablist" hidden></nav>
+<p id="failed" role="alert" hidden></p>
+<script nonce="{{nonce}}">{{script}}</script>
+</html>

@@ -54,7 +54,7 @@ Item Q1 closes this class of gaps for good.
 | ID | Task | Evidence | Size |
 | --- | --- | --- | --- |
 | B2 | **Finish the PDF viewer on Windows** and add annotations. | The viewer works on macOS. Windows is neither built nor tested. PDFium supports ink and highlights, the toolbar doesn't. | M |
-| B13 | **Preview more files in a tab,** in this order: JSON, CSV, Markdown and code; music and video; Excel; Word, PowerPoint and ZIP. | They download or show as plain text. Permissively licensed parsers exist for all of them. | L |
+| B13 | **Finish the file previews:** check them on Windows, and add HEIC, charts in Office files and the old `.xls`, `.doc` and `.ppt`. | JSON, CSV, Markdown, code, music, video, Excel, OpenDocument sheets, Word, PowerPoint and ZIP open in a tab on macOS. Word and PowerPoint pages are approximate. Windows is neither built nor tested. | M |
 | B14 | **Settle the H.264 and AAC patent question.** Confirm with a lawyer that decoding through the operating system is enough, also for encoding in calls. | Zitter no longer ships its own decoders for either; see `docs/system-codecs.md`. The Windows part is written but not built. | M |
 | B3 | **Check several regular windows on Windows,** and dropping a tab on another Zitter window on both systems. | They work on macOS. The Windows part is neither built nor run. | M |
 | B4 | **Play protected video.** Decide on a Widevine license and say so publicly until then. | No CDM is registered and Chromium enables Widevine only for branded builds. DRM streaming services won't work. Confirmed. | L |
@@ -146,6 +146,13 @@ Item Q1 closes this class of gaps for good.
   text. A page that only one window needs moves there without reloading. The session,
   sync and extensions follow the page of the window used last, so after a restart both
   windows open that address. `tools/verify_content_windows.py` checks it.
+- B13, on macOS: JSON, CSV, Markdown, code, music, MOV and MKV video, Excel, OpenDocument
+  sheets, Word, PowerPoint and ZIP open in a tab, from the web and from the disk. Archives
+  from the web still download. The readers are Zitter's own scripts in
+  `chromium/file_preview`, plus Chromium's copy of Marked. All but the players run with
+  an opaque origin and no network. `tools/verify_content_previews.py` checks them.
+- Pages that ask for `monospace`, `serif` or `sans-serif` get the engine's font when the
+  person set none. They fell back to Times, so code blocks weren't monospaced.
 - B14, on macOS: H.264 and AAC play through the system's decoders, and FFmpeg's own
   are out of the package. `tools/verify_content_codecs.py` checks it.
 - Zoom commands scale a PDF instead of the viewer's toolbar, and a PDF ignores the

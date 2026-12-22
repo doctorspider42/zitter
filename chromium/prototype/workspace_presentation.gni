@@ -78,6 +78,7 @@ template("zitter_workspace_presentation") {
     sources = [
       "chromium/prototype/workspace_session.cc",
       "chromium/prototype/workspace_session.h",
+      "chromium/prototype/preview_files.h",
       "chromium/prototype/workspace_urls.h",
     ]
     public_deps = [
