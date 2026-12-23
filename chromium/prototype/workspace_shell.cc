@@ -22417,6 +22417,8 @@ void WorkspaceShell::ShowInlineCompletion(std::u16string suffix, GURL url) {
   inline_url_ = std::move(url);
   address_->SetText(inline_text_);
   address_->SelectRange(gfx::Range(inline_prefix_.size(), inline_text_.size()));
+  if (inline_url_.is_valid() && callbacks_.address_completed)
+    callbacks_.address_completed.Run(inline_url_);
 }
 
 void WorkspaceShell::UpdateInlineCompletion(bool allow_online) {

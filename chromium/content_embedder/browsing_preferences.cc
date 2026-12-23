@@ -279,6 +279,10 @@ bool AllowsHttp(content::BrowserContext& context, const GURL& url) {
          HttpAllowedHosts::For(context).contains(url.GetHost());
 }
 
+GURL HttpsUpgradeFor(content::BrowserContext& context, const GURL& url) {
+  return url.SchemeIs(url::kHttpScheme) && !AllowsHttp(context, url) ? UpgradedUrl(url) : url;
+}
+
 std::string BrowsingAcceptLanguages(const ProfilePermissionController& prefs) {
   std::string languages;
   base::RemoveChars(prefs.BrowsingText("accept_languages"), " ", &languages);

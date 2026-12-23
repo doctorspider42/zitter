@@ -49,6 +49,9 @@ void AttachBrowsingPreferences(content::WebContents& page);
 // Whether `url` may load over HTTP: the profile doesn't ask for HTTPS only, the
 // host is local, or the person chose HTTP for it on the error page.
 bool AllowsHttp(content::BrowserContext& context, const GURL& url);
+// The address a top-level load of `url` really connects to: https:// when
+// AddHttpsOnlyThrottle() would upgrade it, otherwise `url`.
+GURL HttpsUpgradeFor(content::BrowserContext& context, const GURL& url);
 // Upgrades top-level http:// navigations to https:// when the profile asks
 // for HTTPS only. When HTTPS fails, the error page offers HTTP.
 void AddHttpsOnlyThrottle(content::NavigationThrottleRegistry& registry);

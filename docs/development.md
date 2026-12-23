@@ -529,6 +529,10 @@ dark_status=$?
 test "$light_status" -eq 0 && test "$dark_status" -eq 0
 ```
 
+`python3 tools/verify_content_preconnect.py` checks, also off the desktop, which
+connection Zitter opens while an address is typed: the HTTPS port for a bare
+address, and the completed site for a prefix completed from history.
+
 Use `--visible` to watch the automation probe, or `ui.py launch --front` for
 manual testing on the desktop. Tests that exercise the system menu bar, Dock,
 native dialogs, or the desktop's real pointer require a visible session.

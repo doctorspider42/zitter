@@ -285,6 +285,8 @@ class WorkspaceShell final : public ui::EventHandler,
     base::RepeatingCallback<GURL(std::optional<size_t>, std::string_view)> tab_menu_url;
     base::RepeatingCallback<bool()> clean_address_copies;
     base::RepeatingCallback<void(std::u16string)> search;
+    // The address field completed the typed prefix to this site; Enter opens it.
+    base::RepeatingCallback<void(const GURL&)> address_completed;
     // A typed address in a scheme a site handles (navigator.registerProtocolHandler:
     // mailto:, web+…): the handler page, or an empty URL.
     base::RepeatingCallback<GURL(const GURL&)> protocol_handler_url;

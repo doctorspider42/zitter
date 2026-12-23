@@ -1594,6 +1594,7 @@ class WorkspaceLab final : private WorkspaceRuntime,
   RAW_PTR_EXCLUSION bool& image_link_previews_ = state_.image_link_previews;
   base::OneShotTimer preconnect_timer_;
   void SchedulePreconnect(const std::u16string& query);
+  void SchedulePreconnect(const GURL& url);
   // Off, automatic (encrypted when the system's resolver supports it), strict.
   static constexpr int kDefaultDnsMode = 1;
   RAW_PTR_EXCLUSION int& dns_mode_ = state_.dns_mode;

@@ -2576,6 +2576,11 @@ WorkspaceLab::WorkspaceLab(const base::FilePath& settings_path,
         return lab && lab->Navigate(url, new_tab);
       }, weak);
   callbacks.search = base::BindRepeating(&WorkspaceLab::SearchAddress, weak);
+  callbacks.address_completed = base::BindRepeating(
+      [](base::WeakPtr<WorkspaceLab> lab, const GURL& url) {
+        if (lab)
+          lab->SchedulePreconnect(url);
+      }, weak);
   callbacks.protocol_handler_url = base::BindRepeating(
       [](base::WeakPtr<WorkspaceLab> lab, const GURL& url) {
         return lab && lab->model_.active()
@@ -7914,19 +7919,27 @@ bool WorkspaceLab::OpenHistory() {
 
 void WorkspaceLab::SchedulePreconnect(const std::u16string& query) {
   preconnect_timer_.Stop();
+  // The same classifier as Enter; a search provider's query never connects.
+  std::u16string provider;
+  const GURL url = shell_->ResolveInput(base::UTF16ToUTF8(query), &provider);
+  if (provider.empty())
+    SchedulePreconnect(url);
+}
+
+void WorkspaceLab::SchedulePreconnect(const GURL& url) {
+  preconnect_timer_.Stop();
   if (private_owner_ || !model_.active())
     return;
   auto& profile = *WorkspaceProfile(active_index_);
   if (profile.IsOffTheRecord() || !profile.site_permissions().BrowsingFlag("preconnect"))
     return;
-  // The same classifier as Enter; a search provider's query never connects.
-  std::u16string provider;
-  const GURL url = shell_->ResolveInput(base::UTF16ToUTF8(query), &provider);
-  if (!provider.empty() || !url.is_valid() || !url.SchemeIsHTTPOrHTTPS() ||
-      url.has_username() || url.has_password()) {
+  if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS() || url.has_username() ||
+      url.has_password()) {
     return;
   }
-  const auto origin = url::Origin::Create(url);
+  // A bare address resolves to http://, but the navigation moves to HTTPS. A
+  // connection to port 80 would be of no use to it.
+  const auto origin = url::Origin::Create(HttpsUpgradeFor(profile, url));
   preconnect_timer_.Start(
       FROM_HERE, base::Milliseconds(200),
       base::BindOnce(
