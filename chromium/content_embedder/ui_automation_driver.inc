@@ -1104,6 +1104,24 @@ class Driver final : public views::WidgetObserver {
       // Like a platform dispatch, a view or accelerator can close its widget.
       if (!IsAlive(widget))
         break;
+      if (event.handled())
+        continue;
+      // A focused page has its own window, which takes the keys the browser
+      // leaves; its delegate sees them there first (page zoom).
+      auto* focus = widget->GetFocusManager();
+      views::WebView* web = WebViewAncestor(focus ? focus->GetFocusedView() : nullptr);
+      if (!web || !web->web_contents())
+        continue;
+      content::RenderFrameHost* frame = web->web_contents()->GetFocusedFrame();
+      if (!frame)
+        frame = web->web_contents()->GetPrimaryMainFrame();
+      if (auto* view = frame->GetView()) {
+        view->GetRenderWidgetHost()->ForwardKeyboardEvent(
+            input::NativeWebKeyboardEvent(event));
+        result.Set("target", "web");
+      }
+      if (!IsAlive(widget))
+        break;
     }
     result.Set("via", "widget");
 #else

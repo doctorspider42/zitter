@@ -5600,6 +5600,11 @@ bool WorkspaceLab::RunShortcut(std::string id, bool show_tab_switcher) {
   }
   if (id == "new_window")
     return OpenWindow();
+  // The Zitter menu outside macOS, whose own application menu quits.
+  if (id == "quit") {
+    (private_owner_ ? private_owner_->Root() : Root()).RequestClose();
+    return true;
+  }
   if (id == "night_shift_settings")
     return OpenNightShiftSettings();
   if (id == "reload_workspace_icons")

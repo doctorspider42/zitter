@@ -14,13 +14,15 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / '.claude/skills/verify-ui/scripts'))
+sys.path.insert(0, str(ROOT / 'tools'))
 from ui_ipc import request
+from verify_content_automation import AUTOMATION, stop_probe, temporary_workspace
+from windows_test_desktop import parse_probe_args
 
 PAGE = ROOT / 'testdata/codec_probe.html'
 # Messages that only the removed code contains, and one the package must have.
@@ -222,7 +224,7 @@ def open_page(sock, process, url):
 
 
 def play(executable, ffmpeg, timeout, only=''):
-    with tempfile.TemporaryDirectory(prefix='zitter-content-probe-') as directory:
+    with temporary_workspace() as directory:
         root = Path(directory).resolve()
         media = root / 'media'
         media.mkdir()
@@ -233,12 +235,9 @@ def play(executable, ffmpeg, timeout, only=''):
         server.directory, server.finished, server.results = media, threading.Event(), None
         server.checks = [c for c in make_fixtures(ffmpeg, media) if only in c['name']]
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        automation = '--zitter-automation=hidden' if sys.platform == 'darwin' else '--zitter-automation'
         command = [str(executable), '--zitter-content-workspace',
-                   f'--zitter-content-workspace-root={root}', automation, '--no-proxy-server',
+                   f'--zitter-content-workspace-root={root}', AUTOMATION, '--no-proxy-server',
                    '--autoplay-policy=no-user-gesture-required']
-        if os.name == 'nt':
-            command = [sys.executable, str(ROOT / 'tools/windows_test_desktop.py'), '--', *command]
         with (root / 'app.log').open('w+', encoding='utf-8', errors='replace') as log:
             process = subprocess.Popen(command, stdout=log, stderr=log)
             server.app = process.pid
@@ -252,12 +251,7 @@ def play(executable, ffmpeg, timeout, only=''):
                 log.seek(0)
                 raise ValueError(f'{error}\n{log.read()[-3000:]}') from error
             finally:
-                process.terminate()
-                try:
-                    process.wait(20)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
+                stop_probe(process)
                 server.shutdown()
         return server.results
 
@@ -272,7 +266,7 @@ def main():
     parser.add_argument('--only', default='', help='run the checks whose name contains this text')
     parser.add_argument('--ffmpeg', default='ffmpeg')
     parser.add_argument('--timeout', type=float, default=240)
-    args = parser.parse_args()
+    args = parse_probe_args(parser, __file__)
     failed = False
     if not args.playback_only:
         found = check_binaries(args.app)

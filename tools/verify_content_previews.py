@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the file previews of the packaged macOS app.
+"""Verify the file previews of the packaged app.
 
 Opens a file of every kind over HTTP and some from the disk in a disposable
 workspace. A preview has no network and no way to report back, so the check looks
@@ -11,18 +11,16 @@ archives from the web must still download. The windows stay off the desktop.
 import argparse
 import gzip
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import os
 from pathlib import Path
-import plistlib
-import secrets
 import subprocess
 import sys
-import tempfile
 import threading
 
 from preview_fixtures import FILES
 from verify_content_automation import (
-    PALETTE_TITLES, ROOT, SIDEBAR_TITLES, expect, request, wait)
+    AUTOMATION, MODIFIER, PALETTE_TITLES, ROOT, SIDEBAR_TITLES, expect, prepare_workspace,
+    probe_executable, request, stop_probe, temporary_workspace, wait)
+from windows_test_desktop import parse_probe_args
 
 HOSTILE = b"""# Hostile
 <script>document.title = "script ran"</script>
@@ -85,6 +83,8 @@ def verify(sock_path, root, origin):
     sidebar = wait(lambda: window(SIDEBAR_TITLES), 15)
     if not main or not sidebar:
         raise AssertionError("the app did not show its windows")
+    # Clicks count from the client area; on Windows a window also has a frame.
+    main = main | {"width": main.get("client", main)["width"]}
 
     def click(x, y):
         command(cmd="click", window=main["id"], x=x, y=y, button="left", count=1)
@@ -94,7 +94,7 @@ def verify(sock_path, root, origin):
             raise AssertionError(f"no tab {title!r}: {names(sidebar['id'])}")
 
     def open_page(address, title):
-        command(cmd="key", key="l", modifiers=["cmd"])
+        command(cmd="key", key="l", modifiers=[MODIFIER])
         palette = wait(lambda: window(PALETTE_TITLES), 10)
         if not palette:
             raise AssertionError("the address bar did not open")
@@ -139,10 +139,10 @@ def verify(sock_path, root, origin):
 
     # Zoom commands scale the document and leave the toolbar where it is.
     before = picture(body)
-    command(cmd="key", key="minus", modifiers=["cmd"], window=main["id"])
+    command(cmd="key", key="minus", modifiers=[MODIFIER], window=main["id"])
     if not wait(lambda: picture(body) != before, 5):
         raise AssertionError("the zoom command did not change the document")
-    command(cmd="key", key="r", modifiers=["cmd"], window=main["id"])
+    command(cmd="key", key="r", modifiers=[MODIFIER], window=main["id"])
     wait(lambda: False, 1)
     shown("a reloaded preview")
 
@@ -176,22 +176,17 @@ def verify(sock_path, root, origin):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", type=Path, nargs="?", default=ROOT / "build/ZitterContentLab.app")
-    app = parser.parse_args().app.resolve(strict=True)
-    with (app / "Contents/Info.plist").open("rb") as stream:
-        executable = app / "Contents/MacOS" / plistlib.load(stream)["CFBundleExecutable"]
+    executable = probe_executable(parse_probe_args(parser, __file__).app)
     server = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    with tempfile.TemporaryDirectory(prefix="zitter-content-probe-") as temporary:
+    with temporary_workspace() as temporary:
         root = Path(temporary).resolve()
-        os.chmod(root, 0o700)
-        key = root / "probe-cookie-key"
-        key.write_bytes(secrets.token_bytes(32))
-        key.chmod(0o600)
+        prepare_workspace(root)
         sock_path = root / "automation.sock"
         with open(root / "app.log", "w") as log:
             process = subprocess.Popen(
                 [str(executable), "--zitter-content-workspace",
-                 f"--zitter-content-workspace-root={root}", "--zitter-automation=hidden"],
+                 f"--zitter-content-workspace-root={root}", AUTOMATION],
                 stdout=log, stderr=log, start_new_session=True)
             try:
                 if not wait(lambda: request(sock_path, {"cmd": "ping"}, 3).get("ok"), 40):
@@ -202,12 +197,7 @@ def main():
                 print((root / "app.log").read_text(errors="replace")[-1500:], file=sys.stderr)
                 raise SystemExit(1)
             finally:
-                process.terminate()
-                try:
-                    process.wait(20)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(5)
+                stop_probe(process)
                 server.shutdown()
     print("Zitter Content file previews passed")
 

@@ -631,6 +631,10 @@ class WindowsLabMainParts final : public content::BrowserMainParts,
       offer_startup_import =
           workspace_session_.empty() ||
           workspace_session_.FindBool("startup_import_pending").value_or(false);
+    } else if (durable && command_line.HasSwitch(kUiAutomation)) {
+      // A driven test workspace saves files next to its own data.
+      user_downloads = root.AppendASCII("Downloads");
+      base::CreateDirectory(user_downloads);
     }
     workspace_ = std::make_unique<WorkspaceLab>(
         root.AppendASCII("WorkspaceSettings.json"), directory_.GetPath(),

@@ -174,6 +174,43 @@ def temporary_workspace():
             directory.cleanup()
 
 
+# The modifier of ordinary shortcuts, and the switch that keeps windows off the desktop:
+# on Windows parse_probe_args() moves the whole check to a desktop of its own.
+MODIFIER = "ctrl" if os.name == "nt" else "cmd"
+AUTOMATION = "--zitter-automation" + ("=hidden" if sys.platform == "darwin" else "")
+
+
+def probe_executable(app):
+    """The program to start: APP itself on Windows, the one inside the bundle on macOS."""
+    app = app.resolve(strict=True)
+    if os.name == "nt":
+        return app
+    with (app / "Contents/Info.plist").open("rb") as stream:
+        return app / "Contents/MacOS" / plistlib.load(stream)["CFBundleExecutable"]
+
+
+def prepare_workspace(root):
+    root.chmod(0o700)
+    if os.name != "nt":
+        key = root / "probe-cookie-key"
+        key.write_bytes(secrets.token_bytes(32))
+        key.chmod(0o600)
+
+
+def stop_probe(process):
+    if process.poll() is None:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                           capture_output=True, timeout=10)
+        else:
+            process.terminate()
+    try:
+        process.wait(20)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(5)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", type=Path, nargs="?", default=ROOT / "build/ZitterContentLab.app")

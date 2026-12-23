@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify several regular windows over the same tabs in the packaged macOS app.
+"""Verify several regular windows over the same tabs in the packaged app.
 
 Drives the app through <root>/automation.sock in a disposable workspace root:
 windows share their tab list, a tab shown in two of them has a live page in
@@ -8,12 +8,11 @@ windows back. Test windows stay off the desktop.
 """
 
 import argparse
+import ctypes
 import http.server
 import json
 import os
 from pathlib import Path
-import plistlib
-import secrets
 import subprocess
 import sys
 import threading
@@ -24,12 +23,14 @@ sys.path.insert(0, str(ROOT / ".claude/skills/verify-ui/scripts"))
 sys.path.insert(0, str(ROOT / "tools"))
 from ui_ipc import request
 from verify_content_automation import (
-    PALETTE_TITLES, SIDEBAR_TITLES, expect, temporary_workspace, wait)
+    AUTOMATION, MODIFIER, PALETTE_TITLES, SIDEBAR_TITLES, expect, prepare_workspace,
+    probe_executable, stop_probe, temporary_workspace, wait)
+from windows_test_desktop import parse_probe_args
 
 PRIVATE_TITLES = {"Zitter — tryb prywatny", "Zitter — Private browsing"}
 MOVE_TO_WINDOW = {"Przenieś do nowego okna", "Move to new window"}
 CLOSE_TAB = {"Zamknij kartę", "Close tab"}
-DELETE_SPACE = {"Usuń przestrzeń", "Delete space"}
+DELETE_SPACE = {"Usuń przestrzeń", "Remove space", "Delete space"}
 SPLIT = {"Otwórz obok w Split View", "Open alongside in Split View"}
 # The title follows the field, so the sidebar tells whether a page is the same
 # live document: a reload would empty it.
@@ -67,12 +68,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
 class App:
     def __init__(self, executable, root, origin, theme):
         self.root, self.origin = root, origin
+        self.order = []
         self.sock = root / "automation.sock"
         self.sock.unlink(missing_ok=True)
         self.log = open(root / "app.log", "a")
         self.process = subprocess.Popen(
             [str(executable), "--zitter-content-workspace",
-             f"--zitter-content-workspace-root={root}", "--zitter-automation=hidden",
+             f"--zitter-content-workspace-root={root}", AUTOMATION,
              f"--zitter-content-workspace-theme={theme}"],
             stdout=self.log, stderr=self.log, start_new_session=True)
         self.until(lambda: request(self.sock, {"cmd": "ping"}, 3).get("ok"),
@@ -98,6 +100,12 @@ class App:
         """Regular windows as (window, its sidebar), oldest first."""
         listed = self.send("windows")["windows"]
         mains = [w["id"] for w in listed if w["title"] == "Zitter" and w["visible"]]
+        if os.name == "nt":
+            # Handles do not grow, but a sidebar is owned by its window.
+            owned = {ctypes.windll.user32.GetAncestor(ctypes.c_void_p(w["id"]), 3) & 0xffffffff:
+                     w["id"] for w in listed if w["title"] in SIDEBAR_TITLES and w["visible"]}
+            self.order += [i for i in mains if i in owned and i not in self.order]
+            return [(i, owned[i]) for i in self.order if i in mains and i in owned]
         sidebars = sorted(w["id"] for w in listed if w["title"] in SIDEBAR_TITLES and w["visible"])
         # A window creates its sidebar right after itself; ids grow.
         private = self.titled(PRIVATE_TITLES)
@@ -137,7 +145,7 @@ class App:
         return self.until(lambda: self.titled(PALETTE_TITLES), "no command palette")[0]
 
     def open(self, window, page):
-        self.send("key", window=window, key="t", modifiers=["cmd"])
+        self.send("key", window=window, key="t", modifiers=[MODIFIER])
         palette = self.palette()
         self.send("type", window=palette, text=f"{self.origin}/{page}")
         time.sleep(0.4)
@@ -152,7 +160,7 @@ class App:
 
     def new_window(self, window):
         before = {main for main, _ in self.windows()}
-        self.send("key", window=window, key="n", modifiers=["cmd"])
+        self.send("key", window=window, key="n", modifiers=[MODIFIER])
         self.count(len(before) + 1)
         self.send("key", window=self.palette(), key="escape")
         return next(pair for pair in self.windows() if pair[0] not in before)
@@ -163,7 +171,13 @@ class App:
                           and predicate(s) and s, what)
 
     def quit(self):
-        """As Cmd+Q: the menu bar is out of the automation channel's reach."""
+        if os.name == "nt":
+            self.click(self.windows()[0][0], {"Zitter menu", "Menu Zitter"})
+            menu = self.until(lambda: self.titled({""}), "no Zitter menu")[0]
+            self.click(menu, {"Zamknij Zitter", "Exit Zitter"})
+            check(self.process.wait(20) == 0, "the app did not quit cleanly")
+            return
+        # As Cmd+Q: the menu bar is out of the automation channel's reach.
         subprocess.run(["osascript", "-l", "JavaScript", "-e",
                         "ObjC.import('AppKit'); $.NSRunningApplication"
                         f".runningApplicationWithProcessIdentifier({self.process.pid}).terminate"],
@@ -171,13 +185,7 @@ class App:
         check(self.process.wait(20) == 0, "the app did not quit cleanly")
 
     def stop(self):
-        if self.process.poll() is None:
-            self.process.terminate()
-        try:
-            self.process.wait(20)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait(5)
+        stop_probe(self.process)
         self.log.close()
 
 
@@ -277,10 +285,12 @@ def verify(executable, root, server, theme):
         loads = dict(server.loads)
 
         # Deleting a space moves the window that shows it to another one.
-        app.click(dropped_bar, {"Przestrzeń: Personal", "Space: Personal"})
+        personal = next(n for n in app.names(again_bar)
+                        if n in ("Przestrzeń: Personal", "Space: Personal"))
+        app.click(dropped_bar, {personal})
         app.until(lambda: not app.tabs(dropped_bar), "one window did not switch its space")
         check(pages(again_bar) == tabs, "switching a space changed another window")
-        app.menu(again_bar, "Przestrzeń: Personal", DELETE_SPACE)
+        app.menu(again_bar, personal, DELETE_SPACE)
         dialog = app.until(lambda: [w["id"] for w in app.send("windows")["windows"]
                                     if w["visible"] and "Personal" in w["title"]],
                            "no question before deleting a space")[0]
@@ -291,7 +301,7 @@ def verify(executable, root, server, theme):
         app.count(2)
 
         # Private windows stay apart.
-        app.send("key", window=again, key="n", modifiers=["cmd", "shift"])
+        app.send("key", window=again, key="n", modifiers=[MODIFIER, "shift"])
         private = app.until(lambda: app.titled(PRIVATE_TITLES), "no private window")[0]
         app.send("close", window=private)
         app.until(lambda: not app.titled(PRIVATE_TITLES), "the private window did not close")
@@ -341,20 +351,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", type=Path, nargs="?", default=ROOT / "build/ZitterContentLab.app")
     parser.add_argument("--theme", choices=("light", "dark"), default="light")
-    args = parser.parse_args()
-    if sys.platform != "darwin":
-        parser.error("this check drives the macOS app")
-    app = args.app.resolve(strict=True)
-    with (app / "Contents/Info.plist").open("rb") as stream:
-        executable = app / "Contents/MacOS" / plistlib.load(stream)["CFBundleExecutable"]
+    args = parse_probe_args(parser, __file__)
+    executable = probe_executable(args.app)
     server = Server()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     with temporary_workspace() as temporary:
         root = Path(temporary).resolve()
-        os.chmod(root, 0o700)
-        key = root / "probe-cookie-key"
-        key.write_bytes(secrets.token_bytes(32))
-        key.chmod(0o600)
+        prepare_workspace(root)
         try:
             verify(executable, root, server, args.theme)
         except AssertionError as error:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the PDF viewer of the packaged macOS app.
+"""Verify the PDF viewer of the packaged app.
 
 Opens a small PDF form over HTTP and from the disk in a disposable workspace,
 fills it in and saves it. The tab title comes from the PDF's metadata, so it
@@ -10,17 +10,15 @@ desktop and files are saved in the workspace's own Downloads folder.
 
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import os
 from pathlib import Path
-import plistlib
-import secrets
 import subprocess
 import sys
-import tempfile
 import threading
 
 from verify_content_automation import (
-    PALETTE_TITLES, ROOT, SIDEBAR_TITLES, expect, request, wait)
+    AUTOMATION, MODIFIER, PALETTE_TITLES, ROOT, SIDEBAR_TITLES, expect, prepare_workspace,
+    probe_executable, request, stop_probe, temporary_workspace, wait)
+from windows_test_desktop import parse_probe_args
 
 TITLE = "Zitter PDF probe"
 
@@ -77,12 +75,14 @@ def verify(sock_path, root, origin):
     sidebar = wait(lambda: window(SIDEBAR_TITLES), 15)
     if not main or not sidebar:
         raise AssertionError("the app did not show its windows")
+    # Clicks count from the client area; on Windows a window also has a frame.
+    main = main | {"width": main.get("client", main)["width"]}
 
     def click(x, y):
         command(cmd="click", window=main["id"], x=x, y=y, button="left", count=1)
 
     def open_page(address, title):
-        command(cmd="key", key="l", modifiers=["cmd"])
+        command(cmd="key", key="l", modifiers=[MODIFIER])
         palette = wait(lambda: window(PALETTE_TITLES), 10)
         if not palette:
             raise AssertionError("the address bar did not open")
@@ -125,12 +125,12 @@ def verify(sock_path, root, origin):
         return path.read_bytes()
 
     before = picture(toolbar), picture(body)
-    command(cmd="key", key="minus", modifiers=["cmd"], window=main["id"])
+    command(cmd="key", key="minus", modifiers=[MODIFIER], window=main["id"])
     if not wait(lambda: picture(body) != before[1], 5):
         raise AssertionError("the zoom command did not change the document")
     if picture(toolbar) != before[0]:
         raise AssertionError("the zoom command changed the toolbar")
-    command(cmd="key", key="0", modifiers=["cmd"], window=main["id"])
+    command(cmd="key", key="0", modifiers=[MODIFIER], window=main["id"])
     # The app drops the character of a zoom shortcut until the next key press,
     # and "type" sends characters alone.
     command(cmd="key", key="home", window=main["id"])
@@ -147,22 +147,17 @@ def verify(sock_path, root, origin):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", type=Path, nargs="?", default=ROOT / "build/ZitterContentLab.app")
-    app = parser.parse_args().app.resolve(strict=True)
-    with (app / "Contents/Info.plist").open("rb") as stream:
-        executable = app / "Contents/MacOS" / plistlib.load(stream)["CFBundleExecutable"]
+    executable = probe_executable(parse_probe_args(parser, __file__).app)
     server = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    with tempfile.TemporaryDirectory(prefix="zitter-content-probe-") as temporary:
+    with temporary_workspace() as temporary:
         root = Path(temporary).resolve()
-        os.chmod(root, 0o700)
-        key = root / "probe-cookie-key"
-        key.write_bytes(secrets.token_bytes(32))
-        key.chmod(0o600)
+        prepare_workspace(root)
         sock_path = root / "automation.sock"
         with open(root / "app.log", "w") as log:
             process = subprocess.Popen(
                 [str(executable), "--zitter-content-workspace",
-                 f"--zitter-content-workspace-root={root}", "--zitter-automation=hidden"],
+                 f"--zitter-content-workspace-root={root}", AUTOMATION],
                 stdout=log, stderr=log, start_new_session=True)
             try:
                 if not wait(lambda: request(sock_path, {"cmd": "ping"}, 3).get("ok"), 40):
@@ -173,12 +168,7 @@ def main():
                 print((root / "app.log").read_text(errors="replace")[-1500:], file=sys.stderr)
                 raise SystemExit(1)
             finally:
-                process.terminate()
-                try:
-                    process.wait(20)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(5)
+                stop_probe(process)
                 server.shutdown()
     print("Zitter Content PDF viewer passed")
 
