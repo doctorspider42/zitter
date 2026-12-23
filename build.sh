@@ -53,12 +53,13 @@ build_only, package = (arg == "true" for arg in sys.argv[3:])
 output.mkdir(parents=True, exist_ok=True)
 path = output / "args.gn"
 if not path.exists():
-    args = (root / "chromium/release.args.gn").read_text()
-    if not build_only:
-        args = args.replace("is_component_build = true", "is_component_build = false")
+    # Packages use ThinLTO and PGO; --build-only keeps the quicker component build.
+    args = (root / "chromium" / ("release.args.gn" if build_only else "optimized.args.gn")).read_text()
     cpu = {"arm64": "arm64", "x86_64": "x64"}[platform.machine()]
     args = re.sub(r'^target_cpu = .*$', f'target_cpu = "{cpu}"', args, flags=re.M)
-    path.write_text(args + "\nuse_thin_lto = false\nchrome_pgo_phase = 0\n")
+    if build_only:
+        args += "\nuse_thin_lto = false\nchrome_pgo_phase = 0\n"
+    path.write_text(args)
 args = path.read_text()
 required_false = ["use_remoteexec", "use_siso"]
 if package:

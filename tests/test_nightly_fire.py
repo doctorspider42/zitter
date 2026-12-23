@@ -32,6 +32,20 @@ class NightlyFireTest(unittest.TestCase):
         self.assertEqual(names["sums"], "SHA256SUMS-windows-x64.txt")
         self.assertEqual(names["build"], "Zitter-v0.23.0-windows-x64-build.json")
 
+    def test_release_profiles_are_release_builds(self):
+        for platform, name in (("windows", "windows-official"), ("mac", "optimized")):
+            args = (ROOT / f"chromium/{name}.args.gn").read_text(encoding="utf-8")
+            self.assertEqual(fire.release_args_problems(platform, args), [])
+
+    def test_unoptimized_and_debug_outputs_are_refused(self):
+        args = (ROOT / "chromium/windows-release.args.gn").read_text(encoding="utf-8")
+        self.assertEqual(fire.release_args_problems("windows", args),
+                         ["is_official_build = true (now false)", "chrome_pgo_phase = 2 (now 0)"])
+        optimized = (ROOT / "chromium/optimized.args.gn").read_text(encoding="utf-8")
+        self.assertEqual(fire.release_args_problems("mac", optimized + "\nis_debug = true\n"),
+                         ["is_debug = false (now true)"])
+        self.assertEqual(len(fire.release_args_problems("mac", "")), 5)
+
     def test_summary_lists_steps_and_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             old_runs = fire.RUNS

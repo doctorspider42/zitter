@@ -310,7 +310,9 @@ Notes:
   wait for it rather than for the first process.
 - The notes below on `out/ZitterWinRelease` and `out/ZitterWinOfficial` measured
   the removed Chrome-based build. The Content build packages from
-  `out/ZitterWinContent`, which uses `chromium/windows-release.args.gn`.
+  `out/ZitterWinContent`. Published builds use `chromium/windows-official.args.gn`
+  there (ThinLTO and PGO); `chromium/windows-release.args.gn` links faster and is
+  for local work only.
 - A component build's installer needs its DLLs beside it; the standalone one
   comes from the static release build in `out/ZitterWinRelease`
   (`chromium/windows-release.args.gn`, about 8 hours from scratch on this

@@ -8,8 +8,8 @@ everything. Steps, each timed in <log-dir>/fresh_build.log:
             .gclient, `gclient sync` at chromium/revision.json, `gclient runhooks`
   overlay   tools/stage_content_embedder.py
   siso      tools/remote_build/setup_siso.py (hermetic toolchain, Linux clang)
-  gn        chromium/windows-release.args.gn (no ThinLTO or PGO, as the
-            macOS Content build), root target //zitter_content:zitter_content,
+  gn        chromium/windows-official.args.gn (ThinLTO and PGO, the release
+            configuration), root target //zitter_content:zitter_content,
             with Siso and remote execution on
   build     tools/remote_build/build.py zitter_content
 
@@ -108,7 +108,7 @@ def step_checkout(log_dir):
 
 PRODUCT = {
     "stage": "stage_content_embedder.py",
-    "args": "windows-release.args.gn",
+    "args": "windows-official.args.gn",
     "out": "out/ZitterWinContent",
     "gn_extra": ["--root-target=//zitter_content:zitter_content"],
     "targets": ["zitter_content"],

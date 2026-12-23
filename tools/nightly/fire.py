@@ -90,6 +90,26 @@ def windows_release_names(version):
             "build": f"Zitter-v{version}-windows-x64-build.json"}
 
 
+# What a published build must have in its args.gn: not a debug build, and with
+# the ThinLTO and PGO that Chrome itself ships with.
+RELEASE_ARGS = {
+    "windows": {"is_debug": "false", "is_component_build": "false",
+                "dcheck_always_on": "false", "is_official_build": "true",
+                "chrome_pgo_phase": "2"},
+    "mac": {"is_debug": "false", "is_component_build": "false",
+            "dcheck_always_on": "false", "use_thin_lto": "true",
+            "chrome_pgo_phase": "2"},
+}
+
+
+def release_args_problems(platform, args_gn):
+    """Settings in args.gn text that differ from a release build's."""
+    # GN takes the last assignment.
+    found = dict(re.findall(r"^[ \t]*(\w+)[ \t]*=[ \t]*([^#\s]+)", args_gn, re.M))
+    return [f"{key} = {value} (now {found.get(key, 'unset')})"
+            for key, value in RELEASE_ARGS[platform].items() if found.get(key) != value]
+
+
 def sha256(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -154,9 +174,18 @@ class Preflight:
         if not docker.stdout.startswith("Up"):
             self.error("the NativeLink server is not running: start Docker Desktop and "
                        "tools/remote_build/start_server.ps1")
+        args_gn = OUT / "args.gn"
+        self.release_args("windows", args_gn.read_text(encoding="utf-8")
+                          if args_gn.exists() else "", "chromium/windows-official.args.gn")
         free = shutil.disk_usage(ROOT).free // 2**30
         if free < 30:
             self.error(f"only {free} GB free on the PC")
+
+    def release_args(self, platform, args_gn, source):
+        problems = release_args_problems(platform, args_gn)
+        if problems:
+            self.error(f"the {platform} output is not configured as a release build, its "
+                       f"args.gn needs {', '.join(problems)}: use {source}")
 
     def workers(self):
         if self.args.skip_windows:
@@ -199,6 +228,8 @@ echo "identity=$(security find-identity -v -p codesigning | grep -c 'Developer I
         if info.get("chromium") != self.facts["chromiumRevision"]:
             self.error(f"Mac Chromium checkout is at {info.get('chromium', '?')[:12]}, "
                        "chromium/revision.json wants another revision: sync it first")
+        args_gn = ssh(MAC, f"cat {MAC_REPO}/.chromium/src/out/ZitterContentBundle/args.gn")
+        self.release_args("mac", args_gn.stdout, "chromium/optimized.args.gn")
         if info.get("busy", "0") != "0":
             self.error("a build is running on the Mac")
         if not self.args.no_notarize and info.get("identity", "0") == "0":

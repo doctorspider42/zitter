@@ -88,9 +88,12 @@ cat .chromium/src/out/ZitterContentBundle/args.gn
 ```
 
 On first use the script writes the output's `args.gn` from
-`chromium/release.args.gn` as a non-component Release build with ThinLTO and PGO
-disabled. Read the actual GN arguments, not just the output directory's name.
-`chromium/release.args.gn` also sets `dcheck_always_on = false`: Chromium enables
+`chromium/optimized.args.gn`: a non-component Release build with ThinLTO and
+Chromium's PGO profile (gclient custom var `checkout_pgo_profiles`). An older
+output keeps the `args.gn` it has, so read the actual GN arguments, not just the
+output directory's name. `tools/nightly/fire.py` refuses an output of either
+platform without ThinLTO and PGO.
+`chromium/optimized.args.gn` also sets `dcheck_always_on = false`: Chromium enables
 DCHECKs in every non-official build, and a failed one aborts the whole browser.
 Packaging requires `is_debug = false`, `is_component_build = false`,
 `dcheck_always_on = false`,
@@ -317,7 +320,7 @@ Use a Windows machine with Chromium's Windows toolchain and the revision pinned
 in `chromium/revision.json`. The macOS `build.sh` does not build or package
 Windows. Read `docs/windows-port.md` ("Content on Windows") for the toolchain,
 build and validation instructions: the Content build lives in
-`out/ZitterWinContent` with `chromium/windows-release.args.gn` and the root
+`out/ZitterWinContent` with `chromium/windows-official.args.gn` and the root
 target `//zitter_content:zitter_content`. `tools/package_win.py` writes a
 portable ZIP and a standalone setup EXE from it. Prefer the standalone installer
 as the user download; include the audited license collection. For an already

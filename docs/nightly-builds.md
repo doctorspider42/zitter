@@ -34,6 +34,9 @@ explicit step ([local-releases.md](local-releases.md)).
 - For a release, a new version in `chromium/app/zitter_version.h`. The preflight
   warns when that version is already published: such a run is a rehearsal.
 - No other build on either machine (the preflight checks it).
+- Both output directories configured as release builds: `args.gn` from
+  `chromium/windows-official.args.gn` and `chromium/optimized.args.gn`, with
+  ThinLTO and PGO. The preflight refuses anything else.
 
 `--check` also starts a short job in the Mac's session that runs `notarytool`
 and asks Finder for its startup disk. The first time, macOS asks whether
