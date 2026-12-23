@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -25,6 +26,12 @@ ROOT = Path(__file__).resolve().parents[1]
 LAB = ROOT / "chromium/content_embedder"
 MARKER = ".zitter-content-presentation"
 CHROME_METADATA_INPUTS = {"chrome/VERSION", "chrome/app/theme/chromium/BRANDING"}
+# Chromium's PGO profile and the file naming it: compiler data, not Chrome code.
+CHROME_PGO_INPUT = re.compile(r"chrome/build/(?:[\w-]+\.pgo\.txt|pgo_profiles/[\w.-]+\.profdata)")
+
+
+def allowed_chrome_input(path):
+    return path in CHROME_METADATA_INPUTS or bool(CHROME_PGO_INPUT.fullmatch(path))
 
 
 def copy(source, destination):
@@ -60,7 +67,7 @@ def verify_content_dependencies(checkout, output):
         path = os.path.normpath(output / entry)
         if path.startswith(chrome_root):
             chrome_inputs.add(os.path.relpath(path, checkout))
-    unexpected = sorted(chrome_inputs - CHROME_METADATA_INPUTS)
+    unexpected = sorted(path for path in chrome_inputs if not allowed_chrome_input(path))
     if unexpected:
         raise ValueError("Content build reads unexpected //chrome inputs: "
                          + ", ".join(unexpected[:10]))

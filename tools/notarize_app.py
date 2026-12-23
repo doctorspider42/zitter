@@ -17,6 +17,7 @@ import time
 
 from forget_dev_apps import forget_copy
 from macos_signing import BUNDLE_ID, sign_bundle, signing_identity
+from stage_content_embedder import allowed_chrome_input
 
 
 def run(command, capture=False):
@@ -56,8 +57,8 @@ def read_content_release_metadata(app):
     if (type(metadata.get("source_dirty")) is not bool
             or type(count) is not int or count <= 0
             or not isinstance(inputs, list)
-            or any(path not in ("chrome/VERSION", "chrome/app/theme/chromium/BRANDING")
-                   for path in inputs)):
+            or not all(isinstance(path, str) and allowed_chrome_input(path)
+                       for path in inputs)):
         raise ValueError("Content release requires a verified dependency graph")
     return metadata
 
