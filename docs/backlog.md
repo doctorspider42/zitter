@@ -120,13 +120,14 @@ Item Q1 closes this class of gaps for good.
    signing certificate early, since both depend on third parties.
 5. **Daily use:** S9, B7, B9, then B2, B3 and B13.
 
-## Done on 2026-12-23
+## Done on 2026-12-23, released in v1.4.0
 
 - S1: Chromium `159.0.8154.113`.
 - V3: releases use ThinLTO and PGO, and `fire.py` refuses output directories that
   don't. Windows also sets `is_official_build`. On a Threadripper 1920X with other
   work running, six alternating Speedometer 3.1 runs had a median of 12.6 against
-  8.1 for v1.3.0. Startup is unchanged. macOS and new tabs were not measured.
+  8.1 for v1.3.0; on an M3 Pro four runs had 42.8 against 36.5. Startup on Windows is
+  unchanged. New tabs were not measured.
 - **Exit Zitter** in the Windows menu did nothing; it now quits the app.
 - The window, PDF, preview and codec checks also run on Windows.
 
