@@ -27,7 +27,6 @@ Item Q1 closes this class of gaps for good.
 
 | ID | Task | Evidence | Done when | Size |
 | --- | --- | --- | --- | --- |
-| S1 | **Ship the current Chromium patch release.** | v1.3.0, published 2026-12-20, contains `.59`. Stable had reached `.113` on 2026-12-17. The 15 December update alone was reported to carry 236 security fixes, 22 of them critical. Confirmed. | The pin is on the newest stable patch and both platforms are released. | M |
 | S2 | **Set an engine patch deadline and automate it.** Watch chromiumdash, open the bump, stage, build and test unattended. | The pin moved on 8 November, 25 November and 9 December, by hand. Confirmed. | Critical fixes ship within 72 hours, other stable patches within 7 days. The release script refuses a stale engine. | L |
 | S3 | **Give every user working Safe Browsing.** Get a project key and quota, or choose another provider. Settle the non-commercial clause first. | The key comes only from `GOOGLE_API_KEY` or `~/.config/zitter/safe-browsing-api-key`. Without it `NavigationReputation` never starts, and nothing in the UI says so. Confirmed. | A clean install blocks Google's phishing and malware test pages. Settings shows the real protection state. | L |
 | S4 | **Deliver certificate revocations and CT data.** Load CRLSet, PKI metadata and the CT log list from a signed feed, or at least with each release. | There is no component updater and no `OnNetworkServiceCreated` override. The CRLSet and PKI components described in the October audit belonged to the removed Chrome build. Confirmed. | A certificate revoked by CRLSet is rejected, and data refreshes without an app update. | L |
@@ -39,7 +38,6 @@ Item Q1 closes this class of gaps for good.
 
 | ID | Task | Evidence | Done when | Size |
 | --- | --- | --- | --- | --- |
-| V3 | **Release with ThinLTO and PGO.** Do it with the S1 build, which recompiles the engine anyway. Also decide on `is_official_build`. | v1.3.0 for Windows records `is_official_build = false` and `chrome_pgo_phase = 0`. macOS `build.sh` writes `use_thin_lto = false` and `chrome_pgo_phase = 0`. `optimized.args.gn` and `windows-official.args.gn` already exist, unused. Confirmed. | Both releases use the optimized arguments, with Speedometer, startup and new-tab results before and after. | M |
 
 ### Quality gate
 
@@ -53,10 +51,10 @@ Item Q1 closes this class of gaps for good.
 
 | ID | Task | Evidence | Size |
 | --- | --- | --- | --- |
-| B2 | **Finish the PDF viewer on Windows** and add annotations. | The viewer works on macOS. Windows is neither built nor tested. PDFium supports ink and highlights, the toolbar doesn't. | M |
-| B13 | **Finish the file previews:** check them on Windows, and add HEIC, charts in Office files and the old `.xls`, `.doc` and `.ppt`. | JSON, CSV, Markdown, code, music, video, Excel, OpenDocument sheets, Word, PowerPoint and ZIP open in a tab on macOS. Word and PowerPoint pages are approximate. Windows is neither built nor tested. | M |
-| B14 | **Settle the H.264 and AAC patent question.** Confirm with a lawyer that decoding through the operating system is enough, also for encoding in calls. | Zitter no longer ships its own decoders for either; see `docs/system-codecs.md`. The Windows part is written but not built. | M |
-| B3 | **Check several regular windows on Windows,** and dropping a tab on another Zitter window on both systems. | They work on macOS. The Windows part is neither built nor run. | M |
+| B2 | **Add annotations to the PDF viewer.** | The viewer works on both systems. PDFium supports ink and highlights, the toolbar doesn't. | M |
+| B13 | **Finish the file previews:** add HEIC, charts in Office files and the old `.xls`, `.doc` and `.ppt`. | JSON, CSV, Markdown, code, music, video, Excel, OpenDocument sheets, Word, PowerPoint and ZIP open in a tab. Word and PowerPoint pages are approximate. | M |
+| B14 | **Settle the H.264 and AAC patent question.** Confirm with a lawyer that decoding through the operating system is enough, also for encoding in calls. | Zitter no longer ships its own decoders for either; see `docs/system-codecs.md`. On Windows a video paused while the GPU process dies does not finish a seek afterwards. | M |
+| B3 | **Check dropping a tab on another Zitter window** on both systems. | Several regular windows work on both systems. | M |
 | B4 | **Play protected video.** Decide on a Widevine license and say so publicly until then. | No CDM is registered and Chromium enables Widevine only for branded builds. DRM streaming services won't work. Confirmed. | L |
 | B5 | **Support client certificates.** | `SelectClientCertificate` is not overridden, so there is no picker. Blocks some company, bank and government sites. Confirmed. | M |
 | B6 | **Autofill addresses,** then cards with OS authentication. | No address or card manager is connected. Confirmed. | L |
@@ -115,14 +113,24 @@ Item Q1 closes this class of gaps for good.
 
 ## Suggested order
 
-1. **Overnight:** S1 with V3 and Q3, in one engine build.
-2. **Windows:** S18 and S19, then check there what was changed on 2026-12-22.
+1. **Engine:** Q3.
+2. **Windows:** S18 and S19.
 3. **Safety net:** the rest of Q1, V12.
 4. **Standing protection:** S2, S3, S4 and S12. Start on the Safe Browsing key and
    signing certificate early, since both depend on third parties.
 5. **Daily use:** S9, B7, B9, then B2, B3 and B13.
 
-## Done on 2026-12-22, not released
+## Done on 2026-12-23
+
+- S1: Chromium `159.0.8154.113`.
+- V3: releases use ThinLTO and PGO, and `fire.py` refuses output directories that
+  don't. Windows also sets `is_official_build`. On a Threadripper 1920X with other
+  work running, six alternating Speedometer 3.1 runs had a median of 12.6 against
+  8.1 for v1.3.0. Startup is unchanged. macOS and new tabs were not measured.
+- **Exit Zitter** in the Windows menu did nothing; it now quits the app.
+- The window, PDF, preview and codec checks also run on Windows.
+
+## Done on 2026-12-22
 
 - S5, V1, V2, V4, V5: HSTS, the HTTP cache, V8's code cache, zstd and server
   properties.
