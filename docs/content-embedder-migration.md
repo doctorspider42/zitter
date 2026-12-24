@@ -8189,9 +8189,10 @@ don't see each other's passkeys, and losing that file loses them.
 
 On 2026-12-25 a build signed with the profile reported the platform authenticator
 as available and answered a request for any passkey with `NotAllowedError`; the
-same build without the profile answered `NotSupportedError`. Creating and using a
-passkey with a real fingerprint still has to be checked. There is no view for
-deleting passkeys.
+same build without the profile answered `NotSupportedError`. The signed 1.5.0
+then created a passkey with a real fingerprint on a local page and signed in with
+it, with user verification. Public sites and password managers were not part of
+that check. There is no view for deleting passkeys.
 
 ### Native macOS passkey discovery
 

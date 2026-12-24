@@ -120,6 +120,14 @@ Item Q1 closes this class of gaps for good.
    signing certificate early, since both depend on third parties.
 5. **Daily use:** S9, B7, B9, then B2, B3 and B13.
 
+## Done on 2026-12-25, released in v1.5.0
+
+- Passkeys with Touch ID on macOS, in builds signed with the Developer ID
+  provisioning profile. Open: a view for deleting them, suggestions in sign-in
+  fields and iCloud Keychain, which needs an entitlement from Apple.
+- Session cookies survive a restart. The Windows build of this change has not been
+  made yet.
+
 ## Done on 2026-12-23, released in v1.4.0
 
 - S1: Chromium `159.0.8154.113`.
