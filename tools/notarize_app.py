@@ -16,7 +16,7 @@ import sys
 import time
 
 from forget_dev_apps import forget_copy
-from macos_signing import BUNDLE_ID, sign_bundle, signing_identity
+from macos_signing import BUNDLE_ID, provisioning_profile, sign_bundle, signing_identity
 from stage_content_embedder import allowed_chrome_input
 
 
@@ -220,7 +220,9 @@ def prepare(source, destination, identity, *, content_version=None,
     if production_identity_trial or content_release:
         configure_production_identity_trial(app, content_release=content_release)
         bundle_id = BUNDLE_ID
-    sign_bundle(app, identity, hardened_runtime=True, bundle_id=bundle_id)
+    # The profile names the production identity, so trial bundles go without it.
+    profile = provisioning_profile() if bundle_id == BUNDLE_ID else None
+    sign_bundle(app, identity, hardened_runtime=True, bundle_id=bundle_id, profile=profile)
     verify_nested_signatures(app)
     upload = destination / "submission.zip"
     archive(app, upload)

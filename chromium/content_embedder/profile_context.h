@@ -181,6 +181,12 @@ class ProfileContext final : public content::BrowserContext {
   // password settings; nullopt where they can't be edited.
   std::optional<bool> GetAutoSignInSetting() const;
   bool SetAutoSignInSetting(bool enabled);
+#if BUILDFLAG(IS_MAC)
+  // Encrypts the account names of this profile's Touch ID passkeys in the
+  // keychain and keeps other profiles from using them. Created on first use;
+  // nullopt where it can't be stored. Losing it loses the passkeys.
+  std::optional<std::string> GetPasskeySecret();
+#endif
 
   base::FilePath GetPath() const override;
   base::FilePath GetNetworkPath() const;

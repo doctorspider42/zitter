@@ -183,7 +183,7 @@ Don't schedule these again: strict site isolation, encrypted cookies, back/forwa
 cache, background loading of favorites (by design), GPU shader cache on disk,
 address-bar preconnect, lazy tab restoration,
 third-party cookie blocking as an option, find in page, printing, spell check,
-picture in picture, passkeys on macOS, signed Windows update manifests, macOS
+picture in picture, signed Windows update manifests, macOS
 notarization and end-to-end encrypted workspace sync.
 
 Location access is in progress in the working tree (five of the uncommitted files)

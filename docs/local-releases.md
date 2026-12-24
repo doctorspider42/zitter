@@ -144,9 +144,10 @@ default user download.
 ## Apple notarization
 
 The existing team is `7L5KF39DAR`; the local Developer ID Application identity
-is already configured. An App Store listing, new App ID, provisioning profile,
-or new Developer ID certificate is not needed for this workflow. Notarization
-uses the existing certificate and a separate credential for Apple's service.
+is already configured. Notarization uses the existing certificate and a separate
+credential for Apple's service. An App Store listing or a new Developer ID
+certificate is not needed. Passkeys need a provisioning profile; see
+[Passkey provisioning profile](#passkey-provisioning-profile).
 
 Keep the Mac unlocked from notarization through the DMG, and run
 `caffeinate -di` in a Terminal for the duration (it keeps the display on, so the
@@ -154,6 +155,32 @@ screen does not lock). A locked Mac hides the `zitter-notary` Keychain profile
 from `notarytool` ("No Keychain password item found") and its Finder does not
 answer the DMG layout script (AppleEvent -1712). The overnight job
 (`tools/nightly/mac_job.py`) starts `caffeinate -di` itself.
+
+### Passkey provisioning profile
+
+macOS lets an app keep passkeys in the keychain only when its signature claims a
+keychain access group and an embedded Developer ID profile allows the claim.
+Without a profile the build signs as before and sites that ask for a passkey get
+`NotSupportedError`. The account holder sets it up once:
+
+1. In [Identifiers](https://developer.apple.com/account/resources/identifiers/list),
+   register an explicit macOS App ID `dev.zitter.browser`, if there is none.
+2. In [Profiles](https://developer.apple.com/account/resources/profiles/list),
+   create a **Developer ID** profile for that App ID and the Developer ID
+   Application certificate that signs releases. Download it.
+3. Keep the file outside the repository and add its path to
+   `.zitter-signing.json` as `"provisioning_profile"`, or set
+   `ZITTER_PROVISIONING_PROFILE`. Every checkout that signs releases needs it,
+   `~/Projects/zitter-nightly` included.
+
+`tools/notarize_app.py` checks that the profile matches, embeds it and adds the
+entitlements. Start the signed app before publishing: macOS kills an app whose
+profile and signature disagree. Renew the profile before it expires, and never
+change the team or the App ID, because the saved passkeys belong to them.
+
+iCloud Keychain passkeys also need the managed
+`com.apple.developer.web-browser.public-key-credential` entitlement, which the
+account holder requests from Apple. Once the profile contains it, signing adds it.
 
 ### One-time account setup (user action)
 

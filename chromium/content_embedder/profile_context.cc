@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "base/check.h"
+#include "base/base64.h"
 #include "base/containers/span.h"
 #include "base/files/file.h"
 #include "base/files/file_util.h"
@@ -72,6 +73,7 @@
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "components/version_info/channel.h"
 #include "crypto/hash.h"
+#include "crypto/random.h"
 #include "build/build_config.h"
 #include "content/public/browser/platform_notification_service.h"
 #if BUILDFLAG(IS_WIN)
@@ -120,6 +122,10 @@ namespace {
 
 namespace pm = password_manager;
 constexpr char kContentPasswordPrefs[] = "Content Password Preferences";
+#if BUILDFLAG(IS_MAC)
+constexpr char kPasskeySecretPref[] = "zitter.passkeys.touch_id_secret";
+constexpr size_t kPasskeySecretSize = 32;
+#endif
 constexpr char kContentAdblockPrefs[] = "Content Ad Blocking Preferences";
 constexpr size_t kMaxAdblockPrefsBytes = 8 * 1024 * 1024;
 constexpr size_t kMaxAdblockRules = 1000;
@@ -1890,6 +1896,9 @@ ProfileContext::ProfileContext(
 
   auto registry = base::MakeRefCounted<user_prefs::PrefRegistrySyncable>();
   pm::PasswordManager::RegisterProfilePrefs(registry.get());
+#if BUILDFLAG(IS_MAC)
+  registry->RegisterStringPref(kPasskeySecretPref, std::string());
+#endif
   auto policy = base::MakeRefCounted<InMemoryPrefStore>();
   policy->SetValue(pm::prefs::kPasswordLeakDetectionEnabled, base::Value(false),
                    WriteablePrefStore::DEFAULT_PREF_WRITE_FLAGS);
@@ -2126,6 +2135,26 @@ bool ProfileContext::SetAutoSignInSetting(bool enabled) {
   password_prefs_->CommitPendingWrite();
   return true;
 }
+
+#if BUILDFLAG(IS_MAC)
+std::optional<std::string> ProfileContext::GetPasskeySecret() {
+  if (!GetPasswordSavingSetting().has_value())
+    return std::nullopt;
+  const std::string& stored = password_prefs_->GetString(kPasskeySecretPref);
+  std::string secret;
+  if (!stored.empty()) {
+    // Replacing a damaged secret would hide the existing passkeys for good.
+    if (!base::Base64Decode(stored, &secret) || secret.size() != kPasskeySecretSize)
+      return std::nullopt;
+    return secret;
+  }
+  secret.resize(kPasskeySecretSize);
+  crypto::RandBytes(base::as_writable_byte_span(secret));
+  password_prefs_->SetString(kPasskeySecretPref, base::Base64Encode(secret));
+  password_prefs_->CommitPendingWrite();
+  return secret;
+}
+#endif
 
 password_manager::PasswordStoreInterface* ProfileContext::GetPasswordStore() {
   if (IsOffTheRecord() || !os_crypt_)

@@ -8170,6 +8170,29 @@ python3 tools/verify_content_tls.py --virtual-webauthn \
   '.chromium/src/out/ZitterContentBundle/Zitter Content Lab.app'
 ```
 
+### Touch ID passkeys
+
+`passkeys_mac.mm` connects Chromium's Touch ID authenticator. It is available
+in regular profiles of a build signed with a `*.webauthn` keychain access group;
+see [Passkey provisioning profile](local-releases.md#passkey-provisioning-profile).
+Each profile has its own secret in `Content Password Preferences`, so profiles
+don't see each other's passkeys, and losing that file loses them.
+
+- The delegate dispatches to the keys on this Mac itself, after Chromium has
+  listed them. An autofill request (`mediation: "conditional"`) stays open
+  without a prompt; passkeys are not offered in the field yet.
+- A sign-in that accepts any passkey fails at once when the Mac has none.
+  A request that names its keys keeps waiting for a USB security key.
+- With several accounts Zitter asks which one to use. When Touch ID can't be
+  used, for example with the lid closed, it asks for confirmation first.
+- With the iCloud Keychain entitlement, new passkeys go to iCloud Keychain.
+
+On 2026-12-25 a build signed with the profile reported the platform authenticator
+as available and answered a request for any passkey with `NotAllowedError`; the
+same build without the profile answered `NotSupportedError`. Creating and using a
+passkey with a real fingerprint still has to be checked. There is no view for
+deleting passkeys.
+
 ### Native macOS passkey discovery
 
 The macOS request delegate supplies the Workspace window to Chromium's

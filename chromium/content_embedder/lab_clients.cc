@@ -67,14 +67,7 @@
 #endif
 
 #if BUILDFLAG(IS_MAC)
-#include "base/scoped_observation.h"
-#include "content/public/browser/authenticator_request_client_delegate.h"
-#include "device/fido/authenticator_get_assertion_response.h"
-#include "device/fido/fido_authenticator.h"
-#include "device/fido/fido_discovery_factory.h"
-#include "device/fido/fido_request_handler_base.h"
-#include "device/fido/mac/icloud_keychain.h"
-#include "ui/gfx/native_ui_types.h"
+#include "passkeys_mac.h"
 #endif
 
 #include "base/check.h"
@@ -625,102 +618,6 @@ class AdblockProbeObserver final : public content::RenderFrameObserver,
   std::string nonce_;
 };
 
-#if BUILDFLAG(IS_MAC)
-gfx::NativeWindow WorkspacePasskeyWindow(content::RenderFrameHost* frame) {
-  if (!frame || !frame->IsActive() ||
-      frame->GetBrowserContext()->IsOffTheRecord()) {
-    return {};
-  }
-  auto* page = content::WebContents::FromRenderFrameHost(frame);
-  if (!page || page->GetVisibility() != content::Visibility::VISIBLE ||
-      !device::fido::icloud_keychain::IsSupported()) {
-    return {};
-  }
-  return page->GetTopLevelNativeWindow();
-}
-
-class WorkspaceMacAuthenticatorRequestDelegate final
-    : public content::AuthenticatorRequestClientDelegate {
- public:
-  explicit WorkspaceMacAuthenticatorRequestDelegate(content::RenderFrameHost& frame)
-      : frame_id_(frame.GetGlobalId()) {}
-
- private:
-  void SetUIPresentation(UIPresentation presentation) override {
-    presentation_ = presentation;
-  }
-
-  void ConfigureDiscoveries(
-      const url::Origin&, const std::string&, RequestSource source,
-      device::FidoRequestType, std::optional<device::ResidentKeyRequirement>,
-      device::UserVerificationRequirement, bool, std::optional<std::string_view>,
-      bool, device::FidoDiscoveryFactory* discovery_factory) override {
-    if (source == RequestSource::kWebAuthentication &&
-        presentation_ == UIPresentation::kModal &&
-        !IsVirtualEnvironmentEnabled()) {
-      if (auto window = WorkspacePasskeyWindow(
-              content::RenderFrameHost::FromID(frame_id_))) {
-        discovery_factory->set_nswindow(window);
-      }
-    }
-  }
-
-  bool EmbedderControlsAuthenticatorDispatch(
-      const device::FidoAuthenticator& authenticator) override {
-    return authenticator.GetType() == device::AuthenticatorType::kICloudKeychain &&
-           !WorkspacePasskeyWindow(content::RenderFrameHost::FromID(frame_id_));
-  }
-
-  void RegisterActionCallbacks(
-      base::OnceClosure cancel_callback, base::OnceClosure,
-      base::RepeatingClosure, AccountPreselectedCallback, PasswordSelectedCallback,
-      device::FidoRequestHandlerBase::RequestCallback, base::OnceClosure,
-      base::RepeatingClosure,
-      base::RepeatingCallback<
-          void(device::FidoRequestHandlerBase::BlePermissionCallback)>) override {
-    cancel_ = std::move(cancel_callback);
-  }
-
-  void SelectAccount(
-      std::vector<device::AuthenticatorGetAssertionResponse> responses,
-      base::OnceCallback<void(device::AuthenticatorGetAssertionResponse)>
-          callback) override {
-    if (IsVirtualEnvironmentEnabled()) {
-      AuthenticatorRequestClientDelegate::SelectAccount(std::move(responses),
-                                                        std::move(callback));
-      return;
-    }
-    // Content accepts the account already chosen by the native authenticator.
-    // If another authenticator still needs a browser picker, cancel the request.
-    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(
-                       &WorkspaceMacAuthenticatorRequestDelegate::Cancel,
-                       weak_factory_.GetWeakPtr()));
-  }
-
-  void Cancel() {
-    if (cancel_)
-      std::move(cancel_).Run();
-  }
-
-  void StartObserving(device::FidoRequestHandlerBase* request_handler) override {
-    observation_.Observe(request_handler);
-  }
-
-  void StopObserving(device::FidoRequestHandlerBase*) override {
-    observation_.Reset();
-  }
-
-  const content::GlobalRenderFrameHostId frame_id_;
-  UIPresentation presentation_ = UIPresentation::kDisabled;
-  base::OnceClosure cancel_;
-  base::ScopedObservation<device::FidoRequestHandlerBase,
-                          device::FidoRequestHandlerBase::Observer>
-      observation_{this};
-  base::WeakPtrFactory<WorkspaceMacAuthenticatorRequestDelegate> weak_factory_{this};
-};
-#endif
-
 class WorkspaceWebAuthenticationDelegate final
     : public content::WebAuthenticationDelegate {
  public:
@@ -731,7 +628,12 @@ class WorkspaceWebAuthenticationDelegate final
 #if BUILDFLAG(IS_MAC)
   bool SupportsResidentKeys(content::RenderFrameHost* frame) override {
     return content::WebAuthenticationDelegate::SupportsResidentKeys(frame) ||
-           static_cast<bool>(WorkspacePasskeyWindow(frame));
+           CanUsePasskeys(frame);
+  }
+
+  std::optional<TouchIdAuthenticatorConfig> GetTouchIdAuthenticatorConfig(
+      content::BrowserContext* context) override {
+    return GetTouchIdPasskeyConfig(*context);
   }
 #endif
 };
@@ -1167,7 +1069,7 @@ LabBrowserClientBase::GetGeolocationSystemPermissionManager() {
 std::unique_ptr<content::AuthenticatorRequestClientDelegate>
 LabBrowserClientBase::GetWebAuthenticationRequestDelegate(
     content::RenderFrameHost* frame) {
-  return std::make_unique<WorkspaceMacAuthenticatorRequestDelegate>(*frame);
+  return CreatePasskeyRequestDelegate(*frame);
 }
 #endif
 

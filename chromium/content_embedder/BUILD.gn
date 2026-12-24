@@ -480,7 +480,11 @@ repack("resources") {
         [ "$root_gen_dir/components/strings/components_strings_en-US.pak" ]
     deps += [ "//components/strings:components_strings_grit" ]
   }
-  if (!is_mac) {
+  if (is_mac) {
+    # The reason shown in the Touch ID prompt for passkeys.
+    sources += [ "$root_gen_dir/device/fido/strings/fido_strings_en-US.pak" ]
+    deps += [ "//device/fido/strings" ]
+  } else {
     # Views frames on Windows (DefaultFrameView) draw bitmaps from here.
     sources +=
         [ "$root_gen_dir/ui/views/resources/views_resources_100_percent.pak" ]
@@ -685,6 +689,8 @@ if (is_mac) {
                 "extension_notifications_mac.mm",
                 "history_swipe_mac.h",
                 "history_swipe_mac.mm",
+                "passkeys_mac.h",
+                "passkeys_mac.mm",
                 "password_authenticator_mac.h",
                 "password_authenticator_mac.mm",
                 "ui_automation_mac.mm",
