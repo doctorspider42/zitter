@@ -45,8 +45,8 @@ checkout. Run it after every Chromium update and classify what it lists.
 | `system_proxy_resolver` | Default | Chrome uses it behind a switch |
 | `dhcp_wpad_url_client` | Default | ChromeOS only |
 | `enable_encrypted_cookies` | Default | On |
-| `restore_old_session_cookies` | Open | Session cookies are lost at exit |
-| `persist_session_cookies` | Open | As above |
+| `restore_old_session_cookies` | Set | On: Zitter always reopens the last session |
+| `persist_session_cookies` | Set | As above |
 | `http_cache_enabled` | Default | On |
 | `http_cache_max_size` | Default | Chosen from free disk space |
 | `http_cache_file_operations_factory` | Default | Content fills it when the platform needs it |

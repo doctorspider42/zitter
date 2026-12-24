@@ -780,6 +780,10 @@ class WindowsLabBrowserClient final : public LabBrowserClientBase {
     params->file_paths = network::mojom::NetworkContextFilePaths::New();
     params->file_paths->data_directory = path.AppendASCII(kNetworkData);
     params->file_paths->cookie_database_name = base::FilePath(L"Cookies");
+    // Zitter always reopens the last session's tabs, so they keep the session
+    // cookies that signed them in, as in Chrome's "Continue where you left off".
+    params->persist_session_cookies = true;
+    params->restore_old_session_cookies = true;
     params->file_paths->http_server_properties_file_name =
         base::FilePath(L"Network Persistent State");
     params->file_paths->transport_security_persister_file_name =

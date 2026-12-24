@@ -51,6 +51,9 @@ class ProbePage(BaseHTTPRequestHandler):
         request_cookies = cookies.SimpleCookie(self.headers.get("Cookie", ""))
         cookie = request_cookies.get("profile_probe")
         network_value = cookie.value if cookie is not None else ""
+        # The tabs of the last session reopen, so its session cookies return.
+        session = request_cookies.get("session_probe")
+        session_value = session.value if session is not None else ""
         page = f"""<!doctype html>
         <meta charset="utf-8">
         <body>
@@ -83,6 +86,7 @@ class ProbePage(BaseHTTPRequestHandler):
             const storage = localStorage.getItem('profile_probe') ?? '';
             if (cookie !== expected || storage !== expected ||
                 {json.dumps(network_value)} !== expected ||
+                {json.dumps(session_value)} !== expected ||
                 await navigator.storage.persisted() !== canPersist ||
                 await navigator.storage.persist() !== canPersist ||
                 (canPersist && await framePermission() !== false)) {{
@@ -91,6 +95,7 @@ class ProbePage(BaseHTTPRequestHandler):
             if (seed) {{
               document.cookie = 'profile_probe=' + seed +
                 '; Max-Age=600; Path=/; SameSite=Strict';
+              document.cookie = 'session_probe=' + seed + '; Path=/; SameSite=Strict';
               localStorage.setItem('profile_probe', seed);
             }}
             console.info('zitter-content-probe-console');
@@ -108,14 +113,15 @@ class ProbePage(BaseHTTPRequestHandler):
         self.wfile.write(page)
 
 
-def verify_ciphertext(root, profile, *, encrypted_prefix=ENCRYPTED_PREFIX):
+def verify_ciphertext(root, profile, *, encrypted_prefix=ENCRYPTED_PREFIX,
+                      name="profile_probe"):
     database = root / profile / "Network/Cookies"
     if not database.is_file():
         raise SystemExit(f"{profile} cookie database was not created")
     with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as connection:
         rows = connection.execute(
             "SELECT value, encrypted_value FROM cookies WHERE name = ?",
-            ("profile_probe",),
+            (name,),
         ).fetchall()
     if (len(rows) != 1 or rows[0][0] != "" or not isinstance(rows[0][1], bytes)
             or not rows[0][1].startswith(encrypted_prefix)):
@@ -238,6 +244,7 @@ def main():
             origin = f"http://127.0.0.1:{server.server_port}"
             for profile in ("work", "personal"):
                 verify_ciphertext(root, profile)
+                verify_ciphertext(root, profile, name="session_probe")
                 if options.password_store:
                     verify_password_ciphertext(root, profile)
                 expected = {
