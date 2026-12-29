@@ -100,7 +100,7 @@ void VisitItem(const std::string& id, const std::string& parent, const Dictionar
 ArcImport ParseArcImport(std::string_view sidebar, std::string_view local_state) {
   ArcImport result;
   auto data = base::JSONReader::ReadDict(sidebar, base::JSON_PARSE_RFC);
-  if (!data) { result.error = base::UTF16ToUTF8(T(u"Nie udało się odczytać pliku StorableSidebar.json.")); return result; }
+  if (!data) { result.error = base::UTF16ToUTF8(T(u"Nie można odczytać pliku StorableSidebar.json. Zachowaj dane Arc do czasu sprawdzenia importu.")); return result; }
   auto state = base::JSONReader::ReadDict(local_state, base::JSON_PARSE_RFC);
   const auto* cache = state ? state->FindDictByDottedPath("profile.info_cache") : nullptr;
   std::map<std::string, std::string> profile_ids;
@@ -220,14 +220,14 @@ ArcImport ParseArcImport(std::string_view sidebar, std::string_view local_state)
 ArcImport ReadArcImport(const base::FilePath& arc_directory) {
   if (arc_directory.empty()) {
     ArcImport result;
-    result.error = base::UTF16ToUTF8(T(u"Nie znaleziono Arc na tym komputerze."));
+    result.error = base::UTF16ToUTF8(T(u"Nie znaleziono lokalnych danych Arc. Sprawdź, czy plik StorableSidebar.json nadal jest na tym komputerze."));
     return result;
   }
   constexpr size_t kMaxSize = 32 * 1024 * 1024;
   std::string sidebar, state;
   if (!base::ReadFileToStringWithMaxSize(arc_directory.AppendASCII("StorableSidebar.json"), &sidebar, kMaxSize)) {
     ArcImport result;
-    result.error = base::UTF16ToUTF8(T(u"Nie znaleziono danych Arc. Uruchom Arc na tym komputerze i spróbuj ponownie."));
+    result.error = base::UTF16ToUTF8(T(u"Sprawdź, czy plik StorableSidebar.json jest dostępny do odczytu. Zachowaj dane Arc do czasu sprawdzenia importu."));
     return result;
   }
   base::ReadFileToStringWithMaxSize(arc_directory.AppendASCII("User Data").AppendASCII("Local State"), &state, kMaxSize);
