@@ -6219,11 +6219,13 @@ void ManagedExtension::CompleteUninstall(bool success) {
 }
 
 void ManagedExtension::Enable(Activation activation) {
-  // Chromium can leave tasks queued after worker registration fails.
+  // Keep a deadline for failed registrations that leave tasks queued.
+  // Large workers (including LastPass) can take over 15 seconds on cold
+  // startup. Allow the same minute as Chromium's installed worker startup.
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
       FROM_HERE, base::BindOnce(&ManagedExtension::CompleteTransition,
                                 weak_factory_.GetWeakPtr(), false),
-      base::Seconds(15));
+      base::Minutes(1));
   GetClient()->SetFixtureContext(*owner_);
   if (extensions::declarative_net_request::HasAnyDNRPermission(*extension_)) {
     using extensions::declarative_net_request::FileBackedRulesetSource;
