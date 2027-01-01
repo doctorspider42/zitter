@@ -12368,6 +12368,16 @@ void WorkspaceShell::BuildRustPreferenceRows(const sidebar::PreferenceCatalogue&
         auto* feedback = copy(labels, u"", kMuted, -1, gfx::Font::Weight::NORMAL, true);
         feedback->SetVisible(false);
         bridge_install_feedback_.SetView(feedback);
+      } else if (key == "assistant_lastpass_fill") {
+        // Keep a single row even when this profile has many grants.
+        auto* line = row->children().front()->AddChildView(std::make_unique<views::View>());
+        auto* picker = ChoicePicker(line, T(u"Witryny z dostępem do LastPass"), {});
+        auto* revoke = PreferenceAction(line, {}, T(u"Cofnij zgodę"));
+        views::AsViewClass<SceneTextButton>(revoke)->SetKind(6);
+        SetSidebarPanelLayout(line, false, gfx::Insets::TLBR(6, 0, 0, 0), 8, picker, true);
+        line->SetVisible(false);
+        lastpass_site_picker_.SetView(picker);
+        lastpass_site_revoke_.SetView(revoke);
       }
       // A longer explanation on hover (the client hints switch).
       if(!spec.tooltip.empty()){row->SetTooltipText(base::UTF8ToUTF16(std::string(spec.tooltip)));control->SetTooltipText(base::UTF8ToUTF16(std::string(spec.tooltip)));}
@@ -13681,6 +13691,48 @@ void WorkspaceShell::BuildAssistantPreferences() {
     else
       SetPanelText(feedback, text);
     feedback->SetVisible(!text.empty());
+  }
+  if (auto* picker = views::AsViewClass<SceneSelect>(lastpass_site_picker_.view())) {
+    const auto* profile = data.FindString("lastpass_profile");
+    const auto* sites = data.FindList("lastpass_sites");
+    std::vector<std::pair<std::string, std::u16string>> choices;
+    if (profile && sites) {
+      for (const auto& site : *sites) {
+        const auto* origin = site.GetIfString();
+        if (origin && origin->starts_with("https://"))
+          choices.emplace_back(*origin, base::UTF8ToUTF16(origin->substr(8)));
+      }
+    }
+    picker->SetOptions(choices);
+    picker->parent()->SetVisible(!choices.empty());
+    auto* revoke = lastpass_site_revoke_.view();
+    if (choices.empty()) {
+      revoke->GetViewAccessibility().SetName(T(u"Cofnij zgodę"));
+      revoke->SetTooltipText({});
+      SetActionCallback(revoke, {});
+    } else {
+      auto update_label = base::BindRepeating([](base::WeakPtr<WorkspaceShell> shell) {
+        if (!shell) return;
+        auto* picker = views::AsViewClass<SceneSelect>(shell->lastpass_site_picker_.view());
+        auto* button = shell->lastpass_site_revoke_.view();
+        if (!picker || !button) return;
+        const auto name = TF(u"Cofnij zgodę dla {}", {base::UTF8ToUTF16(picker->SelectedKey())});
+        button->GetViewAccessibility().SetName(name);
+        button->SetTooltipText(name);
+      }, weak_factory_.GetWeakPtr());
+      SetPickerCallback(picker, update_label);
+      update_label.Run();
+      SetActionCallback(revoke, base::BindRepeating(
+          [](base::WeakPtr<WorkspaceShell> shell, std::string profile) {
+            if (!shell || shell->state_.profile_id != profile || !shell->callbacks_.write_assistant)
+              return;
+            auto* picker = views::AsViewClass<SceneSelect>(shell->lastpass_site_picker_.view());
+            if (picker && picker->Selected())
+              shell->callbacks_.write_assistant.Run(base::DictValue()
+                  .Set("command", "forget_lastpass_site").Set("profile", profile)
+                  .Set("origin", picker->SelectedKey()));
+          }, weak_factory_.GetWeakPtr(), *profile));
+    }
   }
   BuildAssistantBackendCards(assistant_backends_list_, data);
   std::vector<std::string> providers;

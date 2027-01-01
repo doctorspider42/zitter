@@ -268,23 +268,40 @@ and action access. Background tasks, scheduled tasks, research, private
 profiles, pages with certificate errors and browser-internal pages cannot
 request a fill. Browser Bridge requires a connected regular profile.
 
-`lastpass_fill` takes just the tab reference. Zitter shows the site origin and
-matching entry names in a native dialog. Choose the entry and click **Fill**,
-or cancel. This consent is required each time, even with automatic click
-approval. The caller only receives a request acknowledgement or an error.
-You finish signing in.
+`lastpass_fill` takes only the tab reference. The first time, Zitter shows the
+site origin and matching entry names in a native dialog. Check the origin,
+choose the login and click **Fill**, or cancel. **Allow for this site** starts
+unchecked, so approval normally covers just this request. Automatic click
+approval and MCP client permissions cannot grant LastPass access.
+
+Check **Allow for this site** before clicking **Fill** to let future foreground
+automations use the selected login without another Zitter prompt. The built-in
+assistant and Browser Bridge share this approval within the same profile.
+It applies to the exact HTTPS origin, including the port. An approval for
+`https://example.test/sign-in` can also cover `https://example.test/login`
+when LastPass offers the same entry there. It does not cover
+`https://accounts.example.test`, `https://example.test:8443` or another login.
+
+To change the login or require confirmation again, open **Settings → AI
+Assistant** and choose **Revoke permission** for the site under **Autofill
+with LastPass**. Turning off **Autofill with LastPass** clears all site
+approvals. Neither agent can grant or revoke permission. The caller receives
+only a request acknowledgement or an error. You finish signing in.
 
 The browser uses the official Chrome Web Store extension's **Fill** context
 menu action for a password entry on the exact page URL, ignoring the fragment.
 This depends on the menu structure in LastPass 4.159.0. If the extension is
 locked, the menu does not match, or multiple entries have identical names,
-use LastPass manually. Zitter rechecks the
+use LastPass manually. Even with a remembered approval, Zitter checks the
 document, full URL, tab, settings and menu registration before dispatch.
 Neither agent can select a record by ID, list entries, retrieve a credential,
 write to the vault or submit the form through this tool.
 
-After dispatch both agents lose access to that document, including page
-actions, DOM reads, screenshots and debugging. Same-document navigation and
+After Zitter dispatches a fill both agents lose access to that document,
+including page actions, DOM reads, screenshots and debugging. LastPass can
+also autofill independently when a page opens. That path does not trigger
+Zitter's document lock. Disable automatic filling in LastPass for entries
+where you need the agent to request the fill first. Same-document navigation and
 restoring the document from the back/forward cache preserve this protection.
 A new document, such as the page after sign-in, has its own access checks.
 For a single-page login, reload after signing in before resuming the task.

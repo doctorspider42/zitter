@@ -112,6 +112,7 @@
 #include "content/public/browser/web_contents_user_data.h"
 #include "content/public/browser/weak_document_ptr.h"
 #include "content/public/common/isolated_world_ids.h"
+#include "crypto/hash.h"
 #include "extensions/browser/api/alarms/alarm_manager.h"
 #include "extensions/browser/api/declarative_net_request/declarative_net_request_api.h"
 #include "extensions/browser/api/declarative_net_request/file_backed_ruleset_source.h"
@@ -5109,7 +5110,8 @@ std::vector<LastPassLogin> LastPassLoginsForPage(content::WebContents& page) {
     // they are approving. Leave that choice to the extension itself.
     if (std::ranges::contains(logins, label, &LastPassLogin::label))
       return {};
-    logins.push_back({choice.serial, std::move(label)});
+    logins.push_back({choice.serial, std::move(label),
+                      base::HexEncode(crypto::hash::Sha256(choice.LoginIdentity()))});
   }
   return logins;
 }

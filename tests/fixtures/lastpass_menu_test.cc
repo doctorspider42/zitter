@@ -22,6 +22,7 @@ int main() {
     auto choice = choices().front();
     assert(choice.id == fill && choice.parent == parent &&
            choice.title == title && choice.serial != 0);
+    assert(choice.LoginIdentity() == title + " - 123");
     return choice.serial;
   };
 
@@ -78,8 +79,27 @@ int main() {
   menu.Add(url, "Fill - 456 " + url, second, "Fill", true);
   assert(choices().size() == 2);
   assert(choices()[0].serial != choices()[1].serial);
+  assert(choices()[0].LoginIdentity() != choices()[1].LoginIdentity());
   menu.Remove(second);
   assert(choices().size() == 1 && choices().front().id == fill);
+
+  // The same record on another path has a different dispatch ID but the
+  // same identity. A rename changes that identity, even with the same ID.
+  const std::string other = "https://example.test/next?name=a%20b";
+  const auto other_root = "LastPass " + other;
+  const auto register_other = [&](const std::string& name) {
+    const auto item = name + " - 123 " + other;
+    menu.Add(other, other_root, "", "LastPass", true);
+    menu.Add(other, item, other_root, name, true);
+    menu.Add(other, "Fill - 123 " + other, item, "Fill", true);
+    auto other_choices = menu.ForUrl(other);
+    assert(other_choices.size() == 1);
+    return other_choices.front();
+  };
+  const auto same = register_other(title);
+  assert(same.id != fill && same.LoginIdentity() == choices().front().LoginIdentity());
+  const auto renamed = register_other("New name");
+  assert(renamed.LoginIdentity() != same.LoginIdentity());
   menu.Add(url, root, "", "LastPass", false);
   assert(choices().empty());
 

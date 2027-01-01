@@ -1658,6 +1658,7 @@ class WorkspaceShell final : public ui::EventHandler,
   std::vector<std::string> assistant_add_providers_;
   std::array<views::ViewTracker, 2> bridge_install_buttons_;
   views::ViewTracker bridge_install_feedback_;
+  views::ViewTracker lastpass_site_picker_, lastpass_site_revoke_;
   std::string assistant_preferences_snapshot_;
   void BuildBookmarkSync(views::View* parent, bool welcome);
   struct SyncControls {
