@@ -143,6 +143,7 @@ pub static EN: &[(&str, &str)] = &[
     ("Asystent AI", "AI Assistant"),
     ("Czekam na zgodę na użycie LastPass…", "Requesting LastPass autofill…"),
     ("Wpis LastPass", "LastPass entry"),
+    ("Zezwól dla tej witryny", "Allow for this site"),
     ("Nie udało się uzupełnić danych przez LastPass.", "LastPass autofill is no longer available."),
     ("Uzupełnić dane przez LastPass?", "Autofill with LastPass?"),
     ("{} prosi o uzupełnienie danych logowania na stronie {}.", "{} is requesting a login fill on {}."),

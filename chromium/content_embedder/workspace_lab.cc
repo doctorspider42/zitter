@@ -4185,6 +4185,13 @@ bool WorkspaceLab::RemoveProfile(std::string id, std::optional<bool> from_cloud)
     return false;
   auto session = CaptureSession();
   session.EnsureDict("removed_profiles")->Set(id, true);
+  if (assistant_settings_ && !assistant_settings_->lastpass_sites.empty()) {
+    auto settings = *assistant_settings_;
+    std::erase_if(settings.lastpass_sites, [&](const auto& item) {
+      return item.first.starts_with(id + "\n");
+    });
+    session.Set("assistant", settings.ToValue());
+  }
   const auto device = from_cloud.value_or(false) ? sync_prefs_->GetString("device") : std::string();
   if (!device.empty())
     session.EnsureDict("sync_deletions")->Set("profile/" + id, device);
@@ -4217,6 +4224,11 @@ bool WorkspaceLab::RemoveProfile(std::string id, std::optional<bool> from_cloud)
           // Keep the live context and its index until shutdown. Chromium
           // services may still hold it or have writes queued to its directory.
           lab->removed_profiles_.Set(id, true);
+          if (lab->assistant_settings_) {
+            std::erase_if(lab->assistant_settings_->lastpass_sites, [&](const auto& item) {
+              return item.first.starts_with(id + "\n");
+            });
+          }
           lab->profile_favorites_.erase(id);
           lab->imported_favicon_urls_.erase(id);
           lab->night_shift_config_ = std::move(night_shift);
@@ -6843,12 +6855,12 @@ void WorkspaceLab::ShowPermissionPrompt(std::u16string title,
     permission_prompt_audio_ = body->AddChildView(
         std::make_unique<views::Checkbox>(std::move(audio_option)));
   } else if (offer_remember) {
-    // Every site prompt offers the same choice; the answer's second value
-    // then means "remember for this site". Unticked, the permission lasts
-    // while the page stays open.
+    // LastPass consent is one-time unless the user explicitly opts in.
+    const bool lastpass = kind == PermissionPrompt::kLastPass;
     permission_prompt_remember_ = prototype::AddPageDialogCheckbox(
-        body.get(), prototype::T(u"Zawsze zezwalaj tej witrynie"));
-    prototype::SetPageDialogCheckboxChecked(permission_prompt_remember_, true);
+        body.get(), lastpass ? prototype::T(u"Zezwól dla tej witryny")
+                             : prototype::T(u"Zawsze zezwalaj tej witrynie"));
+    prototype::SetPageDialogCheckboxChecked(permission_prompt_remember_, !lastpass);
   }
   if (permission_prompt_audio_ && permission_prompt_choices_) {
     permission_prompt_choices_->SetCallback(base::BindRepeating(

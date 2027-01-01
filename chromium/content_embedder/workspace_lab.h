@@ -840,7 +840,8 @@ class WorkspaceLab final : private WorkspaceRuntime,
   bool CanConfigureAssistant() const;
   void ShowLastPassPrompt(bool from_bridge, std::u16string origin,
                           std::vector<std::u16string> labels,
-                          base::OnceCallback<void(std::optional<size_t>, bool)> answer);
+                          base::OnceCallback<void(std::optional<size_t>, bool)> answer,
+                          bool offer_remember = true);
   bool CanRequestLastPassFill(content::WebContents* page, bool from_bridge) const;
   std::string RequestLastPassFill(content::WebContents* page, bool from_bridge);
   base::DictValue ReadAssistantSettings() const;

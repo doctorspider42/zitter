@@ -417,6 +417,8 @@ bool WorkspaceLab::WriteAssistantPreference(std::string_view key, bool value) {
     }
     if (key == "assistant_lastpass_fill") {
       settings.lastpass_fill = value;
+      if (!value)
+        settings.lastpass_sites.clear();
       StoreAssistantSettings(std::move(settings));
       return true;
     }
@@ -525,7 +527,18 @@ base::DictValue WorkspaceLab::ReadAssistantSettings() const {
       connected = action && action->GetExplicitlySetBadgeText(extensions::ExtensionAction::kDefaultTabId) == "ON";
     }
   }
+  base::ListValue sites;
+  const std::string profile_id = model_.active() ? model_.active()->profile_id : "";
+  if (!profile_id.empty() && assistant_settings_ && assistant_settings_->lastpass_fill) {
+    const std::string prefix = profile_id + "\n";
+    for (const auto& [key, digest] : assistant_settings_->lastpass_sites) {
+      if (key.starts_with(prefix))
+        sites.Append(key.substr(prefix.size()));
+    }
+  }
   return base::DictValue().Set("enabled", enabled)
+      .Set("lastpass_profile", profile_id)
+      .Set("lastpass_sites", std::move(sites))
       .Set("bridge_connected", connected)
       .Set("bridge_enabled", !assistant_settings_ || assistant_settings_->browser_bridge)
       .Set("bridge_codex", bridge_registration_[0])
@@ -554,6 +567,19 @@ base::DictValue WorkspaceLab::ReadAssistantSettings() const {
 
 void WorkspaceLab::WriteAssistantSettings(base::DictValue command) {
   const auto* requested = command.FindString("command");
+  // Only the native LastPass prompt can grant permission. Settings can
+  // revoke a grant even while only the bridge is enabled.
+  if (requested && *requested == "forget_lastpass_site") {
+    const auto* profile = command.FindString("profile");
+    const auto* origin = command.FindString("origin");
+    if (!CanConfigureAssistant() || !CanEditWorkspace() || !model_.active() ||
+        !assistant_settings_ || !profile || !origin || *profile != model_.active()->profile_id)
+      return;
+    auto settings = *assistant_settings_;
+    if (settings.lastpass_sites.erase(*profile + "\n" + *origin))
+      StoreAssistantSettings(std::move(settings));
+    return;
+  }
   if (requested && *requested == "check_bridge") {
     if (!CanConfigureAssistant() || !CanEditWorkspace() || bridge_install_pending_) return;
     bridge_install_message_.clear();
@@ -1349,7 +1375,8 @@ void WorkspaceLab::RunNightShiftAssistantTool(
 
 bool WorkspaceLab::CanRequestLastPassFill(content::WebContents* page, bool from_bridge) const {
   if (!assistant_settings_ || !assistant_settings_->lastpass_fill ||
-      !CanConfigureAssistant() || !CanEditWorkspace() || !page || page != web_contents() ||
+      !CanConfigureAssistant() || !CanEditWorkspace() || !model_.active() ||
+      !page || page != web_contents() ||
       !IsFrontWindow() || PeekPage() || !widget_->IsVisible() || permission_prompt_widget_ ||
       page->GetVisibility() == content::Visibility::HIDDEN || page->IsLoading() ||
       page->IsCrashed() || page->GetBrowserContext() != WorkspaceProfile(active_index_) ||
@@ -1374,13 +1401,13 @@ bool WorkspaceLab::CanRequestLastPassFill(content::WebContents* page, bool from_
 
 void WorkspaceLab::ShowLastPassPrompt(
     bool from_bridge, std::u16string origin, std::vector<std::u16string> labels,
-    base::OnceCallback<void(std::optional<size_t>, bool)> answer) {
+    base::OnceCallback<void(std::optional<size_t>, bool)> answer, bool offer_remember) {
   ShowPermissionPrompt(
       prototype::T(u"Uzupełnić dane przez LastPass?"),
       prototype::TF(u"{} prosi o uzupełnienie danych logowania na stronie {}.",
                     {from_bridge ? u"Browser Bridge" : prototype::T(u"Asystent AI"), origin}),
       prototype::T(u"Uzupełnij"), PermissionPrompt::kLastPass, std::move(labels), 0, {},
-      std::move(answer));
+      std::move(answer), offer_remember);
 }
 
 std::string WorkspaceLab::RequestBridgeLastPassFill(content::WebContents* page) {
@@ -1396,34 +1423,53 @@ std::string WorkspaceLab::RequestLastPassFill(content::WebContents* page, bool f
   if (logins.empty())
     return "LastPass fill unavailable. Ask the user to check the extension or sign in manually.";
 
-  std::vector<std::u16string> labels;
-  std::vector<uint64_t> serials;
-  for (auto& login : logins) {
-    labels.push_back(std::move(login.label));
-    serials.push_back(login.serial);
-  }
   auto* frame = page->GetPrimaryMainFrame();
-  const auto origin = base::UTF8ToUTF16(frame->GetLastCommittedOrigin().Serialize());
-  // Neither session-wide click approval nor MCP client approvals authorize
-  // a fill. Only the native dialog can choose a record and release the event.
-  ShowLastPassPrompt(from_bridge, origin, std::move(labels),
+  const auto origin = frame->GetLastCommittedOrigin().Serialize();
+  const auto site = model_.active()->profile_id + "\n" + origin;
+  const auto& sites = assistant_settings_->lastpass_sites;
+  const auto grant = sites.find(site);
+  // A grant can only select the same login from the live extension menu
+  // for this exact URL. Never fall back to the first available record.
+  if (grant != sites.end()) {
+    const auto login = std::ranges::find(logins, grant->second, &LastPassLogin::key);
+    if (login != logins.end()) {
+      if (DispatchLastPassFill(*page, login->serial))
+        return {};
+      return "LastPass fill unavailable.";
+    }
+  }
+  const bool offer_remember = site.size() <= 2048 &&
+      (grant != sites.end() || sites.size() < prototype::kMaxLastPassSites);
+  std::vector<std::u16string> labels;
+  for (auto& login : logins)
+    labels.push_back(std::move(login.label));
+  ShowLastPassPrompt(from_bridge, base::UTF8ToUTF16(origin), std::move(labels),
       base::BindOnce(
           [](base::WeakPtr<WorkspaceLab> lab, content::WeakDocumentPtr document,
-             GURL url, uint64_t generation, bool bridge, std::vector<uint64_t> serials,
-             std::optional<size_t> selection, bool) {
-            if (!lab || !selection || *selection >= serials.size())
+             GURL url, uint64_t generation, bool bridge, std::string site,
+             std::vector<LastPassLogin> choices, std::optional<size_t> selection, bool remember) {
+            if (!lab || !selection || *selection >= choices.size())
               return;
             auto* page = lab->web_contents();
             if (lab->assistant_provider_generation_ != generation ||
                 !lab->CanRequestLastPassFill(page, bridge) ||
                 document.AsRenderFrameHostIfValid() != page->GetPrimaryMainFrame() ||
                 page->GetLastCommittedURL() != url ||
-                !DispatchLastPassFill(*page, serials[*selection])) {
+                lab->model_.active()->profile_id + "\n" +
+                    page->GetPrimaryMainFrame()->GetLastCommittedOrigin().Serialize() != site ||
+                !DispatchLastPassFill(*page, choices[*selection].serial)) {
               lab->shell_->ShowToast(prototype::T(u"Nie udało się uzupełnić danych przez LastPass."), {}, {});
+              return;
             }
+            auto settings = *lab->assistant_settings_;
+            const bool stale = settings.lastpass_sites.erase(site) != 0;
+            if (remember && settings.lastpass_sites.size() < prototype::kMaxLastPassSites)
+              settings.lastpass_sites.emplace(site, choices[*selection].key);
+            if (remember || stale)
+              lab->StoreAssistantSettings(std::move(settings));
           }, weak_factory_.GetWeakPtr(), frame->GetWeakDocumentPtr(),
           page->GetLastCommittedURL(), assistant_provider_generation_, from_bridge,
-          std::move(serials)));
+          site, std::move(logins)), offer_remember);
   return permission_prompt_widget_ ? std::string() : "LastPass confirmation is unavailable.";
 }
 

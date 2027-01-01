@@ -77,7 +77,9 @@ class BrowserBridgeLastPassTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(tool.inputSchema["properties"]), {"tab"})
         with mock.patch.object(bridge, "invoke", return_value={"requested": True, "other": "ignored"}) as call:
             for invalid in [{}, {"tab": True}, {"tab": "3"}, {"tab": 1.1}, {"tab": 0},
-                            {"tab": 3, "action": "save"}, {"tab": 3, "url": "https://example.test/"}]:
+                            {"tab": 3, "action": "save"}, {"tab": 3, "url": "https://example.test/"},
+                            {"tab": 3, "remember": True}, {"tab": 3, "origin": "https://example.test"},
+                            {"tab": 3, "login": "selected"}]:
                 with self.assertRaises(ValueError):
                     await server.call_tool(tool.name, invalid)
             response = await server.call_tool(tool.name, {"tab": 3})
@@ -115,9 +117,11 @@ class BrowserBridgeLastPassTests(unittest.IsolatedAsyncioTestCase):
         checks = """
             const fill = {tool: "lastpass_fill", tab: 5};
             for (const bad of [{tab: true}, {tab: "5"}, {tab: -1}, {tab: 1.5}, {tab: 2147483648},
-                               {url: visible.url}, {text: "save"}, {element: "field"}])
+                               {url: visible.url}, {text: "save"}, {element: "field"},
+                               {remember: true}, {origin: "https://example.test"}, {login: "selected"}])
               await assert.rejects(perform({...fill, ...bad}), /only a tab ID/);
-            await assert.rejects(perform({tool: "lastpass_read", tab: 5}), /Unknown/);
+            for (const tool of ["lastpass_read", "lastpass_allow", "lastpass_revoke"])
+              await assert.rejects(perform({tool, tab: 5}), /Unknown/);
             assert.deepEqual(await perform(fill), {requested: true});
             assert.deepEqual(calls, [[5]]);
             calls.length = 0;

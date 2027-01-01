@@ -303,8 +303,10 @@ def mcp():
 
     @server.tool()
     def lastpass_fill(tab: int) -> dict[str, bool]:
-        """Ask the user in Zitter to authorize LastPass autofill for a saved login on the selected HTTPS tab.
-        Only the prompt is acknowledged. This tool cannot read or save passwords."""
+        """Request LastPass autofill on the active HTTPS tab. Zitter reuses the user's approval
+        for a specific login in this profile on this exact origin or asks the user to choose one.
+        Only the request is acknowledged. Let the user finish signing in. This tool cannot read or
+        save passwords, choose a login or grant permission."""
         result = invoke("lastpass_fill", tab=tab)
         if not isinstance(result, dict) or result.get("requested") is not True:
             raise RuntimeError("Zitter did not confirm the LastPass request.")

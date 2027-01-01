@@ -6,9 +6,40 @@
 
 #include "base/base64.h"
 #include "base/files/file_path.h"
+#include "base/strings/string_util.h"
+#include "base/uuid.h"
 #include "components/os_crypt/async/common/encryptor.h"
+#include "url/gurl.h"
+#include "url/origin.h"
 
 namespace zitter::prototype {
+namespace {
+
+bool ValidLastPassSite(std::string_view key, std::string_view digest) {
+  if (key.size() > 2048 || digest.size() != 64 ||
+      !std::ranges::all_of(digest, [](char c) {
+        return base::IsAsciiDigit(c) || (c >= 'A' && c <= 'F');
+      })) {
+    return false;
+  }
+  const auto separator = key.find('\n');
+  if (separator == std::string_view::npos)
+    return false;
+  const auto profile = key.substr(0, separator);
+  if (profile != "work" && profile != "personal" &&
+      !(profile.starts_with("profile-") &&
+        base::Uuid::ParseLowercase(profile.substr(8)).is_valid())) {
+    return false;
+  }
+  // Reject noncanonical input instead of broadening a path, wildcard or
+  // differently spelled URL into a permission for an entire origin.
+  const auto origin = key.substr(separator + 1);
+  const GURL site(origin);
+  return site.is_valid() && site.SchemeIs("https") && !site.host().contains('*') &&
+         url::Origin::Create(site).Serialize() == origin;
+}
+
+}  // namespace
 
 std::string DecryptAssistantApiKey(
     std::string_view encoded, const os_crypt_async::Encryptor& encryptor) {
@@ -59,7 +90,7 @@ base::DictValue AssistantSettings::ToValue() const {
   base::DictValue remembered;
   for (const auto& [key, permissions] : shortcut_access)
     remembered.Set(key, permissions);
-  return base::DictValue().Set("shortcut_access", std::move(remembered))
+  auto result = base::DictValue().Set("shortcut_access", std::move(remembered))
       .Set("enabled", enabled).Set("backends", std::move(enabled_backends)).Set("models", std::move(list))
       .Set("browser_bridge", browser_bridge)
       .Set("lastpass_fill", lastpass_fill)
@@ -67,6 +98,13 @@ base::DictValue AssistantSettings::ToValue() const {
       .Set("ollama_configured", ollama_configured)
       .Set("encrypted_api_key", encrypted_api_key).Set("default_model", default_model).Set("permissions", defaults.ToValue()).Set("background", background)
       .Set("confirm_background", confirm_background).Set("concurrency", concurrency);
+  if (lastpass_fill && lastpass_sites.size() <= kMaxLastPassSites) {
+    for (const auto& [key, digest] : lastpass_sites) {
+      if (ValidLastPassSite(key, digest))
+        result.EnsureDict("lastpass_sites")->Set(key, digest);
+    }
+  }
+  return result;
 }
 AssistantSettings AssistantSettings::FromValue(const base::DictValue* value) {
   AssistantSettings result;
@@ -147,6 +185,13 @@ AssistantSettings AssistantSettings::FromValue(const base::DictValue* value) {
   result.background = value->FindBool("background").value_or(true);
   result.browser_bridge = value->FindBool("browser_bridge").value_or(true);
   result.lastpass_fill = value->FindBool("lastpass_fill").value_or(false);
+  if (const auto* sites = value->FindDict("lastpass_sites");
+      result.lastpass_fill && sites && sites->size() <= kMaxLastPassSites) {
+    for (const auto [key, digest] : *sites) {
+      if (digest.is_string() && ValidLastPassSite(key, digest.GetString()))
+        result.lastpass_sites.emplace(key, digest.GetString());
+    }
+  }
   result.confirm_background = value->FindBool("confirm_background").value_or(true);
   result.concurrency = std::clamp(value->FindInt("concurrency").value_or(12), 1, 12);
   return result;

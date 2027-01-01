@@ -22,6 +22,13 @@ class LastPassMenu {
     std::string parent;
     std::string title;
     uint64_t serial;
+
+    // The verified parent is "<title> - <vault record ID> <URL>". Only the
+    // title can contain spaces. Keep the original title so a rename revokes
+    // a remembered choice even if the display labels would look identical.
+    std::string_view LoginIdentity() const {
+      return std::string_view(parent).substr(0, parent.rfind(' '));
+    }
   };
 
   LastPassMenu();

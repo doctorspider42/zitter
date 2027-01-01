@@ -4347,7 +4347,28 @@ if (location.pathname === '/extension-content/live-install') {
                             raise SystemExit("Assistant did not encrypt the API key")
                     elif key:
                         raise SystemExit("Assistant did not remove the stored key")
+                    # Only native settings may ever create grants. Seed the
+                    # disposable session between launches to test deserialization,
+                    # including that an invalid origin never becomes a wider grant.
+                    valid_grants = {
+                        "work\nhttps://login.example.test:8443": "A" * 64,
+                        "personal\nhttps://login.example.test": "B" * 64,
+                    }
+                    if phase == "configure":
+                        if "lastpass_sites" in saved:
+                            raise SystemExit("Enabling LastPass granted a site permission")
+                        saved["lastpass_sites"] = {
+                            **valid_grants,
+                            "work\nhttp://login.example.test": "C" * 64,
+                            "work\nhttps://login.example.test/login": "C" * 64,
+                            "work\nhttps://*.example.test": "C" * 64,
+                            "work\nhttps://other.example.test": "invalid",
+                            "unknown\nhttps://login.example.test": "C" * 64,
+                        }
+                        session_file.write_text(json.dumps(session), encoding="utf-8")
                     if phase == "reopen":
+                        if saved.get("lastpass_sites") != valid_grants:
+                            raise SystemExit("LastPass changed the scope of a site permission")
                         workspace, = session["extra_workspaces"]
                         destination = session[workspace["id"]]
                         work = session["work"]

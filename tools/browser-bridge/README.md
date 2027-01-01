@@ -41,11 +41,21 @@ official LastPass extension in the connected profile. If Zitter shows
 **Repair · Codex** or **Repair · Claude Code**, click it to update the
 adapter and start a new chat. The built-in assistant can stay off.
 
-`lastpass_fill(tab)` accepts the integer ID of the active HTTPS tab. Choose
-the matching login and confirm in Zitter. A response of `{"requested": true}`
-means the prompt opened. It gives the client no account details or fill result.
-Finish signing in yourself. The filled document stays off limits to the bridge
-and built-in assistant, including screenshots, until a new document loads.
+`lastpass_fill(tab)` accepts only the integer ID of the active HTTPS tab.
+Choose a login in Zitter and click **Fill**. Leave **Allow for this site**
+unchecked for a one-time fill. Check it to let future foreground automations
+reuse that login without a new Zitter prompt. This approval covers Browser
+Bridge and the built-in assistant in this profile on this exact HTTPS origin.
+Subdomains, different ports and other profiles need separate approval.
+
+Use **Revoke permission** for a site under **Autofill with LastPass** in AI
+Assistant settings. Switching autofill off clears all site approvals.
+Clients cannot choose a login or manage these permissions.
+
+A response of `{"requested": true}` acknowledges the request in both cases.
+It gives the client no account details or fill result. Finish signing in
+yourself. The filled document stays off limits to the bridge and built-in
+assistant, including screenshots, until a new document loads.
 See [LastPass fill](../../docs/ai-assistant.md#lastpass-fill) for the scope
 and extension compatibility.
 

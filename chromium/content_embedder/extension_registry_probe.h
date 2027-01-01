@@ -75,6 +75,9 @@ void SetBundledBrowserBridgeEnabled(content::BrowserContext& context, bool enabl
 struct LastPassLogin {
   uint64_t serial;
   std::u16string label;
+  // Match a remembered choice within one profile and HTTPS origin. A fresh
+  // menu registration and its serial are still required to dispatch a fill.
+  std::string key;
 };
 std::vector<LastPassLogin> LastPassLoginsForPage(content::WebContents& page);
 bool DispatchLastPassFill(content::WebContents& page, uint64_t serial);

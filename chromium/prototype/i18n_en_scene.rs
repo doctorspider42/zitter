@@ -587,6 +587,8 @@ pub static EN: &[(&str, &str)] = &[
     ("Sterowanie z Claude i Codexa", "Browser control from Claude and Codex"),
     ("Połącz wybrany profil w menu rozszerzeń. Wyłączenie rozłącza agentów.", "Connect a profile from the extensions menu. Turning this off disconnects agents."),
     ("Uzupełnianie danych przez LastPass", "Autofill with LastPass"),
+    ("Witryny z dostępem do LastPass", "Sites allowed to use LastPass"),
+    ("Cofnij zgodę dla {}", "Revoke permission for {}"),
     ("Asystent i Browser Bridge mogą uzupełnić login po Twojej zgodzie. Bez odczytu i zapisu haseł.", "The assistant and Browser Bridge can fill a login with your approval. They cannot read or save passwords."),
     ("Włącz asystenta", "Turn on the assistant"),
     ("Mała prośba przy klikanym elemencie: Enter zezwala, Escape pomija.", "A small request beside the clicked element: Enter allows, Escape skips."),

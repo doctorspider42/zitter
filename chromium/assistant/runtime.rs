@@ -1044,6 +1044,9 @@ mod tests {
             json!({"tab":"https://example.com"}),
             json!({"tab":"@current","password":"never-echo"}),
             json!({"tab":"@current","submit":true}),
+            json!({"tab":"@current","remember":true}),
+            json!({"tab":"@current","origin":"https://example.test"}),
+            json!({"tab":"@current","login":"selected"}),
         ] {
             let e = decode(json!({"answer":"","actions":[call(args)]})).unwrap_err();
             assert!(!e.contains("never-echo"));
@@ -1056,6 +1059,8 @@ mod tests {
             json!([fill, fill]),
             json!([{"tool":"lastpass_read","args":fill["args"]}]),
             json!([{"tool":"lastpass_save","args":fill["args"]}]),
+            json!([{"tool":"lastpass_allow","args":fill["args"]}]),
+            json!([{"tool":"lastpass_revoke","args":fill["args"]}]),
         ] {
             assert!(decode(json!({"answer":"","actions":actions})).is_err());
         }

@@ -8,7 +8,12 @@ the right panel overlays pages unless pinned. Each session has its own provider,
 Private profiles, protected form inputs and browser credential stores are unavailable to assistant tools.
 Settings → AI Assistant has an optional LastPass switch, off by default, for the assistant and Browser Bridge.
 It lets the installed LastPass extension fill a saved login on the active HTTPS tab. The assistant needs tab,
-page and action access. Agents cannot read or save passwords through this feature. You finish signing in.
+page and action access. In Zitter's dialog, choose a login and click Fill for one request. To let future
+foreground automations reuse that login, check Allow for this site before clicking Fill. This is off by
+default. Approval applies to the exact HTTPS origin in this profile and covers both the assistant and
+Browser Bridge. Use Revoke permission under Autofill with LastPass to forget a site. Turning off autofill
+clears all site approvals. Hidden and scheduled tasks cannot use it. Agents cannot read or save passwords
+through this feature. You finish signing in.
 History access, page reading, tab discovery, web research and browser actions are separate permissions.
 Conversations are saved in the profile until the user deletes them in the history; research caches live only in memory.
 Ad blocking is built in (EasyList, EasyPrivacy), per profile, with a shield button in the toolbar showing what was blocked and

@@ -3,6 +3,7 @@
 #define ZITTER_CHROMIUM_PROTOTYPE_ASSISTANT_SETTINGS_H_
 
 #include <array>
+#include <cstddef>
 #include <map>
 #include <string>
 #include <string_view>
@@ -33,6 +34,7 @@ struct AssistantShortcut {
 };
 // The serialized mask uses pages, web, actions, tabs and history in that order.
 inline constexpr int kAssistantShortcutAccessMask = (1 << 5) - 1;
+inline constexpr size_t kMaxLastPassSites = 128;
 struct AssistantModel { std::string provider, id; bool visible = true; };
 // App-wide assistant settings (Settings → Asystent AI). Sessions copy the
 // permission defaults when they start; narrowing applies to running sessions.
@@ -45,6 +47,8 @@ struct AssistantSettings {
   bool browser_bridge = true;
   // Shared by the built-in assistant and Browser Bridge, independently of either.
   bool lastpass_fill = false;
+  // Profile ID + newline + serialized HTTPS origin -> chosen login fingerprint.
+  std::map<std::string, std::string> lastpass_sites;
   // No provider is chosen until the person picks one.
   std::array<bool, 4> backends{false, false, false, false};
   std::array<bool, 4> available{};
