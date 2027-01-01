@@ -973,6 +973,18 @@ def launch(executable, root, origin, extra_flags=(), *, env=None):
         ) from error
 
 
+def fixture_storage_files(store):
+    # LevelDB can roll a test worker's log into a table when the browser
+    # restarts. Look for fixture markers in both, excluding metadata files.
+    for pattern in ("*.log", "*.ldb"):
+        for path in store.glob(pattern):
+            try:
+                yield path.read_bytes()
+            except FileNotFoundError:
+                # The worker can compact the store while we poll it.
+                continue
+
+
 def verify_settings_update_event(executable, root, origin, flags, extension, store):
     pending = extension / "pending-update-2.0_0"
     if pending.read_text("ascii") != "1.0":
@@ -986,11 +998,14 @@ def verify_settings_update_event(executable, root, origin, flags, extension, sto
             try:
                 deadline = time.monotonic() + 30
                 while process.poll() is None and time.monotonic() < deadline:
-                    records = b"".join(entry.read_bytes() for entry in store.glob("*.log"))
+                    records = b"".join(fixture_storage_files(store))
                     if b"zitterOptionalRestartError" in records:
                         raise SystemExit(f"The restored worker reported a permission error: {records!r}")
-                    if (not pending.exists() and b'zitterUpdateEvent' in records
-                            and b'"1.0->2.0:granted"' in records and checkpoint in records):
+                    # Check onInstalled immediately. After another restart
+                    # the worker verifies the saved value via storage.local.
+                    if (not pending.exists() and checkpoint in records
+                            and (checkpoint == b'"revocation-verified"' or
+                                 (b'zitterUpdateEvent' in records and b'"1.0->2.0:granted"' in records))):
                         break
                     time.sleep(0.05)
                 else:
@@ -3219,6 +3234,9 @@ chrome.runtime.onStartup.addListener(() => {{
       await chrome.storage.local.set({{zitterOptionalRestart: 'removed-after-restart'}});
       return;
     }}
+    const saved = await chrome.storage.local.get(['zitterUpdateEvent', 'zitterFrameStorage']);
+    if (saved.zitterUpdateEvent !== '1.0->2.0:granted' || saved.zitterFrameStorage !== 'frame-value')
+      throw Error('The update event or frame data did not survive restart');
     if (await chrome.permissions.contains(host) || await chrome.permissions.contains(api))
       throw Error('A removed permission returned after restart');
     try {{
@@ -5595,7 +5613,7 @@ for index in 0..<document.pageCount {
                         (peer_receiver, ui_other.parent, False),
                     ):
                         store = profile / "Local Extension Settings" / receiver[0]
-                        records = [entry.read_bytes() for entry in store.glob("*.log")]
+                        records = list(fixture_storage_files(store))
                         if not any(b"externalReceiverReady" in record for record in records):
                             raise SystemExit("An external messaging receiver never started")
                         if any(b"externalProbeSender" in record for record in records) != expect_message:
@@ -5603,12 +5621,11 @@ for index in 0..<document.pageCount {
                     ui_store = ui_install.parent / "Local Extension Settings" / extension_id
                     event_record = any(
                         b'zitterInstallReason' in data and b'"install"' in data
-                        for data in (entry.read_bytes() for entry in ui_store.glob("*.log"))
+                        for data in fixture_storage_files(ui_store)
                     )
                     if not event_record:
                         raise SystemExit("The newly installed worker did not handle runtime.onInstalled")
-                    if not any(b'zitterFrameStorage' in entry.read_bytes()
-                               for entry in ui_store.glob("*.log")):
+                    if not any(b'zitterFrameStorage' in data for data in fixture_storage_files(ui_store)):
                         raise SystemExit("The isolated frame did not write to the owner's extension store")
                     owner_snapshot = extension_preferences(ui_install.parent)
                     peer_snapshot = extension_preferences(ui_other.parent)
@@ -5690,8 +5707,7 @@ for index in 0..<document.pageCount {
                         *extension_profile_flags,
                     ])
                     if (result.returncode or EXTENSION_WORKER_MARKER not in result.stdout.splitlines()
-                            or not any(b'zitterFrameStorage' in entry.read_bytes()
-                                       for entry in ui_store.glob("*.log"))):
+                            or not any(b'zitterFrameStorage' in data for data in fixture_storage_files(ui_store))):
                         raise SystemExit(
                             f"The Settings update did not restore the worker and its data.\n"
                             f"{result.stdout}\n{result.stderr}")
