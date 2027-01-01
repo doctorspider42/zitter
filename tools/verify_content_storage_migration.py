@@ -117,6 +117,7 @@ ASSISTANT_SETTINGS_FIXTURE = {
 }
 ASSISTANT_SETTINGS_REOPENED = {
     **ASSISTANT_SETTINGS_FIXTURE,
+    "browser_bridge": True, "lastpass_fill": False,
     "catalog_version": 5, "default_model": "openai/gpt-6.1-sol",
     "models": [{"provider": "openai", "id": "gpt-6.1-sol", "visible": False},
                {"provider": "codex", "id": "latest", "visible": True},

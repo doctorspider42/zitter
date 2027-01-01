@@ -3,18 +3,29 @@ importScripts("page.js");
 self.addEventListener("install", event => event.waitUntil(self.skipWaiting()));
 
 const pageTools = new Set(["read_page", "click", "type", "select", "scroll"]);
-function webUrl(url) {
-  const parsed = new URL(url);
-  if (!["http:", "https:"].includes(parsed.protocol))
-    throw new Error("Choose an HTTP or HTTPS page.");
+function accessibleUrl(url) {
+  // Zitter omits the URL while the document is protected. Never put a
+  // rejected URL or its parse error into an agent response.
+  if (!url) return null;
+  let parsed;
+  try { parsed = new URL(url); } catch { return null; }
+  if (!["http:", "https:"].includes(parsed.protocol) ||
+      /(^|\.)lastpass\.(com|eu)\.*$/i.test(parsed.hostname)) return null;
   return parsed.href;
 }
 
-function summary({ id, title, url, active }) {
-  return { id, title, url, active };
+function webUrl(url) {
+  const allowed = accessibleUrl(url);
+  if (!allowed) throw new Error("Choose an unprotected HTTP or HTTPS page.");
+  return allowed;
 }
 
-async function perform({ tool, tab, url, element, text, value, dy, dx }) {
+function summary({ id, title, url, active }) {
+  return accessibleUrl(url) ? { id, title, url, active } : { id, active };
+}
+
+async function perform(request) {
+  const { tool, tab, url, element, text, value, dy, dx } = request;
   switch (tool) {
     case "list_tabs": return (await chrome.tabs.query({})).map(summary);
     case "open_tab": return summary(await chrome.tabs.create({ url: webUrl(url) }));
@@ -24,27 +35,50 @@ async function perform({ tool, tab, url, element, text, value, dy, dx }) {
     case "back": await chrome.tabs.goBack(tab); return { ok: true };
     case "forward": await chrome.tabs.goForward(tab); return { ok: true };
     case "reload": await chrome.tabs.reload(tab); return { ok: true };
+    case "lastpass_fill": {
+      if (Object.keys(request).length !== 2 || !Number.isInteger(tab) || tab < 1 || tab > 2147483647)
+        throw new Error("LastPass requires only a tab ID.");
+      await chrome.tabs.zitterLastPassFill(tab);
+      return { requested: true };
+    }
     case "screenshot": {
       const [current] = await chrome.tabs.query({ active: true, currentWindow: true });
-      webUrl(current.url);
+      webUrl(current?.url);
       let image;
       try {
         image = await chrome.tabs.captureVisibleTab(undefined, { format: "jpeg", quality: 72 });
       } catch (error) {
         if (error.message.includes("activeTab"))
           throw new Error("To allow a screenshot, open Zitter Browser Bridge from the extension icon on this tab.");
-        throw error;
+        throw new Error("Cannot capture this page.");
       }
+      webUrl((await chrome.tabs.get(current.id)).url);
       return image.slice(image.indexOf(",") + 1);
     }
     default: {
       if (!pageTools.has(tool)) throw new Error("Unknown browser operation.");
-      webUrl((await chrome.tabs.get(tab)).url);
+      const before = await chrome.tabs.get(tab);
+      webUrl(before.url);
+      const documentId = before.zitterDocumentId;
+      if (typeof documentId !== "string" || !documentId)
+        throw new Error("Cannot access this document.");
       const args = { tool, confirmed: true, native_only: true, edit_in_renderer: true };
       Object.assign(args, JSON.parse(JSON.stringify({ element, text, value, dy, dx })));
-      const [frame] = await chrome.scripting.executeScript({
-        target: { tabId: tab }, func: pageAction, args: [args]
-      });
+      let frame;
+      try {
+        [frame] = await chrome.scripting.executeScript({
+          target: { tabId: tab, documentIds: [documentId] }, func: pageAction, args: [args]
+        });
+      } catch {
+        throw new Error("Cannot access this page.");
+      }
+      // Another client or the built-in assistant can request protection
+      // while the isolated-world reader is running.
+      const after = await chrome.tabs.get(tab);
+      webUrl(after.url);
+      if (after.zitterDocumentId !== documentId || frame?.documentId !== documentId)
+        throw new Error("The document changed. Read the page again.");
+      if (frame?.result?.url) webUrl(frame.result.url);
       if (!frame?.result || frame.result.error)
         throw new Error(frame?.result?.error || "No response from this page.");
       return frame.result;

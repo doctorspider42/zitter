@@ -595,6 +595,12 @@ CONTENT_EXPORT void ZitterBeforeDocumentCommit(
                      if item["name"] in function_names]
     if {item["name"] for item in tab_functions} != function_names:
         parser.error("Unexpected Chromium tabs function schema")
+    # The browser only accepts this call from the bundled bridge's worker.
+    tab_functions.append({
+        "name": "zitterLastPassFill", "type": "function",
+        "parameters": [{"name": "tabId", "type": "integer"}],
+        "returns_async": {"name": "callback", "parameters": []},
+    })
     query = next(item for item in tab_functions if item["name"] == "query")
     query_fields = {
         "active", "pinned", "audible", "muted", "highlighted", "currentWindow",
@@ -621,6 +627,7 @@ CONTENT_EXPORT void ZitterBeforeDocumentCommit(
     tab_type = next(item for item in tab_types if item["id"] == "Tab")
     tab_type["properties"] = {name: spec for name, spec in tab_type["properties"].items()
                               if name in tab_fields}
+    tab_type["properties"]["zitterDocumentId"] = {"type": "string", "optional": True}
 
     def qualify_api_types(value, namespace, local_types):
         if isinstance(value, dict):

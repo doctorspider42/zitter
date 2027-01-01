@@ -13,7 +13,7 @@ from bridge import STATE, save_target, saved_target
 
 HERE = Path(__file__).resolve().parent
 SERVER = "zitter-browser"
-ADAPTER_VERSION = "3"
+ADAPTER_VERSION = "4"
 QUARANTINE = "com.apple.quarantine"
 
 

@@ -190,6 +190,8 @@ lab_sources = [
   "extension_manifest.h",
   "extension_registry_probe.cc",
   "extension_registry_probe.h",
+  "lastpass_menu.cc",
+  "lastpass_menu.h",
   "native_message_process_host.cc",
   "native_message_process_host.h",
   "native_process_launcher.h",

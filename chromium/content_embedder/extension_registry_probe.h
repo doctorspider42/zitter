@@ -70,6 +70,17 @@ inline constexpr char kBrowserBridgeId[] = "onkfckkbkojlcpkojnhoambkdljomild";
 bool ConfigureBundledBrowserBridge(const base::FilePath& directory);
 void SetBundledBrowserBridgeEnabled(content::BrowserContext& context, bool enabled);
 
+// Only the native permission dialog sees the labels. Its selection is bound
+// to one registration, never to an extension or item ID supplied by an agent.
+struct LastPassLogin {
+  uint64_t serial;
+  std::u16string label;
+};
+std::vector<LastPassLogin> LastPassLoginsForPage(content::WebContents& page);
+bool DispatchLastPassFill(content::WebContents& page, uint64_t serial);
+bool IsLastPassProtected(content::WebContents* page);
+bool LastPassHandlesShortcuts(content::WebContents& page);
+
 inline constexpr char kNightShiftId[] = "kdpnmnbnedpcomicojommdikkdepclio";
 const extensions::Extension* GetBundledNightShiftExtension(
     content::BrowserContext& context);

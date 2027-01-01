@@ -141,6 +141,7 @@ std::u16string ToolStatus(const std::string& tool) {
   if (tool == "debug_edit_dom") return T(u"Zmieniam DOM karty…");
   if (tool == "debug_hard_reload") return T(u"Przeładowuję kartę bez pamięci podręcznej…");
   if (tool == "list_tabs") return T(u"Sprawdzam otwarte karty…");
+  if (tool == "lastpass_fill") return T(u"Czekam na zgodę na użycie LastPass…");
   if (tool == "type" || tool == "insert_text") return T(u"Wpisuję tekst…");
   if (tool == "press_key") return T(u"Naciskam klawisz…");
   if (tool == "visit") return T(u"Czytam stronę w tle…");
@@ -1653,6 +1654,7 @@ base::DictValue AssistantPanel::TurnRequest(Session& session, const std::string&
       ? AssistantPermissions{.pages = session.permissions.pages, .web = false}
       : session.permissions;
   auto request = base::DictValue().Set("id", session.id).Set("prompt", prompt).Set("research", research).Set("background", background)
+      .Set("lastpass_fill", settings.lastpass_fill && !session.night_shift && !background && !research)
       .Set("concurrency", settings.concurrency)
       .Set("date", base::DictValue().Set("unix_ms", static_cast<double>(base::Time::Now().InMillisecondsSinceUnixEpoch()))
            .Set("utc_offset_minutes", TimelineUtcOffsetMinutes(base::Time::Now())))

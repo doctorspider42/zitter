@@ -752,8 +752,11 @@ class LabExtensionAPIProvider final : public extensions::CoreExtensionsAPIProvid
               "type": {"type": "string", "enum": ["normal", "separator"], "optional": true},
               "enabled": {"type": "boolean", "optional": true},
               "parentId": {"type": "string", "optional": true},
+              "documentUrlPatterns": {"type": "array", "optional": true,
+                                      "items": {"type": "string"}},
               "contexts": {"type": "array", "optional": true,
-                           "items": {"type": "string", "enum": ["page", "all"]}}
+                           "items": {"type": "string", "enum": ["page", "all", "frame",
+                             "selection", "link", "editable", "image", "video", "audio"]}}
             }
           }],
           "returns": {"type": "string"},
@@ -761,6 +764,10 @@ class LabExtensionAPIProvider final : public extensions::CoreExtensionsAPIProvid
             "name": "callback", "optional": true, "parameters": [],
             "does_not_support_promises": "The item identifier is returned synchronously."
           }
+        }, {
+          "name": "remove", "type": "function",
+          "parameters": [{"name": "menuItemId", "type": "string"}],
+          "returns_async": {"name": "callback", "optional": true, "parameters": []}
         }, {
           "name": "removeAll", "type": "function", "parameters": [],
           "returns_async": {"name": "callback", "optional": true, "parameters": []}
