@@ -99,6 +99,12 @@ def write_fixture(root, public_key=None, *, expect_legacy_storage=False, initial
         png_chunk(b"IDAT", zlib.compress(b"\x00\x2a\x71\xc0")) +
         png_chunk(b"IEND", b"")
     )
+    (root / "fill-confirmation.html").write_text(
+        '<!doctype html><title>Fill confirmation</title><script src="fill-confirmation.js"></script>',
+        encoding="utf-8")
+    (root / "fill-confirmation.js").write_text(
+        "chrome.windows.getCurrent().then(win => chrome.runtime.sendMessage("
+        "{probe: 'confirm-fill', windowId: win.id}));", encoding="utf-8")
     (root / "probe.html").write_text(
         '<!doctype html><meta charset="utf-8"><title>Zitter extension page</title>'
         "<script>document.documentElement.dataset.inlineRan = 'true'</script>"
