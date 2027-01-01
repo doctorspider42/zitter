@@ -124,6 +124,7 @@ EXTENSION_NESTED_SCRIPT = "assets/scripts/café.js"
 EXTENSION_PACKAGE_FILES = (
     "manifest.json", "content.js", "worker.js", "probe.html", "probe.js",
     EXTENSION_NESTED_SCRIPT, "assets/empty.txt", "assets/data.bin", "assets/action.png",
+    "fill-confirmation.html", "fill-confirmation.js",
 )
 EXTENSION_REGISTRY_MARKER = "Zitter Content extension registry profile isolation passed"
 EXTENSION_NAVIGATION_MARKER = "Zitter Content extension navigation isolation passed"
@@ -3356,12 +3357,6 @@ async function checkHostGrant() {{
                     "      + (granted ? ':granted' : ':denied')"
                     "  }));"
                     "});\n")
-            (package / "fill-confirmation.html").write_text(
-                '<!doctype html><title>Fill confirmation</title><script src="fill-confirmation.js"></script>',
-                encoding="utf-8")
-            (package / "fill-confirmation.js").write_text(
-                "chrome.windows.getCurrent().then(win => chrome.runtime.sendMessage("
-                "{probe: 'confirm-fill', windowId: win.id}));", encoding="utf-8")
             add_extension_message_fixture(package)
             with (package / "worker.js").open("a", encoding="utf-8") as worker:
                 worker.write("""
