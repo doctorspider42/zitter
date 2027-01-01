@@ -271,6 +271,7 @@ class WorkspaceLab final : private WorkspaceRuntime,
                                              WorkspaceExtensionTab* target);
   bool NavigateExtensionTabHistory(WorkspaceExtensionTab& target, bool forward);
   void RefreshExtensionActionAppearance();
+  std::string RequestBridgeLastPassFill(content::WebContents* page);
   bool IsExtensionWindowFocused(content::BrowserContext& context) const;
   base::DictValue CreateExtensionDialog(content::BrowserContext& profile,
                                         const extensions::Extension& extension,
@@ -792,7 +793,7 @@ class WorkspaceLab final : private WorkspaceRuntime,
                                 base::OnceCallback<void(bool, bool)> answer);
   void ShowNotificationPrompt(content::RenderFrameHost& frame,
                               base::OnceCallback<void(bool, bool)> answer);
-  enum class PermissionPrompt { kClipboard, kNotification, kDeviceCapture, kTabCapture, kDesktopSource, kExtension };
+  enum class PermissionPrompt { kClipboard, kNotification, kDeviceCapture, kTabCapture, kDesktopSource, kExtension, kLastPass };
   void ShowPermissionPrompt(std::u16string title, std::u16string text,
                             std::u16string allow, PermissionPrompt kind,
                             std::vector<std::u16string> choices,
@@ -837,6 +838,11 @@ class WorkspaceLab final : private WorkspaceRuntime,
   void OpenAdBlockingRules();
   void RefreshAdBlockingRules();
   bool CanConfigureAssistant() const;
+  void ShowLastPassPrompt(bool from_bridge, std::u16string origin,
+                          std::vector<std::u16string> labels,
+                          base::OnceCallback<void(std::optional<size_t>, bool)> answer);
+  bool CanRequestLastPassFill(content::WebContents* page, bool from_bridge) const;
+  std::string RequestLastPassFill(content::WebContents* page, bool from_bridge);
   base::DictValue ReadAssistantSettings() const;
   void WriteAssistantSettings(base::DictValue command);
   bool WriteAssistantPreference(std::string_view key, bool value);

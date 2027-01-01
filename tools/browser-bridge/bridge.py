@@ -243,7 +243,18 @@ def mcp():
     from mcp.server.fastmcp import FastMCP, Image
     from typing import Literal
 
-    server = FastMCP("Zitter Browser")
+    class BrowserServer(FastMCP):
+        async def call_tool(self, name, arguments):
+            # Reject extras and coercions before FastMCP drops unknown fields
+            # or converts strings and booleans to integer tab IDs.
+            if name == "lastpass_fill" and (
+                not isinstance(arguments, dict) or set(arguments) != {"tab"}
+                or type(arguments["tab"]) is not int or not 1 <= arguments["tab"] <= 2147483647
+            ):
+                raise ValueError("LastPass requires only a tab ID.")
+            return await super().call_tool(name, arguments)
+
+    server = BrowserServer("Zitter Browser")
 
     @server.tool()
     def launch_browser() -> dict[str, bool]:
@@ -289,6 +300,15 @@ def mcp():
     def click(tab: int, element: str) -> dict[str, object]:
         """Click an element from read_page."""
         return invoke("click", tab=tab, element=element)
+
+    @server.tool()
+    def lastpass_fill(tab: int) -> dict[str, bool]:
+        """Ask the user in Zitter to authorize LastPass autofill for a saved login on the selected HTTPS tab.
+        Only the prompt is acknowledged. This tool cannot read or save passwords."""
+        result = invoke("lastpass_fill", tab=tab)
+        if not isinstance(result, dict) or result.get("requested") is not True:
+            raise RuntimeError("Zitter did not confirm the LastPass request.")
+        return {"requested": True}
 
     @server.tool()
     def fill(tab: int, element: str, text: str) -> dict[str, object]:

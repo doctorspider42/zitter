@@ -12862,6 +12862,8 @@ void WorkspaceShell::RefreshGeneralControls() {
     const bool editable = it != values.end() && it->second.editable;
     if (key == "assistant_browser_bridge" && editable) {
       control->SetTooltipText(T(u"Sterowanie z Claude i Codexa"));
+    } else if (key == "assistant_lastpass_fill" && editable) {
+      control->SetTooltipText(T(u"Uzupełnianie danych przez LastPass"));
     } else if (key == "notifications_menu_visible" && editable) {
       control->SetTooltipText(T(u"Powiadomienia w panelu kart"));
     } else if (key == "middle_click_closes_tabs" && editable) {

@@ -34,6 +34,21 @@ latest element references. Client tool approvals are configured in each
 client. The built-in assistant's conversation permissions apply only to that
 assistant. The bridge reuses its page reader and protected-field checks.
 
+## Optional LastPass fill
+
+Turn on **Settings → AI Assistant → Autofill with LastPass** and unlock the
+official LastPass extension in the connected profile. If Zitter shows
+**Repair · Codex** or **Repair · Claude Code**, click it to update the
+adapter and start a new chat. The built-in assistant can stay off.
+
+`lastpass_fill(tab)` accepts the integer ID of the active HTTPS tab. Choose
+the matching login and confirm in Zitter. A response of `{"requested": true}`
+means the prompt opened. It gives the client no account details or fill result.
+Finish signing in yourself. The filled document stays off limits to the bridge
+and built-in assistant, including screenshots, until a new document loads.
+See [LastPass fill](../../docs/ai-assistant.md#lastpass-fill) for the scope
+and extension compatibility.
+
 ## Manual Windows setup
 
 From the checkout in PowerShell, with Python 3.10 or later:

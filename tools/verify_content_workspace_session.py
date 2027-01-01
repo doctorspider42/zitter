@@ -4329,7 +4329,8 @@ if (location.pathname === '/extension-content/live-install') {
                         raise SystemExit("Assistant exposed a plaintext credential")
                     session = json.loads(snapshot)
                     saved = session["assistant"]
-                    if (not saved["enabled"] or not saved["permissions"]["tabs"]
+                    if (not saved["enabled"] or saved.get("lastpass_fill") is not True
+                            or not saved["permissions"]["tabs"]
                             or not saved["permissions"]["pages"] or not saved["permissions"]["actions"]
                             or not saved["permissions"]["history"]
                             or not saved["permissions"]["confirm_clicks"] or saved["permissions"]["web"]

@@ -43,6 +43,8 @@ struct AssistantSettings {
   ~AssistantSettings();
   bool enabled = true;
   bool browser_bridge = true;
+  // Shared by the built-in assistant and Browser Bridge, independently of either.
+  bool lastpass_fill = false;
   // No provider is chosen until the person picks one.
   std::array<bool, 4> backends{false, false, false, false};
   std::array<bool, 4> available{};

@@ -68,6 +68,11 @@ mouse {tab:string,action:string,element?:string,x?:number,y?:number,to_element?:
 action hover, click, double_click, right_click or drag (from element or x/y to to_element or to_x/to_y). x/y are
 page pixels: read_page element x/y, or screenshot pixels times css_per_pixel. All but hover may need confirmation.
 type {tab:string,element:string,text:string} - replace the text of a field or of a rich editor element.
+lastpass_fill {tab:string} - only when permissions.lastpass_fill is true and the user explicitly asks for it,
+ask the LastPass extension to fill a saved login on the active HTTPS tab. Send only the tab reference,
+normally "@current", as the sole action. Never list, read, save, change or reveal credentials. The result
+only acknowledges a request. Never assume a match, successful fill or sign-in. After the result, return
+no actions, report the status and let the user finish signing in. Never retry a declined request.
 select {tab:string,element:string,value:string} - choose an option of a <select> by value or visible text.
 scroll {tab:string,dy:number,dx?:number,element?:string} - scroll the page, or a scrollable list or panel element.
 screenshot {tab:string} - look at the page as an image: for checking your work, or anything read_page misses.

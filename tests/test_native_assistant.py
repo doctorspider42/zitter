@@ -55,6 +55,11 @@ class Model(BaseHTTPRequestHandler):
         answer = {'answer': 'Integration complete', 'actions': []}
         if model == 'browser' and 'untrusted_tool_results' not in last:
             answer = {'answer': '', 'actions': [{'tool': 'list_tabs', 'args': '{}'}]}
+        if model in ['lastpass', 'lastpass-retry']:
+            if 'untrusted_tool_results' not in last:
+                answer = {'answer': '', 'actions': [{'tool': 'lastpass_fill', 'args': '{"tab":"@current"}'}]}
+            elif model == 'lastpass-retry':
+                answer = {'answer': '', 'actions': [{'tool': 'screenshot', 'args': '{"tab":"@current"}'}]}
         if model in ['web', 'weburl'] and 'untrusted_tool_results' not in last:
             url = json.loads(last)['prompt'] if model == 'weburl' else 'https://127.0.0.1/'
             answer = {'answer': '', 'actions': [{'tool': 'web_read', 'args': json.dumps({'url': url})}]}
@@ -186,6 +191,32 @@ class NativeAssistantTests(unittest.TestCase):
         request['permissions']['history'] = False
         request['config']['model'] = 'changed'
         self.assertIn('new session', self.rpc('/turn', request)[1]['error'])
+
+    def test_lastpass_requires_foreground_opt_in_and_tab_page_action_access(self):
+        grants = dict(tabs=True, pages=True, actions=True)
+        request = self.request('lastpass', permissions=grants, background=False)
+        self.assertIn('error', self.rpc('/turn', request)[1])
+        request['lastpass_fill'] = True
+        self.assertEqual(self.rpc('/turn', request)[1]['actions'],
+                         [{'tool': 'lastpass_fill', 'args': {'tab': '@current'}}])
+        with Model.lock:
+            prompt = json.loads(Model.requests[-1]['messages'][-1]['content'])
+        self.assertIs(prompt['permissions']['lastpass_fill'], True)
+        continuation = {'id': request['id'], 'results': [{'tool': 'lastpass_fill', 'result': {'requested': True}}]}
+        self.assertEqual(self.rpc('/continue', continuation)[1]['actions'], [])
+        for overrides in [dict(lastpass_fill=False), dict(lastpass_fill='true'), dict(background=True)]:
+            self.assertIn('error', self.rpc('/turn', {**request, **overrides})[1])
+        for revoked in grants:
+            denied = self.request('lastpass', permissions={**grants, revoked: False},
+                                  lastpass_fill=True, background=False)
+            self.assertIn('error', self.rpc('/turn', denied)[1], revoked)
+
+    def test_lastpass_hands_control_to_user_even_if_model_requests_a_screenshot(self):
+        request = self.request('lastpass-retry', permissions=dict(tabs=True, pages=True, actions=True),
+                               lastpass_fill=True, background=False)
+        self.assertEqual(self.rpc('/turn', request)[1]['actions'][0]['tool'], 'lastpass_fill')
+        continuation = {'id': request['id'], 'results': [{'tool': 'lastpass_fill', 'result': {'requested': True}}]}
+        self.assertIn('error', self.rpc('/continue', continuation)[1])
 
     def test_history_is_restored_without_images_or_tool_results(self):
         request = self.request(history=[{'role': 'user', 'text': 'Solaris?'}, {'role': 'assistant', 'text': 'Lem.'}])

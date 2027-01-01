@@ -5336,6 +5336,11 @@ void WorkspaceLab::StartWorkspace() {
     RequestClose();
   } else if (open_welcome_for_automation && CanImportBrowser()) {
     ShowWelcome(/*first_run=*/false);
+  } else if (launch_options.HasSwitch(kUiAutomation) &&
+             launch_options.GetSwitchValueASCII("zitter-open-panel") == "lastpass") {
+    // Exercise the real consent UI without a vault or a dispatch callback.
+    ShowLastPassPrompt(true, u"https://example.com", {u"Example", u"Example Work"},
+                       base::DoNothing());
   }
 }
 
@@ -6831,7 +6836,8 @@ void WorkspaceLab::ShowPermissionPrompt(std::u16string title,
         std::make_unique<views::Combobox>(
             std::make_unique<ui::SimpleComboboxModel>(std::move(items))));
     permission_prompt_choices_->GetViewAccessibility().SetName(
-        prototype::T(u"Źródło udostępniania"));
+        kind == PermissionPrompt::kLastPass ? prototype::T(u"Wpis LastPass")
+                                            : prototype::T(u"Źródło udostępniania"));
   }
   if (!audio_option.empty()) {
     permission_prompt_audio_ = body->AddChildView(
@@ -10398,6 +10404,9 @@ BrowserPreferences WorkspaceLab::ReadPreferences() const {
     settings["assistant_enabled"] = {.value = enabled, .editable = CanEditWorkspace()};
     settings["assistant_browser_bridge"] = {.value = !assistant_settings_ || assistant_settings_->browser_bridge,
                                              .editable = CanEditWorkspace()};
+    settings["assistant_lastpass_fill"] = {
+        .value = assistant_settings_ && assistant_settings_->lastpass_fill,
+        .editable = CanEditWorkspace()};
     settings["assistant_tabs"] = {
         .value = assistant_settings_ && assistant_settings_->defaults.tabs,
         .editable = enabled && CanEditWorkspace()};

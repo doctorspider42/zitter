@@ -62,6 +62,7 @@ base::DictValue AssistantSettings::ToValue() const {
   return base::DictValue().Set("shortcut_access", std::move(remembered))
       .Set("enabled", enabled).Set("backends", std::move(enabled_backends)).Set("models", std::move(list))
       .Set("browser_bridge", browser_bridge)
+      .Set("lastpass_fill", lastpass_fill)
       .Set("catalog_version", 5).Set("codex_path", codex_path).Set("claude_path", claude_path)
       .Set("ollama_configured", ollama_configured)
       .Set("encrypted_api_key", encrypted_api_key).Set("default_model", default_model).Set("permissions", defaults.ToValue()).Set("background", background)
@@ -145,6 +146,7 @@ AssistantSettings AssistantSettings::FromValue(const base::DictValue* value) {
   }
   result.background = value->FindBool("background").value_or(true);
   result.browser_bridge = value->FindBool("browser_bridge").value_or(true);
+  result.lastpass_fill = value->FindBool("lastpass_fill").value_or(false);
   result.confirm_background = value->FindBool("confirm_background").value_or(true);
   result.concurrency = std::clamp(value->FindInt("concurrency").value_or(12), 1, 12);
   return result;

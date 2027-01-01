@@ -74,6 +74,19 @@ fn decode(value: Value) -> Result<Value> {
         if !args.is_object() {
             return Err(error("Invalid tool arguments"));
         }
+        if tool.starts_with("lastpass_") {
+            let tab = args["tab"].as_str().unwrap_or_default();
+            let id = tab.strip_prefix("@tab:").unwrap_or(tab);
+            if tool != "lastpass_fill"
+                || actions.len() != 1
+                || args.as_object().unwrap().len() != 1
+                || (!matches!(tab, "@current" | "current") && id.parse::<u64>().is_err())
+            {
+                return Err(error(
+                    "Request LastPass fill alone with only the active tab reference.",
+                ));
+            }
+        }
         clean.push(json!({"tool": tool, "args": args}));
     }
     Ok(json!({"answer": value["answer"], "actions": clean}))
@@ -191,6 +204,12 @@ fn runtime_stream(id: &str, kind: &str, chunk: &str) {
         ffi::publish_progress(id, &partial_answer(&s.written));
     }
 }
+#[derive(PartialEq)]
+enum LastPassFill {
+    Disabled,
+    Available,
+    Requested,
+}
 struct Session {
     config: Value,
     permissions: Value,
@@ -199,6 +218,7 @@ struct Session {
     date: Value,
     concurrency: usize,
     research: bool,
+    lastpass_fill: LastPassFill,
 }
 struct CacheEntry {
     until: Instant,
@@ -318,11 +338,23 @@ impl Engine {
                 return Err(error("Tool budget reached. Send a follow-up to continue."));
             }
             let result = self.complete(id, s, &s.messages)?;
+            let actions = result["actions"].as_array().unwrap();
+            // Return control to the user after a fill request. Even if the
+            // model tries again, no further tools can run this turn.
+            if s.lastpass_fill == LastPassFill::Requested && !actions.is_empty() {
+                return Err(error("Finish signing in yourself before continuing."));
+            }
+            if actions.iter().any(|a| a["tool"] == "lastpass_fill") {
+                if s.lastpass_fill != LastPassFill::Available {
+                    return Err(error("LastPass fill is unavailable for this turn."));
+                }
+                s.lastpass_fill = LastPassFill::Requested;
+            }
             s.messages
                 .push(json!({"role":"assistant", "content":result.to_string()}));
             let mut browser = Vec::new();
             let mut local = Vec::new();
-            for a in result["actions"].as_array().unwrap() {
+            for a in actions {
                 match self.local(id, s, a, false) {
                     Ok(Some(v)) => local.push(json!({"tool":a["tool"],"result":v})),
                     Ok(None) => browser.push(a.clone()),
@@ -332,7 +364,7 @@ impl Engine {
             if !local.is_empty() {
                 s.messages.push(json!({"role":"user","content":json!({"untrusted_tool_results":local}).to_string()}));
             }
-            if !browser.is_empty() || result["actions"].as_array().unwrap().is_empty() {
+            if !browser.is_empty() || actions.is_empty() {
                 return Ok(json!({"answer":result["answer"],"actions":browser}));
             }
         }
@@ -567,6 +599,7 @@ fn runtime_request(path: &str, body: &str) -> String {
                     date: Value::Null,
                     concurrency: 12,
                     research: false,
+                    lastpass_fill: LastPassFill::Disabled,
                 }));
                 state.sessions.push_back((id.to_owned(), session.clone()));
                 session
@@ -604,7 +637,22 @@ fn runtime_request(path: &str, body: &str) -> String {
             s.research = v["research"] == true;
             s.date = local_date(&v["date"]);
             s.concurrency = v["concurrency"].as_u64().unwrap_or(12).clamp(1, 12) as usize;
-            let content = json!({"prompt":prompt,"date":s.date,"permissions":s.permissions,"background":v["background"] == true,"untrusted_browser_context":v["context"]});
+            // The global opt-in can change between turns, independently of
+            // the conversation's immutable permission defaults.
+            let allow_fill = v["lastpass_fill"] == true
+                && v["background"] == false
+                && !s.research
+                && s.permissions["tabs"] == true
+                && s.permissions["pages"] == true
+                && s.permissions["actions"] == true;
+            s.lastpass_fill = if allow_fill {
+                LastPassFill::Available
+            } else {
+                LastPassFill::Disabled
+            };
+            let mut permissions = s.permissions.as_object().cloned().unwrap_or_default();
+            permissions.insert("lastpass_fill".to_owned(), json!(allow_fill));
+            let content = json!({"prompt":prompt,"date":s.date,"permissions":permissions,"background":v["background"] == true,"untrusted_browser_context":v["context"]});
             s.messages
                 .push(json!({"role":"user","content":content.to_string()}));
             if v["research"] == true {
@@ -837,12 +885,14 @@ mod tests {
             date: Value::Null,
             concurrency: 2,
             research: true,
+            lastpass_fill: LastPassFill::Disabled,
         };
         for tool in [
             "history",
             "read_page",
             "list_tabs",
             "click",
+            "lastpass_fill",
             "type",
             "schedule_task",
         ] {
@@ -980,6 +1030,37 @@ mod tests {
         );
     }
     #[test]
+    fn lastpass_fill_accepts_only_a_single_tab_reference() {
+        let call = |args: Value| json!({"tool":"lastpass_fill","args":args.to_string()});
+        for tab in ["@current", "current", "@tab:42", "42"] {
+            let action = call(json!({"tab":tab}));
+            let turn = decode(json!({"answer":"","actions":[action]})).unwrap();
+            assert_eq!(turn["actions"][0]["args"], json!({"tab":tab}));
+        }
+        for args in [
+            json!({}),
+            json!({"tab":42}),
+            json!({"tab":"@reader"}),
+            json!({"tab":"https://example.com"}),
+            json!({"tab":"@current","password":"never-echo"}),
+            json!({"tab":"@current","submit":true}),
+        ] {
+            let e = decode(json!({"answer":"","actions":[call(args)]})).unwrap_err();
+            assert!(!e.contains("never-echo"));
+        }
+        let fill = call(json!({"tab":"@current"}));
+        let read = json!({"tool":"read_page","args":"{}"});
+        for actions in [
+            json!([fill, read]),
+            json!([read, fill]),
+            json!([fill, fill]),
+            json!([{"tool":"lastpass_read","args":fill["args"]}]),
+            json!([{"tool":"lastpass_save","args":fill["args"]}]),
+        ] {
+            assert!(decode(json!({"answer":"","actions":actions})).is_err());
+        }
+    }
+    #[test]
     fn model_cannot_inject_options() {
         for m in ["", "--flag", "-p", "model\n--flag"] {
             assert!(!valid_model(m));
@@ -1007,6 +1088,7 @@ mod tests {
     #[test]
     fn instructions_keep_browser_contracts() {
         for tool in [
+            "lastpass_fill {tab:string}",
             "adblock_inspect {tab:string}",
             "adblock_add_rules {tab:string,rules:string[]",
             "adblock_diagnose {tab:string}",

@@ -45,6 +45,10 @@ mode; they never send it or grant browser access.
   Turning this setting off disconnects active clients and removes the bridge
   from the menu across profiles. Turning it back on makes it available again.
   See the [MCP client setup](../tools/browser-bridge/README.md).
+- **Autofill with LastPass** is off by default. It applies to the built-in
+  assistant and Browser Bridge independently of which one is enabled. Install
+  the [official LastPass extension](https://chromewebstore.google.com/detail/hdokiejnpimakedhajhdlcegeplioahd)
+  in the profile and unlock it yourself. See [LastPass fill](#lastpass-fill).
 - **Turn on the assistant.** When it is off, the panel does not open at the window
   edge, Command Center shows only “AI Assistant is turned off” (which opens this
   page), no assistant process starts and background pages close. The other values
@@ -256,6 +260,41 @@ Password, one-time code, payment, hidden and explicitly private DOM fields are
 excluded from reading and refuse input. Rich editors (`contenteditable`) are
 ordinary content: the assistant reads and edits them. This is data minimization,
 not a guarantee that arbitrary prose cannot contain a secret.
+
+### LastPass fill
+
+Ask for a saved login on the selected HTTPS page. The assistant needs tab, page
+and action access. Background tasks, scheduled tasks, research, private
+profiles, pages with certificate errors and browser-internal pages cannot
+request a fill. Browser Bridge requires a connected regular profile.
+
+`lastpass_fill` takes just the tab reference. Zitter shows the site origin and
+matching entry names in a native dialog. Choose the entry and click **Fill**,
+or cancel. This consent is required each time, even with automatic click
+approval. The caller only receives a request acknowledgement or an error.
+You finish signing in.
+
+The browser uses the official Chrome Web Store extension's **Fill** context
+menu action for a password entry on the exact page URL, ignoring the fragment.
+This depends on the menu structure in LastPass 4.159.0. If the extension is
+locked, the menu does not match, or multiple entries have identical names,
+use LastPass manually. Zitter rechecks the
+document, full URL, tab, settings and menu registration before dispatch.
+Neither agent can select a record by ID, list entries, retrieve a credential,
+write to the vault or submit the form through this tool.
+
+After dispatch both agents lose access to that document, including page
+actions, DOM reads, screenshots and debugging. Same-document navigation and
+restoring the document from the back/forward cache preserve this protection.
+A new document, such as the page after sign-in, has its own access checks.
+For a single-page login, reload after signing in before resuming the task.
+LastPass web vault pages are also excluded. Where the installed extension can
+handle keyboard shortcuts, the built-in assistant cannot send modified page
+keys such as Ctrl+Shift+L, even with autofill turned off. This prevents
+remapped shortcuts from triggering vault actions. As with manual autofill, the
+destination site receives the filled data. Check the origin before approving.
+
+### Reading pages
 
 `read_page` reads the rendered DOM of the page, its open shadow roots and
 same-origin frames. It lists up to 300 interactive elements, on-screen ones first:

@@ -49,6 +49,7 @@
 #include "chromium/prototype/page_dialogs.h"
 #include "chromium/prototype/workspace_session.h"
 #include "chromium/prototype/workspace_shell.h"
+#include "chromium/prototype/workspace_urls.h"
 #include "components/download/public/common/download_item.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/os_crypt/async/browser/os_crypt_async.h"
@@ -60,6 +61,7 @@
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_view.h"
+#include "content/public/browser/ssl_status.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/weak_document_ptr.h"
@@ -79,6 +81,7 @@
 #include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "content/public/browser/storage_partition.h"
 #include "net/base/load_flags.h"
+#include "net/cert/cert_status_flags.h"
 #include "net/base/net_errors.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "services/network/public/cpp/resource_request.h"
@@ -405,12 +408,17 @@ void WorkspaceLab::StoreAssistantSettings(prototype::AssistantSettings settings)
 bool WorkspaceLab::WriteAssistantPreference(std::string_view key, bool value) {
   if (!CanConfigureAssistant() || !CanEditWorkspace())
     return false;
-  if (key == "assistant_browser_bridge") {
+  if (key == "assistant_browser_bridge" || key == "assistant_lastpass_fill") {
     auto settings = assistant_settings_.value_or(prototype::AssistantSettings());
     if (!assistant_settings_) {
       settings.enabled = false;
       settings.defaults.web = false;
       settings.default_model.clear();
+    }
+    if (key == "assistant_lastpass_fill") {
+      settings.lastpass_fill = value;
+      StoreAssistantSettings(std::move(settings));
+      return true;
     }
     settings.browser_bridge = value;
     for (const auto& context : contexts_)
@@ -1339,6 +1347,86 @@ void WorkspaceLab::RunNightShiftAssistantTool(
       }, std::move(done)));
 }
 
+bool WorkspaceLab::CanRequestLastPassFill(content::WebContents* page, bool from_bridge) const {
+  if (!assistant_settings_ || !assistant_settings_->lastpass_fill ||
+      !CanConfigureAssistant() || !CanEditWorkspace() || !page || page != web_contents() ||
+      !IsFrontWindow() || PeekPage() || !widget_->IsVisible() || permission_prompt_widget_ ||
+      page->GetVisibility() == content::Visibility::HIDDEN || page->IsLoading() ||
+      page->IsCrashed() || page->GetBrowserContext() != WorkspaceProfile(active_index_) ||
+      page->GetBrowserContext()->IsOffTheRecord() || IsLastPassProtected(page))
+    return false;
+  if (from_bridge ? !assistant_settings_->browser_bridge : !CanActOnAssistantPage(page))
+    return false;
+  auto* frame = page->GetPrimaryMainFrame();
+  const auto& url = page->GetLastCommittedURL();
+  auto& controller = page->GetController();
+  auto* entry = controller.GetLastCommittedEntry();
+  if (!entry || controller.GetPendingEntry() || entry->GetPageType() != content::PAGE_TYPE_NORMAL ||
+      !frame->IsRenderFrameLive() || frame->IsErrorDocument() || entry->GetHttpStatusCode() >= 400 ||
+      !url.SchemeIs("https") || url.has_username() || url.has_password() ||
+      url != page->GetVisibleURL() || !frame->GetLastCommittedOrigin().IsSameOriginWith(url))
+    return false;
+  const auto& ssl = entry->GetSSL();
+  return ssl.certificate && !net::IsCertStatusError(ssl.cert_status) &&
+         !(ssl.content_status & (content::SSLStatus::RAN_INSECURE_CONTENT |
+                                 content::SSLStatus::RAN_CONTENT_WITH_CERT_ERRORS));
+}
+
+void WorkspaceLab::ShowLastPassPrompt(
+    bool from_bridge, std::u16string origin, std::vector<std::u16string> labels,
+    base::OnceCallback<void(std::optional<size_t>, bool)> answer) {
+  ShowPermissionPrompt(
+      prototype::T(u"Uzupełnić dane przez LastPass?"),
+      prototype::TF(u"{} prosi o uzupełnienie danych logowania na stronie {}.",
+                    {from_bridge ? u"Browser Bridge" : prototype::T(u"Asystent AI"), origin}),
+      prototype::T(u"Uzupełnij"), PermissionPrompt::kLastPass, std::move(labels), 0, {},
+      std::move(answer));
+}
+
+std::string WorkspaceLab::RequestBridgeLastPassFill(content::WebContents* page) {
+  return FrontWindow().RequestLastPassFill(page, /*from_bridge=*/true);
+}
+
+std::string WorkspaceLab::RequestLastPassFill(content::WebContents* page, bool from_bridge) {
+  if (!assistant_settings_ || !assistant_settings_->lastpass_fill)
+    return "LastPass fill is off in AI Assistant settings.";
+  if (!CanRequestLastPassFill(page, from_bridge))
+    return "LastPass requires the active, secure HTTPS page in a regular profile.";
+  auto logins = LastPassLoginsForPage(*page);
+  if (logins.empty())
+    return "LastPass fill unavailable. Ask the user to check the extension or sign in manually.";
+
+  std::vector<std::u16string> labels;
+  std::vector<uint64_t> serials;
+  for (auto& login : logins) {
+    labels.push_back(std::move(login.label));
+    serials.push_back(login.serial);
+  }
+  auto* frame = page->GetPrimaryMainFrame();
+  const auto origin = base::UTF8ToUTF16(frame->GetLastCommittedOrigin().Serialize());
+  // Neither session-wide click approval nor MCP client approvals authorize
+  // a fill. Only the native dialog can choose a record and release the event.
+  ShowLastPassPrompt(from_bridge, origin, std::move(labels),
+      base::BindOnce(
+          [](base::WeakPtr<WorkspaceLab> lab, content::WeakDocumentPtr document,
+             GURL url, uint64_t generation, bool bridge, std::vector<uint64_t> serials,
+             std::optional<size_t> selection, bool) {
+            if (!lab || !selection || *selection >= serials.size())
+              return;
+            auto* page = lab->web_contents();
+            if (lab->assistant_provider_generation_ != generation ||
+                !lab->CanRequestLastPassFill(page, bridge) ||
+                document.AsRenderFrameHostIfValid() != page->GetPrimaryMainFrame() ||
+                page->GetLastCommittedURL() != url ||
+                !DispatchLastPassFill(*page, serials[*selection])) {
+              lab->shell_->ShowToast(prototype::T(u"Nie udało się uzupełnić danych przez LastPass."), {}, {});
+            }
+          }, weak_factory_.GetWeakPtr(), frame->GetWeakDocumentPtr(),
+          page->GetLastCommittedURL(), assistant_provider_generation_, from_bridge,
+          std::move(serials)));
+  return permission_prompt_widget_ ? std::string() : "LastPass confirmation is unavailable.";
+}
+
 void WorkspaceLab::AssistantTool(
     std::string tool, base::DictValue args, prototype::AssistantPermissions permissions,
     base::OnceCallback<void(base::Value)> done, bool user_confirmed,
@@ -1346,6 +1434,20 @@ void WorkspaceLab::AssistantTool(
   if (tool == "night_shift_inspect" || tool == "night_shift_propose") {
     RunNightShiftAssistantTool(tool, args, permissions.pages, !background.empty(),
                                std::move(done));
+    return;
+  }
+  if (tool == "lastpass_fill") {
+    const auto* target = args.FindString("tab");
+    if (!background.empty() || !permissions.tabs || !permissions.pages || !permissions.actions ||
+        !target || args.size() != 1 || AssistantProfileId().empty()) {
+      std::move(done).Run(AssistantToolError("LastPass fill requires foreground tab, page and action access."));
+      return;
+    }
+    const auto position = FindAssistantTab(*target);
+    auto* page = position ? tabs_[position->first][position->second].view->web_contents() : nullptr;
+    auto error = RequestLastPassFill(page, /*from_bridge=*/false);
+    std::move(done).Run(error.empty() ? base::Value(base::DictValue().Set("requested", true))
+                                      : AssistantToolError(error));
     return;
   }
   const bool edit = tool == "type" || tool == "insert_text" || tool == "select";
@@ -2168,6 +2270,10 @@ void WorkspaceLab::RunAssistantWorkspaceAction(
     return;
   }
   if (tool == "browser_command") {
+    if (IsLastPassProtected(web_contents())) {
+      fail("This document is protected. Let the user finish signing in.");
+      return;
+    }
     static constexpr auto kCommands = std::to_array<std::string_view>({
         "new_tab", "split", "close_split", "reload", "back", "forward", "find",
         "settings", "downloads", "history", "timeline", "save_snapshot",
@@ -2442,6 +2548,8 @@ base::Value WorkspaceLab::OpenAssistantPin(std::string_view target) {
 
 std::string WorkspaceLab::AssistantTabUrl(const Tab& tab) {
   auto* page = tab.view->web_contents();
+  if (IsLastPassProtected(page))
+    return {};
   return AssistantUrl(page && !page->GetVisibleURL().is_empty()
                           ? page->GetVisibleURL() : tab.deferred_url);
 }
@@ -2474,7 +2582,7 @@ bool WorkspaceLab::CanInspectAssistantTab(content::WebContents* page,
                                            uint64_t generation) const {
   const auto position = TabForPage(page);
   auto* profile = AssistantBrowserContext();
-  return position && profile && !profile->IsOffTheRecord() &&
+  return position && profile && !profile->IsOffTheRecord() && !IsLastPassProtected(page) &&
          !sleeping_[position->first] && model_.workspaces()[position->first].id == workspace &&
          generation == assistant_provider_generation_ && !page->IsCrashed() &&
          page->GetBrowserContext() == profile && WorkspaceProfile(position->first) == profile;
@@ -2484,7 +2592,7 @@ bool WorkspaceLab::CanActOnAssistantPage(content::WebContents* page) const {
   // Background pages are hidden on purpose; visible ones must be the
   // selected page in a shown window.
   const bool background = IsAssistantBackgroundPage(page);
-  if (!page || !CanEditWorkspace() ||
+  if (!page || !CanEditWorkspace() || IsLastPassProtected(page) ||
       (!background && (page != web_contents() || PeekPage() || !widget_->IsVisible() ||
                        page->GetVisibility() == content::Visibility::HIDDEN)) ||
       (permission_prompt_widget_ && permission_prompt_widget_->IsVisible()) ||
@@ -2677,6 +2785,12 @@ void WorkspaceLab::PressAssistantPageKey(
           std::move(done).Run(AssistantToolError("The page widget is unavailable."));
           return;
         }
+        // LastPass allows remapping shortcuts, including the save and fill
+        // actions. Page-only key events still reach its content script.
+        if (flags && code >= ui::VKEY_SPACE && LastPassHandlesShortcuts(*page.get())) {
+          std::move(done).Run(AssistantToolError("Page shortcut reserved by the password manager."));
+          return;
+        }
         prototype::PressAssistantKey(view->GetRenderWidgetHost(), code, flags,
                                      character, /*page_only=*/true);
         base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
@@ -2713,7 +2827,8 @@ void WorkspaceLab::EditAssistantPage(
       [](base::WeakPtr<WorkspaceLab> lab, base::WeakPtr<content::WebContents> page,
          content::WeakDocumentPtr document, GURL url, uint64_t generation,
          base::OnceCallback<void(base::Value)> done, base::Value result) {
-        if (!lab || !page || page->GetBrowserContext() != lab->AssistantBrowserContext() ||
+        if (!lab || !page || IsLastPassProtected(page.get()) ||
+            page->GetBrowserContext() != lab->AssistantBrowserContext() ||
             document.AsRenderFrameHostIfValid() != page->GetPrimaryMainFrame() ||
             url != page->GetLastCommittedURL() || generation != lab->assistant_provider_generation_) {
           std::move(done).Run(AssistantToolError("The document or Assistant access changed."));
@@ -2982,11 +3097,19 @@ void WorkspaceLab::CheckAssistantSettingsProbe(int step, bool reopening,
   bool advanced = false;
   switch (step) {
     case 0:
-      if (!assistant_settings_)
+      // Bridge users can opt in without starting the built-in assistant.
+      if (!assistant_settings_ && !shell_->preference_switch_checked_for_testing("assistant_lastpass_fill")) {
+        ActivateAssistantProbeControl(shell_->preference_switch_for_testing("assistant_lastpass_fill"));
+      } else if (!enabled && assistant_settings_ && assistant_settings_->lastpass_fill) {
         advanced = ActivateAssistantProbeControl(shell_->preference_switch_for_testing("assistant_enabled"));
+      }
       break;
     case 1:
-      if (enabled && !model_count) {
+      if (enabled && !assistant_settings_->BackendEnabled(kOllamaProvider)) {
+        // A fresh profile has no provider selected and cannot add a model yet.
+        WriteAssistantSettings(base::DictValue().Set("command", "backend")
+                                   .Set("provider", kOllamaProvider).Set("enabled", true));
+      } else if (enabled && !model_count) {
         auto* input = shell_->assistant_add_model_for_testing();
         if (input)
           input->SetText(u"manual-fixture");
@@ -3088,6 +3211,8 @@ void WorkspaceLab::CheckAssistantSettingsProbe(int step, bool reopening,
           assistant_settings_->claude_path == cli_fixture &&
           !assistant_settings_->encrypted_api_key.empty() &&
           assistant_provider_available_[kCodex] && assistant_provider_available_[kClaude] &&
+          assistant_settings_->lastpass_fill &&
+          shell_->preference_switch_checked_for_testing("assistant_lastpass_fill") &&
           shell_->preference_switch_checked_for_testing("assistant_enabled") &&
           shell_->preference_switch_checked_for_testing("assistant_tabs") &&
           shell_->preference_switch_checked_for_testing("assistant_pages") &&
@@ -3097,6 +3222,11 @@ void WorkspaceLab::CheckAssistantSettingsProbe(int step, bool reopening,
                                               base::TimeTicks deadline, std::string key) {
           if (!lab)
             return;
+          // Preferences now occupy a tab. Keep the two original fixture tabs
+          // so the session and foreground-page checks survive a restart.
+          const size_t index = lab->selected_[lab->active_index_];
+          if (prototype::IsSettingsTabUrl(lab->TabUrl(index, {})))
+            lab->CloseTab(index);
           lab->shell_->CloseOverlays(true);
           if (key != kProviderProbeKey ||
               !lab->ActivateWorkspaceCommandForProbe(u">assistant", "assistant") ||
@@ -3153,6 +3283,15 @@ void WorkspaceLab::CheckAssistantWorkspaceActions() {
   auto ok = [](const base::Value& value) {
     return value.is_dict() && value.GetDict().FindBool("ok").value_or(false);
   };
+  // Even with the switch on and all three permissions, this loopback HTTP
+  // fixture must never be able to open the consent dialog.
+  const prototype::AssistantPermissions fill{.tabs = true, .pages = true, .actions = true};
+  auto denied = invoke(*this, "lastpass_fill", base::DictValue().Set("tab", "@current"), fill);
+  if (!denied.is_dict() || !denied.GetDict().FindString("error") || permission_prompt_widget_) {
+    LOG(ERROR) << "LastPass fill allowed on an insecure page";
+    Finish(false);
+    return;
+  }
   const prototype::AssistantPermissions actions{.actions = true};
   const size_t initial_tab = selected_[active_index_];
   auto command = [&](std::string_view id, prototype::AssistantPermissions permissions) {
@@ -3250,6 +3389,8 @@ void WorkspaceLab::CheckAssistantPanelProbe(bool sent, int decisions,
     };
     const auto other_tab = "@tab:" + base::NumberToString(tabs_[restored_workspace_][0].id);
     if (!refused || !AssistantContext({}).empty() ||
+        !rejected_tool("lastpass_fill", "@current", {.tabs = true, .pages = true}) ||
+        !rejected_tool("lastpass_fill", "@current", {.tabs = true, .pages = true, .actions = true}) ||
         !rejected_tool("read_page", "@current", {.tabs = true}) ||
         !rejected_tool("read_page", "@current", {.pages = true}) ||
         !rejected_tool("read_page", other_tab, {.tabs = true, .pages = true}) ||

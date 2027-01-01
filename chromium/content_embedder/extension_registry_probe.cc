@@ -4,6 +4,7 @@
 
 #include "extension_downloads.h"
 #include "extensions_manager.h"
+#include "lastpass_menu.h"
 
 #include "base/base64.h"
 #include "base/memory/raw_ptr_exclusion.h"
@@ -109,6 +110,7 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
+#include "content/public/browser/weak_document_ptr.h"
 #include "content/public/common/isolated_world_ids.h"
 #include "extensions/browser/api/alarms/alarm_manager.h"
 #include "extensions/browser/api/declarative_net_request/declarative_net_request_api.h"
@@ -230,6 +232,7 @@ using content::BrowserContext;
 
 // All regular Workspace stacks share the embedder's single main window.
 constexpr int kWorkspaceExtensionWindowId = 1;
+constexpr char kLastPassId[] = "hdokiejnpimakedhajhdlcegeplioahd";
 constexpr extensions::PrefMap kWorkspaceSidePanelPref{
     "zitter_side_panel", extensions::PrefType::kDictionary,
     extensions::PrefScope::kExtensionSpecific};
@@ -393,6 +396,7 @@ class NavigationDocumentState final
 
   GURL url;
   bool load_failed = false;
+  bool lastpass_fill = false;
 
  private:
   friend class content::DocumentUserData<NavigationDocumentState>;
@@ -402,6 +406,16 @@ class NavigationDocumentState final
 };
 
 DOCUMENT_USER_DATA_KEY_IMPL(NavigationDocumentState);
+
+bool IsLastPassProtected(content::WebContents* page) {
+  if (!page)
+    return false;
+  const auto& url = page->GetLastCommittedURL();
+  const auto* state = NavigationDocumentState::GetForCurrentDocument(page->GetPrimaryMainFrame());
+  return (state && state->lastpass_fill) || url.DomainIs("lastpass.com") ||
+         url.DomainIs("lastpass.eu") ||
+         (url.SchemeIs(extensions::kExtensionScheme) && url.host() == kLastPassId);
+}
 
 template <typename Frame>
 base::DictValue NavigationFrameDetails(Frame* frame,
@@ -617,6 +631,14 @@ class WorkspaceExtensionTab final : public content::WebContentsObserver {
 
   base::DictValue MetadataFor(const extensions::Extension& extension) const {
     auto data = Metadata();
+    if (extension.id() == kBrowserBridgeId) {
+      if (IsLastPassProtected(web_contents()) || !url().SchemeIsHTTPOrHTTPS())
+        return data;
+      if (web_contents()) {
+        data.Set("zitterDocumentId", extensions::ExtensionApiFrameIdMap::GetDocumentId(
+            web_contents()->GetPrimaryMainFrame()).ToString());
+      }
+    }
     if (!url().is_empty() && CanReadExtensionTabUrl(extension, url(), id_)) {
       data.Set("url", url().spec());
       data.Set("title", base::UTF16ToUTF8(CommittedTitle()));
@@ -1476,6 +1498,8 @@ class LabTabsUpdateFunction final : public ExtensionFunction {
     }
     if (!target)
       return RespondNow(Error("No matching tab in this profile."));
+    if (!url.is_empty() && extension_id() == kBrowserBridgeId && IsLastPassProtected(target->web_contents()))
+      return RespondNow(Error("This document is protected. Let the user finish signing in."));
     if (!target->workspace().UpdateExtensionTab(
             *target, url, options.FindBool("active").value_or(false),
             options.FindBool("muted"), extension()->id())) {
@@ -1512,6 +1536,8 @@ class LabTabsRemoveFunction final : public ExtensionFunction {
       auto* target = WorkspaceExtensionTab::FindTab(browser_context(), id);
       if (!target)
         return RespondNow(Error("No matching tab in this profile."));
+      if (extension_id() == kBrowserBridgeId && IsLastPassProtected(target->web_contents()))
+        return RespondNow(Error("This document is protected. Let the user finish signing in."));
       targets.push_back(target);
     }
     targets.front()->workspace().RemoveExtensionTabs(
@@ -1609,6 +1635,8 @@ class LabTabsReloadFunction final : public ExtensionFunction {
                           : WorkspaceExtensionTab::ActiveInProfile(TabContextForExtensionFunction(*this));
     if (!target)
       return RespondNow(Error("No matching tab in this profile."));
+    if (extension_id() == kBrowserBridgeId && IsLastPassProtected(target->web_contents()))
+      return RespondNow(Error("This document is protected. Let the user finish signing in."));
     const bool bypass_cache = options && options->FindBool("bypassCache").value_or(false);
     if (!target->workspace().ReloadExtensionTab(*target, bypass_cache))
       return RespondNow(Error("Could not reload the Workspace tab."));
@@ -1652,6 +1680,8 @@ class LabTabsHistoryFunction : public ExtensionFunction {
     }
     if (!target)
       return RespondNow(Error("No matching tab in this profile."));
+    if (extension_id() == kBrowserBridgeId && IsLastPassProtected(target->web_contents()))
+      return RespondNow(Error("This document is protected. Let the user finish signing in."));
     if (!target->workspace().NavigateExtensionTabHistory(*target, forward_)) {
       return RespondNow(Error(forward_ ? "No usable forward entry in the Workspace tab."
                                       : "No usable back entry in the Workspace tab."));
@@ -1692,6 +1722,29 @@ class LabTabsGetFunction final : public ExtensionFunction {
     const auto* tab = WorkspaceExtensionTab::FindTab(TabContextForExtensionFunction(*this), args()[0].GetInt());
     return tab ? RespondNow(WithArguments(tab->MetadataFor(*extension())))
                : RespondNow(Error("No matching tab in this profile."));
+  }
+};
+
+class LabTabsLastPassFillFunction final : public ExtensionFunction {
+ public:
+  DECLARE_EXTENSION_FUNCTION("tabs.zitterLastPassFill", UNKNOWN)
+
+ private:
+  ~LabTabsLastPassFillFunction() override = default;
+
+  ResponseAction Run() override {
+    EXTENSION_FUNCTION_VALIDATE(args().size() == 1 && args()[0].is_int());
+    if (!extension() || extension_id() != kBrowserBridgeId || !is_from_service_worker() ||
+        extension()->location() != extensions::mojom::ManifestLocation::kComponent ||
+        browser_context()->IsOffTheRecord() ||
+        !CanLoadExtensionProbeResources(*browser_context(), kBrowserBridgeId)) {
+      return RespondNow(Error("LastPass fill requires the built-in Browser Bridge."));
+    }
+    auto* tab = WorkspaceExtensionTab::FindTab(browser_context(), args()[0].GetInt());
+    if (!tab || !tab->active() || !tab->web_contents())
+      return RespondNow(Error("Choose the active HTTPS tab in this profile."));
+    auto error = tab->workspace().RequestBridgeLastPassFill(tab->web_contents());
+    return error.empty() ? RespondNow(NoArguments()) : RespondNow(Error(std::move(error)));
   }
 };
 
@@ -2456,6 +2509,7 @@ class ExtensionMenus final : public base::SupportsUserData::Data {
   }
 
   std::map<std::string, std::vector<ExtensionMenuItem>> items;
+  LastPassMenu lastpass;
   uint64_t next_serial = 0;
 };
 
@@ -2483,6 +2537,20 @@ class LabContextMenusCreateFunction final : public ExtensionFunction {
     const auto* parent = data.FindString("parentId");
     const auto* type = data.FindString("type");
     const bool separator = type && *type == "separator";
+    // The LastPass worker builds a separate three-level tree per exact URL.
+    // Never mix these items with the unscoped, two-level browser page menu.
+    if (const auto* patterns = data.FindList("documentUrlPatterns")) {
+      if (extension_id() != kLastPassId || !extension()->from_webstore() ||
+          patterns->size() != 1 || !patterns->front().is_string() || !id || !title) {
+        return RespondNow(Error("Unsupported menu URL scope."));
+      }
+      if (!ExtensionMenus::Get(*browser_context()).lastpass.Add(
+              patterns->front().GetString(), *id, parent ? *parent : "", *title,
+              !separator && data.FindBool("enabled").value_or(true))) {
+        return RespondNow(Error("Too many menu items."));
+      }
+      return RespondNow(NoArguments());
+    }
     if (type && *type != "normal" && !separator)
       return RespondNow(Error("Unsupported context menu item type."));
     if (!id || id->empty() || id->size() > 128 ||
@@ -2518,6 +2586,27 @@ class LabContextMenusCreateFunction final : public ExtensionFunction {
   }
 };
 
+class LabContextMenusRemoveFunction final : public ExtensionFunction {
+ public:
+  DECLARE_EXTENSION_FUNCTION("contextMenus.remove", CONTEXTMENUS_REMOVE)
+
+ private:
+  ~LabContextMenusRemoveFunction() override = default;
+  ResponseAction Run() override {
+    EXTENSION_FUNCTION_VALIDATE(extension() && args().size() == 1 && args()[0].is_string());
+    if (!CanUseExtensionMenus(*browser_context(), *extension()))
+      return RespondNow(Error("Context menu permission is unavailable."));
+    auto& menus = ExtensionMenus::Get(*browser_context());
+    const auto& id = args()[0].GetString();
+    if (extension_id() == kLastPassId)
+      menus.lastpass.Remove(id);
+    std::erase_if(menus.items[extension_id()], [&](const auto& item) {
+      return item.id == id || item.parent == id;
+    });
+    return RespondNow(NoArguments());
+  }
+};
+
 class LabContextMenusRemoveAllFunction final : public ExtensionFunction {
  public:
   DECLARE_EXTENSION_FUNCTION("contextMenus.removeAll", CONTEXTMENUS_REMOVEALL)
@@ -2529,7 +2618,10 @@ class LabContextMenusRemoveAllFunction final : public ExtensionFunction {
     EXTENSION_FUNCTION_VALIDATE(extension() && args().empty());
     if (!CanUseExtensionMenus(*browser_context(), *extension()))
       return RespondNow(Error("Context menu permission is unavailable."));
-    ExtensionMenus::Get(*browser_context()).items.erase(extension()->id());
+    auto& menus = ExtensionMenus::Get(*browser_context());
+    if (extension_id() == kLastPassId)
+      menus.lastpass.Clear();
+    menus.items.erase(extension_id());
     return RespondNow(NoArguments());
   }
 };
@@ -3611,6 +3703,11 @@ class LabTabsCaptureVisibleTabFunction final : public ExtensionFunction {
       if (tab->active())
         active = tab;
     auto* page = active ? active->web_contents() : nullptr;
+    if (extension_id() == kBrowserBridgeId) {
+      if (!page || IsLastPassProtected(page) || !page->GetLastCommittedURL().SchemeIsHTTPOrHTTPS())
+        return RespondNow(Error("Cannot capture this page."));
+      bridge_document_ = page->GetPrimaryMainFrame()->GetWeakDocumentPtr();
+    }
     auto* view = page ? page->GetRenderWidgetHostView() : nullptr;
     std::string error;
     if (!view || !extension()->permissions_data()->CanCaptureVisiblePage(
@@ -3624,6 +3721,14 @@ class LabTabsCaptureVisibleTabFunction final : public ExtensionFunction {
   }
 
   void OnCopied(const content::CopyFromSurfaceResult& result) {
+    if (bridge_document_) {
+      auto* frame = bridge_document_->AsRenderFrameHostIfValid();
+      if (!frame || !frame->IsActive() ||
+          IsLastPassProtected(content::WebContents::FromRenderFrameHost(frame))) {
+        Respond(Error("Cannot capture this page."));
+        return;
+      }
+    }
     if (!result.has_value() || result->bitmap.drawsNothing()) {
       Respond(Error("Failed to capture tab."));
       return;
@@ -3638,6 +3743,7 @@ class LabTabsCaptureVisibleTabFunction final : public ExtensionFunction {
                           base::Base64Encode(*bytes)));
   }
 
+  std::optional<content::WeakDocumentPtr> bridge_document_;
   bool png_ = false;
   int quality_ = 92;
 };
@@ -3709,6 +3815,7 @@ class LabBrowserExtensionAPIProvider final
     registry->RegisterFunction<LabActionSetBadgeTextFunction>();
     registry->RegisterFunction<LabActionSetBadgeBackgroundColorFunction>();
     registry->RegisterFunction<LabContextMenusCreateFunction>();
+    registry->RegisterFunction<LabContextMenusRemoveFunction>();
     registry->RegisterFunction<LabContextMenusRemoveAllFunction>();
     registry->RegisterFunction<extensions::ScriptingExecuteScriptFunction>();
     registry->RegisterFunction<extensions::ScriptingInsertCSSFunction>();
@@ -3727,6 +3834,7 @@ class LabBrowserExtensionAPIProvider final
     registry->RegisterFunction<LabTabsGoBackFunction>();
     registry->RegisterFunction<LabTabsGoForwardFunction>();
     registry->RegisterFunction<LabTabsGetFunction>();
+    registry->RegisterFunction<LabTabsLastPassFillFunction>();
     registry->RegisterFunction<LabTabsGetCurrentFunction>();
     registry->RegisterFunction<LabTabsDiscardFunction>();
     registry->RegisterFunction<extensions::DeclarativeNetRequestUpdateDynamicRulesFunction>();
@@ -4601,6 +4709,8 @@ bool LabExtensionsBrowserClient::DisableFixture(BrowserContext& context,
     }
   }
   CHECK(registry->RemoveEnabled(extension->id()));
+  if (id == kLastPassId)
+    ExtensionMenus::Get(context).lastpass.Clear();
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
   RemoveExtensionNotifications(context, id);
 #endif
@@ -4955,6 +5065,84 @@ void DispatchWorkspaceExtensionCommand(BrowserContext& profile,
   event->user_gesture = extensions::EventRouter::UserGestureState::kEnabled;
   extensions::EventRouter::Get(&profile)->DispatchEventToExtension(
       extension.id(), std::move(event));
+}
+
+namespace {
+
+const extensions::Extension* LastPassForPage(content::WebContents& page) {
+  auto& profile = *page.GetBrowserContext();
+  const auto* tab = WorkspaceExtensionTab::FromWebContents(&page);
+  const auto& url = page.GetLastCommittedURL();
+  if (!tab || !tab->active() || !url.SchemeIs("https") || url.has_username() ||
+      url.has_password() || IsLastPassProtected(&page) || profile.IsOffTheRecord() ||
+      extension_urls::IsWebstoreDomain(url) || !GetClient())
+    return nullptr;
+  const auto* extension = GetClient()->EnabledFixture(profile, kLastPassId);
+  if (!extension || !extension->from_webstore() ||
+      !CanUseExtensionMenus(profile, *extension) ||
+      !extension->permissions_data()->HasHostPermission(url))
+    return nullptr;
+  return extension;
+}
+
+}  // namespace
+
+bool LastPassHandlesShortcuts(content::WebContents& page) {
+  auto* client = GetClient();
+  if (!client)
+    return false;
+  const auto* extension = client->EnabledFixture(*page.GetBrowserContext(), kLastPassId);
+  return extension && extension->from_webstore() &&
+         extension->permissions_data()->HasHostPermission(page.GetLastCommittedURL());
+}
+
+std::vector<LastPassLogin> LastPassLoginsForPage(content::WebContents& page) {
+  std::vector<LastPassLogin> logins;
+  if (!LastPassForPage(page))
+    return logins;
+  const auto& menus = ExtensionMenus::Get(*page.GetBrowserContext());
+  for (const auto& choice : menus.lastpass.ForUrl(page.GetLastCommittedURL().GetWithoutRef().spec())) {
+    auto label = base::UTF8ToUTF16(choice.title);
+    std::ranges::replace_if(label, [](char16_t c) { return c < 0x20; }, u' ');
+    base::i18n::SanitizeUserSuppliedString(&label);
+    // Without a distinct local label the user cannot tell which account
+    // they are approving. Leave that choice to the extension itself.
+    if (std::ranges::contains(logins, label, &LastPassLogin::label))
+      return {};
+    logins.push_back({choice.serial, std::move(label)});
+  }
+  return logins;
+}
+
+bool DispatchLastPassFill(content::WebContents& page, uint64_t serial) {
+  const auto* extension = LastPassForPage(page);
+  if (!extension)
+    return false;
+  auto& profile = *page.GetBrowserContext();
+  const auto& url = page.GetLastCommittedURL();
+  const auto choices = ExtensionMenus::Get(profile).lastpass.ForUrl(url.GetWithoutRef().spec());
+  const auto item = std::ranges::find(choices, serial, &LastPassMenu::Choice::serial);
+  if (item == choices.end())
+    return false;
+  // Keep the worker's normal onClicked path, including its authentication
+  // checks. There is no extension response channel or extra activeTab grant.
+  const auto* tab = WorkspaceExtensionTab::FromWebContents(&page);
+  auto info = base::DictValue().Set("menuItemId", item->id)
+                  .Set("parentMenuItemId", item->parent).Set("editable", true)
+                  .Set("pageUrl", url.spec()).Set("frameUrl", url.spec()).Set("frameId", 0);
+  auto event = std::make_unique<extensions::Event>(
+      extensions::events::CONTEXT_MENUS_ON_CLICKED, "contextMenus.onClicked",
+      base::MakeRefCounted<extensions::EventArgs>(
+          base::ListValue().Append(std::move(info)).Append(tab->MetadataFor(*extension))),
+      &profile);
+  event->user_gesture = extensions::EventRouter::UserGestureState::kEnabled;
+  // A page can reveal a filled password as plain text. Protect the entire
+  // document before dispatch, including same-document and BFCache navigations.
+  NavigationDocumentState::GetOrCreateForCurrentDocument(
+      page.GetPrimaryMainFrame())->lastpass_fill = true;
+  extensions::EventRouter::Get(&profile)->DispatchEventToExtension(
+      kLastPassId, std::move(event));
+  return true;
 }
 
 std::vector<prototype::PageMenuItem> WorkspaceExtensionPageMenu(
